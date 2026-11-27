@@ -168,7 +168,7 @@ services:
   - api
   versions:
   - version: 0.0.0+spec.1
-    image: docker.io/kaushik91/launchpad:latest
+    image: ghcr.io/regere-ai/launchpad:latest
     release_notes: 'Floating tag `latest`. Spec revision 1: databases, URLs and keys come from templates, links, resources and generated secrets instead of pasted values.'
     ports:
     - container: 3000

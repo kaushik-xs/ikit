@@ -32,10 +32,9 @@ These stop a public deploy today. Clear them first.
 |---|---|---|---|
 | 1 | The deploy files live on branch `feat/standalone-platform-gw`, not `main` | A `main` clone has the old linked-workload `env-up.sh` and no `seed-platform-gw.sh` | Merge the branch, or `git checkout feat/standalone-platform-gw` (Step 2) |
 | 2 | [Regere-AI/platform-gw#5](https://github.com/Regere-AI/platform-gw/pull/5) (IP allowlists) is still open | `seed-platform-gw` stops with "has no IP allowlists yet". Post-apply hooks fail hard, so the **platform apply fails** and `env-up.sh` (`set -e`) never deploys the app | Merge it and let `ghcr.io/regere-ai/platform-gw:latest` rebuild |
-| 3 | [Regere-AI/launchpad#2](https://github.com/Regere-AI/launchpad/pull/2) (sends the gateway key) is merged, but `kaushik91/launchpad:latest` was last pushed 2026-09-17 (the repo has no CI) | Everything deploys, but launchpad calls the gateway without a key: every platform call (load-optimizer, simulation, message-flow, ...) returns 401 | Build and push the image from the merge commit `b8d81fc` |
 
-A test run on a laptop (27 Nov 2026), with launchpad built from `b8d81fc` and platform-gw built
-from PR #5, confirmed the rest: the workloads share no network, the app reaches the platform only
+Launchpad is now published by CI as `ghcr.io/regere-ai/launchpad` (Regere-AI/launchpad#3) and
+includes #2. A test run on a laptop (27 Nov 2026), with that image and platform-gw built from PR #5, confirmed the rest: the workloads share no network, the app reaches the platform only
 through platform-gw with the key (401 without it, 403 from an address outside the allowlist),
 and a forged `X-Forwarded-For` is ignored unless it comes from a trusted proxy.
 
