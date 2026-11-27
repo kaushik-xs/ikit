@@ -825,6 +825,35 @@ services:
     depends_on:
     - postgres@latest
     - simulation-service@latest
+- name: yard-recom
+  display_name: Yard Recommendations
+  description: Yard recommendation service
+  category: platform
+  tags:
+  - rust
+  - platform
+  versions:
+  - version: 0.0.0
+    image: ghcr.io/regere-ai/yard-recom:latest
+    release_notes: Floating tag `latest`
+    ports:
+    - container: 3060
+      name: http
+    env:
+    - name: SERVER_HOST
+      default: 0.0.0.0
+    - name: SERVER_PORT
+      default: '3060'
+    - name: RUST_LOG
+      default: info
+    healthcheck:
+      command:
+      - curl
+      - -sf
+      - http://localhost:3060/health
+      interval: 30s
+      timeout: 5s
+      retries: 3
 - name: postgres
   display_name: PostgreSQL
   description: Relational database
