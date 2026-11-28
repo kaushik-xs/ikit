@@ -181,6 +181,36 @@ impl App {
         Ok(())
     }
 
+    /// Versions of `service` beyond the newest `keep` that no workload uses: removed unless
+    /// `dry_run`. Returns (removed or to remove, kept because a workload runs them).
+    pub async fn registry_version_prune(
+        &self,
+        service: &str,
+        keep: usize,
+        dry_run: bool,
+    ) -> Result<(Vec<Version>, Vec<Version>)> {
+        let entry = self.registry_show(service).await?;
+        let used: std::collections::BTreeSet<Version> = self
+            .registry_usage(service)
+            .await?
+            .into_iter()
+            .map(|u| u.version)
+            .collect();
+        let (mut removed, mut in_use) = (Vec::new(), Vec::new());
+        // Versions come newest first.
+        for v in entry.versions.iter().skip(keep) {
+            if used.contains(&v.version) {
+                in_use.push(v.version.clone());
+                continue;
+            }
+            if !dry_run {
+                self.registry_version_remove(service, &v.version).await?;
+            }
+            removed.push(v.version.clone());
+        }
+        Ok((removed, in_use))
+    }
+
     pub async fn registry_import(
         &self,
         file: &RegistryFile,

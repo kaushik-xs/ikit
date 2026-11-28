@@ -49,10 +49,20 @@ pub async fn plan(ctx: &Ctx) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn apply(ctx: &Ctx, yes: bool, allow_changed: bool, force: bool) -> anyhow::Result<()> {
+pub async fn apply(
+    ctx: &Ctx,
+    yes: bool,
+    allow_changed: bool,
+    force: bool,
+    pull: Option<Vec<String>>,
+) -> anyhow::Result<()> {
     let (app, wl) = workload(ctx).await?;
+    if let Some(services) = &pull {
+        app.deploy_check_pull(&wl, services).await?;
+    }
     let plan = app.deploy_plan(&wl).await?;
-    if !plan.needs_apply() && !force {
+    // A pull can change what a tag points at without any change to the plan.
+    if !plan.needs_apply() && !force && pull.is_none() {
         if ctx.output == Output::Json {
             return print_json(&plan);
         }
@@ -68,11 +78,16 @@ pub async fn apply(ctx: &Ctx, yes: bool, allow_changed: bool, force: bool) -> an
     if ctx.output == Output::Table {
         println!("Applying (pulling images and waiting for health checks)...");
     }
-    let report = app.deploy_apply(&plan, &actor(), allow_changed).await?;
+    let opts = ikit_app::ApplyOptions {
+        allow_changed,
+        pull: pull.clone(),
+    };
+    let report = app.deploy_apply_with(&plan, &actor(), &opts).await?;
     if ctx.output == Output::Json {
         return print_json(&report);
     }
     println!("Applied {wl} (run {}).", report.run_id);
+    print_pulled(&report.pulled);
     print_containers(&report.containers);
     if let Some(m) = &report.zerotier {
         println!(
@@ -360,6 +375,37 @@ fn print_hooks(p: &DeployPlan) {
     }
 }
 
+fn print_pulled(pulled: &[ikit_app::PulledImage]) {
+    for p in pulled {
+        let short = |id: &Option<String>| {
+            id.as_deref()
+                .map(|i| {
+                    i.trim_start_matches("sha256:")
+                        .chars()
+                        .take(12)
+                        .collect::<String>()
+                })
+                .unwrap_or_else(|| "none".to_owned())
+        };
+        if p.changed() {
+            println!(
+                "  pulled {} ({}): {} → {}, recreated",
+                p.service,
+                p.image,
+                short(&p.before),
+                short(&p.after)
+            );
+        } else {
+            println!(
+                "  pulled {} ({}): already the newest image ({})",
+                p.service,
+                p.image,
+                short(&p.after)
+            );
+        }
+    }
+}
+
 fn print_containers(containers: &[ContainerStatus]) {
     if containers.is_empty() {
         return;
@@ -375,4 +421,54 @@ fn print_containers(containers: &[ContainerStatus]) {
         ]);
     }
     println!("{t}");
+}
+
+/// `docker compose logs` on the workload's target, with the terminal attached so
+/// `--follow` streams until Ctrl-C. Exits with compose's status.
+pub async fn logs(
+    ctx: &Ctx,
+    services: &[String],
+    follow: bool,
+    tail: Option<u32>,
+    since: Option<String>,
+    timestamps: bool,
+) -> anyhow::Result<()> {
+    let (app, wl) = workload(ctx).await?;
+    let known: Vec<String> = app
+        .services_list(&wl)
+        .await?
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    if let Some(s) = services.iter().find(|s| !known.contains(s)) {
+        anyhow::bail!(
+            "{wl} has no service `{s}` (its services: {})",
+            known.join(", ")
+        );
+    }
+    let tail = tail.map(|n| n.to_string());
+    let mut args = vec!["logs"];
+    if follow {
+        args.push("--follow");
+    }
+    if let Some(n) = &tail {
+        args.extend(["--tail", n]);
+    }
+    if let Some(s) = &since {
+        args.extend(["--since", s]);
+    }
+    if timestamps {
+        args.push("--timestamps");
+    }
+    args.extend(services.iter().map(String::as_str));
+    let (program, argv) = app.compose_command(&wl, &args).await?;
+    let status = tokio::process::Command::new(&program)
+        .args(&argv)
+        .status()
+        .await
+        .map_err(|e| anyhow::anyhow!("running {program}: {e}"))?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
 }

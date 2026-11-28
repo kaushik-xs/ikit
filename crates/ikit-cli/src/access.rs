@@ -119,6 +119,7 @@ impl Command {
             Command::Service(c) => match c {
                 ServiceCmd::List | ServiceCmd::Show { .. } | ServiceCmd::Secret(_) => Read,
                 ServiceCmd::Upgrade { .. }
+                | ServiceCmd::Deploy { .. }
                 | ServiceCmd::Set { .. }
                 | ServiceCmd::Publish { .. }
                 | ServiceCmd::Rm { .. } => Write,
@@ -213,7 +214,7 @@ impl Command {
                     | BackendCmd::Unbind { .. },
                 ) => Write,
             },
-            Command::Render | Command::Plan | Command::Status { .. } => Read,
+            Command::Render | Command::Plan | Command::Status { .. } | Command::Logs { .. } => Read,
             Command::Apply { .. } | Command::Destroy { .. } => Write,
         }
     }

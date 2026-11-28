@@ -31,6 +31,7 @@ mod registry;
 mod registry_auth;
 mod registry_edit;
 mod registry_ops;
+mod release;
 mod remote;
 mod resources;
 mod routes;
@@ -45,7 +46,7 @@ mod zerotier;
 
 pub use backup::BackupReport;
 pub use context::resolve_org;
-pub use deploy::{ApplyReport, ContainerStatus, DeployPlan};
+pub use deploy::{ApplyOptions, ApplyReport, ContainerStatus, DeployPlan, PulledImage};
 pub use drift::{DriftItem, DriftKind, DriftReport};
 pub use edge::{
     EdgeInstallAction, EdgeInstallReport, EdgeInstallRequest, EdgePlan, EdgeSite, EdgeStatus,
@@ -73,6 +74,7 @@ pub use profiles::AddProfile;
 pub use registry::{AddVersion, Outdated, RegistryFilter};
 pub use registry_edit::{ServiceChanges, VersionChanges, VersionUpdate};
 pub use registry_ops::{ImageRef, SyncReport};
+pub use release::{PreparedVersion, VersionDeploy, VersionDeployReport};
 pub use remote::{
     HistoryEntry, PullReport, Remote, RemoteOverrides, RemoteStatus, RestoreReport, Session,
     SessionOptions, SyncOutcome, org_clone, org_history, org_lock_info, org_pull, org_restore,

@@ -329,6 +329,20 @@ pub enum VersionCmd {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Remove all but the newest N versions of a service, skipping versions any workload
+    /// runs (so a rollback target stays as long as something uses it). For services that
+    /// get a version per release from `ikit svc deploy`.
+    Prune {
+        name: String,
+        /// How many of the newest versions to keep.
+        #[arg(long, default_value_t = 10)]
+        keep: usize,
+        /// Only list what would be removed.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, short)]
+        yes: bool,
+    },
 }
 
 pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
@@ -431,6 +445,47 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 if ctx.output == Output::Table {
                     println!("Removed {name}@{version}.");
                 }
+            }
+        }
+        RegistryCmd::Version(VersionCmd::Prune {
+            name,
+            keep,
+            dry_run,
+            yes,
+        }) => {
+            let (candidates, _) = app.registry_version_prune(&name, keep, true).await?;
+            if candidates.is_empty() {
+                if ctx.output == Output::Json {
+                    return print_json(&serde_json::json!({ "removed": [], "dry_run": dry_run }));
+                }
+                println!("Nothing to prune: {name} has at most {keep} unused old versions.");
+                return Ok(());
+            }
+            let list = candidates
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if dry_run {
+                if ctx.output == Output::Json {
+                    return print_json(
+                        &serde_json::json!({ "removed": candidates, "dry_run": true }),
+                    );
+                }
+                println!("Would remove {name}@{{{list}}}.");
+                return Ok(());
+            }
+            if !ctx.confirm(&format!("Remove {name}@{{{list}}} from the registry?"), yes)? {
+                return Ok(());
+            }
+            let (removed, in_use) = app.registry_version_prune(&name, keep, false).await?;
+            if ctx.output == Output::Json {
+                return print_json(&serde_json::json!({ "removed": removed, "in_use": in_use }));
+            }
+            println!("Removed {} version(s) of {name}.", removed.len());
+            if !in_use.is_empty() {
+                let kept: Vec<String> = in_use.iter().map(ToString::to_string).collect();
+                println!("Kept {} (in use).", kept.join(", "));
             }
         }
         RegistryCmd::Set(args) => {

@@ -4,7 +4,7 @@
 //! target and in `~/.ikit/<org>/<workload>/` on an SSH target. Those files are the record of
 //! what was last applied, so `plan` diffs against what the target actually has.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -98,6 +98,114 @@ pub struct ApplyReport {
     pub hooks_ran: Vec<HookOutcome>,
     /// The ZeroTier sidecar's member, authorized by the apply, if the workload runs one.
     pub zerotier: Option<Member>,
+    /// Images pulled by `apply --pull`, with the image each service ran before and after.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pulled: Vec<PulledImage>,
+}
+
+/// How `deploy_apply_with` runs.
+#[derive(Debug, Clone, Default)]
+pub struct ApplyOptions {
+    /// Re-run hook scripts that changed after being applied.
+    pub allow_changed: bool,
+    /// Pull these services' images before starting them (`docker compose pull`), so a
+    /// floating tag such as `:latest` picks up what was pushed since. `Some(vec![])` pulls
+    /// every service. Refused in envs that require digest-pinned images.
+    pub pull: Option<Vec<String>>,
+}
+
+/// A service's image around an `apply --pull`: the image ID its container ran before the
+/// pull and after the apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PulledImage {
+    pub service: String,
+    pub image: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+impl PulledImage {
+    /// Whether the service now runs a different image than before the pull.
+    pub fn changed(&self) -> bool {
+        self.before != self.after
+    }
+}
+
+/// The program and arguments of `docker compose <args>` for `project` at `place`.
+pub(crate) fn compose_argv(
+    place: &Place,
+    project: &str,
+    args: &[&str],
+) -> (&'static str, Vec<String>) {
+    match place {
+        Place::Local(dir) => {
+            let d = dir.display().to_string();
+            let mut all: Vec<String> = vec![
+                "compose".into(),
+                "--project-directory".into(),
+                d.clone(),
+                "-p".into(),
+                project.into(),
+            ];
+            for f in [COMPOSE_FILE, SECRETS_FILE] {
+                all.extend(["-f".to_owned(), format!("{d}/{f}")]);
+            }
+            all.extend(args.iter().map(|a| a.to_string()));
+            ("docker", all)
+        }
+        Place::Ssh { args: ssh, dir } => {
+            let script = format!(
+                "cd {} && docker compose -p {} -f {COMPOSE_FILE} -f {SECRETS_FILE} {}",
+                sh(dir),
+                sh(project),
+                args.iter()
+                    .map(|a| sh_word(a))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            let mut all = ssh.clone();
+            all.push(script);
+            ("ssh", all)
+        }
+    }
+}
+
+/// Image IDs of the project's containers by service, from `docker compose images --format
+/// json`. Container names are `<project>-<service>-<n>`.
+pub(crate) fn parse_compose_images(
+    project: &str,
+    json: &str,
+) -> BTreeMap<String, (String, String)> {
+    #[derive(Deserialize)]
+    struct Row {
+        #[serde(rename = "ID")]
+        id: String,
+        #[serde(rename = "ContainerName")]
+        container: String,
+        #[serde(rename = "Repository", default)]
+        repository: String,
+        #[serde(rename = "Tag", default)]
+        tag: String,
+    }
+    let rows: Vec<Row> = serde_json::from_str(json.trim()).unwrap_or_default();
+    let prefix = format!("{project}-");
+    let mut out = BTreeMap::new();
+    for r in rows {
+        let Some(rest) = r.container.strip_prefix(&prefix) else {
+            continue;
+        };
+        let service = match rest.rsplit_once('-') {
+            Some((svc, n)) if n.chars().all(|c| c.is_ascii_digit()) => svc,
+            _ => rest,
+        };
+        let image = if r.tag.is_empty() {
+            r.repository
+        } else {
+            format!("{}:{}", r.repository, r.tag)
+        };
+        out.entry(service.to_owned()).or_insert((r.id, image));
+    }
+    out
 }
 
 /// Where a workload's compose project lives.
@@ -310,35 +418,23 @@ impl App {
         stdin: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<ExecOutput> {
-        match place {
-            Place::Local(dir) => {
-                let d = dir.display().to_string();
-                let mut all: Vec<String> = vec![
-                    "compose".into(),
-                    "--project-directory".into(),
-                    d.clone(),
-                    "-p".into(),
-                    project.into(),
-                ];
-                for f in [COMPOSE_FILE, SECRETS_FILE] {
-                    all.extend(["-f".to_owned(), format!("{d}/{f}")]);
-                }
-                all.extend(args.iter().map(|a| a.to_string()));
-                Ok(self.exec.run("docker", &all, stdin, timeout).await?)
-            }
-            Place::Ssh { args: ssh, dir } => {
-                let script = format!(
-                    "cd {} && docker compose -p {} -f {COMPOSE_FILE} -f {SECRETS_FILE} {}",
-                    sh(dir),
-                    sh(project),
-                    args.iter()
-                        .map(|a| sh_word(a))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                );
-                self.ssh(ssh, &script, stdin, timeout).await
-            }
-        }
+        let (program, all) = compose_argv(place, project, args);
+        Ok(self.exec.run(program, &all, stdin, timeout).await?)
+    }
+
+    /// The command that runs `docker compose <args>` for the selected workload on its target
+    /// (`docker …` locally, `ssh … 'cd … && docker compose …'` remotely), for callers that
+    /// run it themselves with the terminal attached, such as `ikit logs --follow`.
+    pub async fn compose_command(
+        &self,
+        workload: &str,
+        args: &[&str],
+    ) -> Result<(String, Vec<String>)> {
+        let wl = self.workload_get(workload).await?;
+        let target = self.target_show(&wl.target).await?;
+        let place = self.place(&target, workload)?;
+        let (program, argv) = compose_argv(&place, workload, args);
+        Ok((program.to_owned(), argv))
     }
 
     async fn docker_login(
@@ -604,12 +700,75 @@ impl App {
         actor: &str,
         allow_changed: bool,
     ) -> Result<ApplyReport> {
+        let opts = ApplyOptions {
+            allow_changed,
+            ..Default::default()
+        };
+        self.deploy_apply_with(expected, actor, &opts).await
+    }
+
+    /// [`App::deploy_apply`] with options, such as pulling images first.
+    pub async fn deploy_apply_with(
+        &self,
+        expected: &DeployPlan,
+        actor: &str,
+        opts: &ApplyOptions,
+    ) -> Result<ApplyReport> {
         let wl = self.workload_get(&expected.workload).await?;
+        if let Some(services) = &opts.pull {
+            self.check_pull(&wl, services).await?;
+        }
         let holder = format!("{actor} (pid {})", std::process::id());
         self.lock(&wl, &holder).await?;
-        let result = self.apply_locked(&wl, expected, actor, allow_changed).await;
+        let result = self.apply_locked(&wl, expected, actor, opts).await;
         self.store.workloads().unlock(wl.id, &holder).await?;
         result
+    }
+
+    /// Whether `apply --pull` may run on `workload` for `services` (empty: all of them).
+    pub async fn deploy_check_pull(&self, workload: &str, services: &[String]) -> Result<()> {
+        let wl = self.workload_get(workload).await?;
+        self.check_pull(&wl, services).await
+    }
+
+    /// `apply --pull` floats on tags, which envs that require digest-pinned images refuse;
+    /// the services named must be in the workload.
+    pub(crate) async fn check_pull(&self, wl: &Workload, services: &[String]) -> Result<()> {
+        if self.config()?.require_digest_envs.contains(&wl.env) {
+            return Err(AppError::Invalid(format!(
+                "`{}` deploys use digest-pinned images, so there is nothing to pull: deploy a version with `ikit svc deploy <service> --version <x.y.z>`",
+                wl.env
+            )));
+        }
+        let known: BTreeSet<String> = self
+            .services_list(&wl.name)
+            .await?
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        if let Some(unknown) = services.iter().find(|s| !known.contains(*s)) {
+            return Err(AppError::NotFound(format!(
+                "service `{unknown}` in {} (its services: {})",
+                wl.name,
+                known.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        Ok(())
+    }
+
+    /// Image IDs the project's containers run, by service (empty if none run yet).
+    async fn container_images(
+        &self,
+        place: &Place,
+        project: &str,
+    ) -> Result<BTreeMap<String, (String, String)>> {
+        let out = self
+            .compose(place, project, &["images", "--format", "json"], QUICK)
+            .await?;
+        if !out.success() {
+            return Ok(Default::default());
+        }
+        Ok(parse_compose_images(project, &out.stdout))
     }
 
     async fn apply_locked(
@@ -617,8 +776,9 @@ impl App {
         wl: &Workload,
         expected: &DeployPlan,
         actor: &str,
-        allow_changed: bool,
+        opts: &ApplyOptions,
     ) -> Result<ApplyReport> {
+        let allow_changed = opts.allow_changed;
         let plan = self.deploy_plan(&wl.name).await?;
         if let Some(b) = plan.blockers.first() {
             return Err(AppError::Invalid(b.clone()));
@@ -670,7 +830,7 @@ impl App {
             self.write_files(&place, &rendered).await?;
             self.ensure_link_networks(wl, &place).await?;
             let logins = self.store.registry().logins().await?;
-            let hosts: std::collections::BTreeSet<String> = rendered
+            let hosts: BTreeSet<String> = rendered
                 .images
                 .iter()
                 .map(|i| compose::image_registry(i))
@@ -680,6 +840,21 @@ impl App {
                 self.docker_login(&place, &login.host, &login.username, &password)
                     .await?;
             }
+            // `apply --pull`: fetch what the tags point at now; `up` below then recreates
+            // only the containers whose image changed.
+            let before = match &opts.pull {
+                Some(services) => {
+                    let before = self.container_images(&place, &wl.name).await?;
+                    let mut args = vec!["pull", "--quiet"];
+                    args.extend(services.iter().map(String::as_str));
+                    let out = self.compose(&place, &wl.name, &args, DEPLOY).await?;
+                    if !out.success() {
+                        return Err(failed("docker compose pull", &out));
+                    }
+                    Some(before)
+                }
+                None => None,
+            };
             // Data services first when hooks must prepare them (databases, roles) before
             // the services that use them start.
             let services = self.store.workloads().services(wl.id).await?;
@@ -735,6 +910,30 @@ impl App {
             if !out.success() {
                 return Err(failed(&format!("docker compose {}", args[0]), &out));
             }
+            let pulled = match (&before, &opts.pull) {
+                (Some(before), Some(services)) => {
+                    let after = self.container_images(&place, &wl.name).await?;
+                    let names: Vec<String> = if services.is_empty() {
+                        after.keys().cloned().collect()
+                    } else {
+                        services.clone()
+                    };
+                    names
+                        .into_iter()
+                        .map(|service| {
+                            let b = before.get(&service);
+                            let a = after.get(&service);
+                            PulledImage {
+                                image: a.or(b).map(|(_, i)| i.clone()).unwrap_or_default(),
+                                before: b.map(|(id, _)| id.clone()),
+                                after: a.map(|(id, _)| id.clone()),
+                                service,
+                            }
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
             // Services run with their new keys now; the rotated-out ones can go.
             self.retire_keys(wl).await?;
             // The proxy switches over once the services are up and healthy.
@@ -762,12 +961,12 @@ impl App {
                 )
                 .await?,
             );
-            Ok((ran, zerotier))
+            Ok((ran, zerotier, pulled))
         }
         .await;
 
         match outcome {
-            Ok((hooks_ran, zerotier)) => {
+            Ok((hooks_ran, zerotier, pulled)) => {
                 self.store
                     .workloads()
                     .set_status(wl.id, WorkloadStatus::Applied)
@@ -783,6 +982,7 @@ impl App {
                     containers,
                     hooks_ran,
                     zerotier,
+                    pulled,
                 })
             }
             Err(e) => {
@@ -1016,6 +1216,24 @@ mod tests {
     use crate::testing::app;
     use crate::{Exec, ServiceRequest};
 
+    #[test]
+    fn compose_images_are_keyed_by_service() {
+        let json = r#"[
+          {"ID":"sha256:aa","ContainerName":"wl-x-dev-001-web-1","Repository":"ghcr.io/acme/web","Tag":"latest"},
+          {"ID":"sha256:bb","ContainerName":"wl-x-dev-001-sim-worker-2","Repository":"ghcr.io/acme/sim-worker","Tag":"1.0"},
+          {"ID":"sha256:cc","ContainerName":"wl-x-dev-001-sim-worker-1","Repository":"ghcr.io/acme/sim-worker","Tag":"1.0"},
+          {"ID":"sha256:dd","ContainerName":"other-project-web-1","Repository":"web","Tag":"latest"}
+        ]"#;
+        let images = parse_compose_images("wl-x-dev-001", json);
+        assert_eq!(images.len(), 2);
+        assert_eq!(
+            images["web"],
+            ("sha256:aa".to_owned(), "ghcr.io/acme/web:latest".to_owned())
+        );
+        assert_eq!(images["sim-worker"].0, "sha256:bb");
+        assert!(parse_compose_images("p", "not json").is_empty());
+    }
+
     /// Answers docker commands like a healthy daemon and records them.
     #[derive(Default)]
     struct FakeDocker {
@@ -1030,6 +1248,8 @@ mod tests {
         listeners_fail: Mutex<Option<String>>,
         /// Claim files written to the host.
         claims: Mutex<Vec<String>>,
+        /// Whether `compose pull` ran: `compose images` then reports a newer image.
+        pulled: Mutex<bool>,
     }
 
     impl FakeDocker {
@@ -1164,6 +1384,25 @@ mod tests {
                     ..Default::default()
                 });
             }
+            if line.contains(" pull --quiet") {
+                *self.pulled.lock().unwrap() = true;
+                return ok("");
+            }
+            if line.contains(" images --format json") {
+                let id = if *self.pulled.lock().unwrap() {
+                    "sha256:new"
+                } else {
+                    "sha256:old"
+                };
+                let project = args
+                    .iter()
+                    .position(|a| a == "-p")
+                    .map(|i| args[i + 1].clone())
+                    .unwrap_or_default();
+                return ok(&format!(
+                    r#"[{{"ID":"{id}","ContainerName":"{project}-redis-1","Repository":"redis","Tag":"7.4.1"}}]"#
+                ));
+            }
             if line.contains(" ps ") {
                 return ok(
                     r#"{"Service":"redis","State":"running","Health":"healthy","Status":"Up 3 seconds","Publishers":[{"URL":"0.0.0.0","TargetPort":6379,"PublishedPort":16379,"Protocol":"tcp"}]}"#,
@@ -1192,6 +1431,165 @@ mod tests {
             .await
             .unwrap();
         (dir, app, docker)
+    }
+
+    #[tokio::test]
+    async fn apply_pull_pulls_before_up_and_reports_new_images() {
+        let (_dir, app, docker) = setup().await;
+        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+        // Nothing changed in the plan, yet a pull still runs and recreates what changed.
+        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        assert!(!plan.needs_apply());
+        assert!(
+            app.deploy_check_pull("wl-acme-dev-001", &["nope".into()])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("nope")
+        );
+        let opts = ApplyOptions {
+            pull: Some(vec!["redis".into()]),
+            ..Default::default()
+        };
+        let report = app.deploy_apply_with(&plan, "test", &opts).await.unwrap();
+        assert_eq!(report.pulled.len(), 1, "{:?}", report.pulled);
+        let p = &report.pulled[0];
+        assert_eq!(p.service, "redis");
+        assert_eq!(p.before.as_deref(), Some("sha256:old"));
+        assert_eq!(p.after.as_deref(), Some("sha256:new"));
+        assert!(p.changed());
+        let calls = docker.calls.lock().unwrap().clone();
+        let pull = calls.iter().position(|c| c.contains(" pull --quiet redis"));
+        let up = calls.iter().rposition(|c| c.contains(" up --detach"));
+        assert!(pull.is_some() && pull < up, "{calls:?}");
+    }
+
+    fn release(version: &str, digest: Option<char>) -> crate::VersionDeploy {
+        crate::VersionDeploy {
+            service: "redis".into(),
+            version: version.parse().unwrap(),
+            image: None,
+            digest: digest.map(|c| format!("sha256:{}", c.to_string().repeat(64))),
+            rollback: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn svc_deploy_registers_pins_and_applies_a_version() {
+        let (_dir, app, _) = setup().await;
+        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+
+        let report = app
+            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('a')), "test")
+            .await
+            .unwrap();
+        let p = &report.prepared;
+        assert!(p.registered && p.pinned);
+        assert_eq!(p.previous.to_string(), "7.4.1");
+        assert_eq!(p.image, "redis:7.9.0");
+        assert!(report.apply.is_some());
+        let svc = &app.services_list("wl-acme-dev-001").await.unwrap()[0];
+        assert_eq!(svc.version.to_string(), "7.9.0");
+        assert_eq!(svc.constraint.to_string(), "7.9.0");
+        let compose = app
+            .render_workload("wl-acme-dev-001")
+            .await
+            .unwrap()
+            .compose;
+        assert!(compose.contains("redis:7.9.0@sha256:aaaa"), "{compose}");
+
+        // Again with the same digest: nothing to do. With another one: the tag moved.
+        let again = app
+            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('a')), "test")
+            .await
+            .unwrap();
+        assert!(!again.prepared.registered && again.apply.is_none());
+        let err = app
+            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('b')), "test")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("must never move"), "{err}");
+        let err = app
+            .service_deploy_version("wl-acme-dev-001", &release("7.9.1", Some('z')), "test")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not of the form"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn svc_deploy_rolls_back_when_the_apply_fails() {
+        let (_dir, app, docker) = setup().await;
+        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+
+        docker.fail_up.lock().unwrap().push_back(true);
+        let err = app
+            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('c')), "test")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("rolled back to 7.4.1"), "{err}");
+        assert!(err.contains("removed from the registry"), "{err}");
+        let entry = app.registry_show("redis").await.unwrap();
+        assert!(entry.version(&"7.9.0".parse().unwrap()).is_none());
+        let svc = &app.services_list("wl-acme-dev-001").await.unwrap()[0];
+        assert_eq!(svc.version.to_string(), "7.4.1");
+        assert_eq!(
+            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            WorkloadStatus::Applied
+        );
+    }
+
+    #[tokio::test]
+    async fn prune_keeps_the_newest_and_versions_in_use() {
+        let (_dir, app, _) = setup().await;
+        for v in ["7.5.0", "7.6.0"] {
+            let add = crate::registry::AddVersion {
+                version: v.parse().unwrap(),
+                image: format!("redis:{v}"),
+                digest: None,
+                release_notes: None,
+                spec: None,
+                copy_from: None,
+            };
+            app.registry_version_add("redis", add).await.unwrap();
+        }
+        let names = |vs: &[semver::Version]| vs.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let (dry, _) = app.registry_version_prune("redis", 1, true).await.unwrap();
+        assert_eq!(names(&dry), ["7.5.0"]);
+        assert_eq!(app.registry_show("redis").await.unwrap().versions.len(), 3);
+        let (removed, in_use) = app.registry_version_prune("redis", 1, false).await.unwrap();
+        assert_eq!(names(&removed), ["7.5.0"]);
+        assert_eq!(names(&in_use), ["7.4.1"]);
+        let left: Vec<String> = app
+            .registry_show("redis")
+            .await
+            .unwrap()
+            .versions
+            .iter()
+            .map(|v| v.version.to_string())
+            .collect();
+        assert_eq!(left, ["7.6.0", "7.4.1"]);
+    }
+
+    #[tokio::test]
+    async fn apply_pull_is_refused_where_digests_are_required() {
+        let (_dir, app, _) = app().await;
+        let app = app.with_exec(Arc::new(FakeDocker::default()));
+        app.target_attach("laptop", Connection::Local)
+            .await
+            .unwrap();
+        app.workload_create("prod", "laptop").await.unwrap();
+        let err = app
+            .deploy_check_pull("wl-acme-prod-001", &[])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("svc deploy"), "{err}");
     }
 
     #[tokio::test]
