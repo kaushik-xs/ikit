@@ -94,13 +94,24 @@ if [ "$RESET" = 1 ]; then
 fi
 echo "platform: $PF   app: $APP" >&2
 # Both workloads stand alone. Reused workloads may still carry a `wl link` from an older
-# env-up.sh, which would put their app and platform services on a shared network: drop
-# every link either one has, in both directions.
+# env-up.sh, which would put their app and platform services on a shared network. A link
+# between the two is always dropped; a link to any other workload was made by someone on
+# purpose, so it is only dropped with --reset (otherwise the script stops and names it).
+pair() { [ "$1" = "$APP" ] || [ "$1" = "$PF" ]; }
+unlinks=()   # "<provider> <consumer>" pairs, checked before any is removed
 for wl in "$APP" "$PF"; do
   links=$($IKIT --no-input --wl "$wl" wl links -o json)
-  for p in $(jq -r '.links_to[]' <<<"$links"); do ik wl unlink "$p" --wl "$wl"; done
-  for c in $(jq -r '.linked_from[]' <<<"$links"); do ik wl unlink "$wl" --wl "$c"; done
+  for p in $(jq -r '.links_to[]' <<<"$links"); do unlinks+=("$p $wl"); done
+  for c in $(jq -r '.linked_from[]' <<<"$links"); do unlinks+=("$wl $c"); done
 done
+# A link between the pair shows up from both sides; keep each once.
+mapfile -t unlinks < <(printf '%s\n' "${unlinks[@]}" | sed '/^$/d' | sort -u)
+for u in "${unlinks[@]}"; do
+  set -- $u
+  pair "$1" && pair "$2" || [ "$RESET" = 1 ] || {
+    echo "$2 links to $1; unlink it (ikit wl unlink $1 --wl $2) or pass --reset" >&2; exit 1; }
+done
+for u in "${unlinks[@]}"; do set -- $u; ik wl unlink "$1" --wl "$2"; done
 
 # 3. Platform workload. Secrets marked `generate` are created here, APP_KEY_SEED among them.
 export IKIT_SECRET_COMMON_SERVICES_SMTP_PASS=$SMTP_PASS
