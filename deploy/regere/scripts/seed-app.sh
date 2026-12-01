@@ -38,7 +38,7 @@ dc() { docker compose -p "$IKIT_WORKLOAD" -f compose.yaml -f secrets.compose.yam
 services=$(cat <<JSON
 [
   {"slug":"authrs","name":"Auth","base_url":"$AUTHRS_URL","service_type":"other","docker_image":"kaushik91/authrs","tag":"latest"},
-  {"slug":"","name":"Launchpad","base_url":"${LAUNCHPAD_PUBLIC_URL%/}","service_type":"other","docker_image":"kaushik91/launchpad","tag":"latest"},
+  {"slug":"","name":"Launchpad","base_url":"${LAUNCHPAD_PUBLIC_URL%/}","service_type":"other","docker_image":"ghcr.io/regere-ai/launchpad","tag":"latest"},
   {"slug":"core","name":"Core","base_url":"$CORE_URL","service_type":"framework","docker_image":"kaushik91/service-kit","tag":"latest"},
   {"slug":"workflow","name":"Workflow Engine","base_url":"$WORKFLOW_URL","service_type":"other","docker_image":"kaushik91/workflow-engine","tag":"latest"},
   {"slug":"load-optimizer","name":"Load Optimizer","base_url":"$LOAD_OPTIMIZER_URL","service_type":"platform","docker_image":"ghcr.io/regere-ai/load-optimizer","tag":"latest"},
