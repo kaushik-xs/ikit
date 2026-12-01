@@ -28,6 +28,8 @@ pub enum OrgCmd {
     Show { name: Option<String> },
     /// Make an org active for later commands.
     Use { name: String },
+    /// Add an environment to the active org, so workloads can be created in it.
+    AddEnv { name: String },
     /// Delete an org's folder (database, registry, targets, profiles) and its keychain
     /// entries. Refused while it has workloads.
     #[command(alias = "remove")]
@@ -185,6 +187,21 @@ pub enum RemoteCmd {
 
 pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
     match cmd {
+        OrgCmd::AddEnv { name } => {
+            let org = ikit_app::resolve_org(&ctx.paths, ctx.org.as_deref())?;
+            let added = ikit_app::org_add_env(&ctx.paths, &org, &name)?;
+            if ctx.output == Output::Json {
+                return print_json(&serde_json::json!({ "org": org, "env": name, "added": added }));
+            }
+            println!(
+                "{}",
+                if added {
+                    format!("Added environment {name} to {org}.")
+                } else {
+                    format!("{org} already has environment {name}.")
+                }
+            );
+        }
         OrgCmd::Create {
             name,
             display_name,

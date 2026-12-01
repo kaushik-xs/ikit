@@ -142,6 +142,18 @@ impl App {
                 detail.workload.status
             )));
         }
+        // A first deploy that's still running leaves it `draft` with containers coming up, and
+        // one that was killed leaves them behind: both hold the lock.
+        if let Some(by) = self
+            .store
+            .workloads()
+            .lock_holder(detail.workload.id)
+            .await?
+        {
+            return Err(AppError::Invalid(format!(
+                "{name} is locked by another run ({by}); if it was killed, run `ikit destroy --wl {name}` first"
+            )));
+        }
         let mut created: Vec<String> = self
             .created_resources(&detail.workload)
             .await?

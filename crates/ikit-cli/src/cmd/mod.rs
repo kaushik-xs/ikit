@@ -1,6 +1,8 @@
 pub mod backup;
 pub mod deploy;
+pub mod doctor;
 pub mod edge;
+pub mod env;
 pub mod group;
 pub mod hook;
 pub mod identity;

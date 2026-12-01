@@ -71,6 +71,8 @@ ikit apply --pull [web,api]                        # pull floating tags (:latest
 ikit svc deploy web --version 1.4.0 [--digest sha256:…]   # register, pin, apply; rolls back on failure
 ikit logs [web] [-f] [-n 200] [--since 10m]        # container logs, locally or over SSH
 ikit svc show web --resolved                       # env values with references resolved
+ikit doctor [--all-orgs]                           # what needs someone, each with its fix
+ikit env new demo --recipe deploy/regere           # a whole local environment; env list/retry/undo/connect
 ikit wl runs                                       # apply/destroy history
 ikit destroy [--volumes]                           # removes containers; --volumes deletes data
 

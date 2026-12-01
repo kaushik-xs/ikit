@@ -2760,6 +2760,7 @@ dependencies = [
  "ikit-provider",
  "ikit-state",
  "keyring",
+ "libc",
  "object_store",
  "reqwest",
  "rmcp",

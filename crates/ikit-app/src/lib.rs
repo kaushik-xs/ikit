@@ -13,6 +13,7 @@ mod backup;
 mod context;
 mod deploy;
 mod docker_networks;
+mod doctor;
 mod drift;
 mod edge;
 pub mod exec;
@@ -47,6 +48,7 @@ mod zerotier;
 pub use backup::BackupReport;
 pub use context::resolve_org;
 pub use deploy::{ApplyOptions, ApplyReport, ContainerStatus, DeployPlan, PulledImage};
+pub use doctor::{ContainerHealth, Problem, Severity, WorkloadHealth, platform_of};
 pub use drift::{DriftItem, DriftKind, DriftReport};
 pub use edge::{
     EdgeInstallAction, EdgeInstallReport, EdgeInstallRequest, EdgePlan, EdgeSite, EdgeStatus,
@@ -65,8 +67,8 @@ pub use org_secrets::{
     secrets_revoke, secrets_split,
 };
 pub use orgs::{
-    NewOrg, OrgSummary, find_org_for_workload, org_config, org_create, org_list, org_remove,
-    org_show, org_use,
+    NewOrg, OrgSummary, find_org_for_workload, org_add_env, org_config, org_create, org_list,
+    org_remove, org_show, org_use,
 };
 pub use paths::{OrgPaths, Paths};
 pub use ports::{PortEntry, PortReport};

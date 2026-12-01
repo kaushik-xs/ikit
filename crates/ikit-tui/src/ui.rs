@@ -16,10 +16,11 @@ const ACCENT: Color = Color::Cyan;
 const MUTED: Color = Color::DarkGray;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    let keys = action_lines(app, f.area().width);
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(5),
-        Constraint::Length(2),
+        Constraint::Length(keys.len() as u16 + 1),
     ])
     .areas(f.area());
 
@@ -28,7 +29,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Layout::horizontal([Constraint::Length(20), Constraint::Min(20)]).areas(body);
     draw_sidebar(f, app, side);
     draw_main(f, app, main);
-    draw_footer(f, app, footer);
+    draw_footer(f, app, keys, footer);
 
     match &app.modal {
         None => {}
@@ -133,10 +134,11 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
         if i == app.section {
             selected = items.len();
         }
-        let num = if i < 9 {
-            format!("{} ", i + 1)
-        } else {
-            "  ".to_string()
+        let num = match s.title {
+            "Environments" => "W ".to_string(),
+            "Problems" => "0 ".to_string(),
+            _ if i < 9 => format!("{} ", i + 1),
+            _ => "  ".to_string(),
         };
         items.push(ListItem::new(Line::from(vec![
             Span::styled(num, Style::new().fg(MUTED)),
@@ -396,19 +398,33 @@ fn key_label(c: char) -> String {
     }
 }
 
-fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
-    let [actions, status] =
-        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
-    let key = |k: String| Span::styled(format!(" {k} "), Style::new().fg(Color::Black).bg(ACCENT));
-    let mut spans = Vec::new();
+/// The section's actions, on as many lines as they need.
+fn action_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let mut lines = vec![Vec::new()];
+    let mut used = 0;
     for a in app.current().actions {
-        spans.push(key(key_label(a.key)));
-        spans.push(Span::raw(format!(" {}  ", a.label)));
+        let (key, label) = (format!(" {} ", key_label(a.key)), format!(" {}  ", a.label));
+        let w = key.chars().count() + label.chars().count();
+        if used > 0 && used + w > width as usize {
+            lines.push(Vec::new());
+            used = 0;
+        }
+        used += w;
+        if let Some(line) = lines.last_mut() {
+            line.push(Span::styled(key, Style::new().fg(Color::Black).bg(ACCENT)));
+            line.push(Span::raw(label));
+        }
     }
-    if spans.is_empty() {
-        spans.push(Span::styled(" read-only ", Style::new().fg(MUTED)));
+    if used == 0 {
+        lines[0].push(Span::styled(" read-only ", Style::new().fg(MUTED)));
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), actions);
+    lines.into_iter().map(Line::from).collect()
+}
+
+fn draw_footer(f: &mut Frame, app: &App, keys: Vec<Line<'static>>, area: Rect) {
+    let [actions, status] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    f.render_widget(Paragraph::new(keys), actions);
 
     let line = match &app.status {
         Some((msg, true)) => Line::styled(format!(" {msg}"), Style::new().fg(Color::Red)),
@@ -424,6 +440,10 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 d(" sections  "),
                 k("o/w"),
                 d(" org/workload  "),
+                k("W"),
+                d(" environments  "),
+                k("0"),
+                d(" problems  "),
                 k("/"),
                 d(" filter  "),
                 k(":"),
@@ -524,6 +544,7 @@ fn draw_help(f: &mut Frame) {
         k("Tab ← →", "switch between sections and the table"),
         k("1-9", "jump to a section"),
         k("o / w", "go to Orgs / Workloads (Enter selects one)"),
+        k("W / 0", "go to Environments / Problems"),
         k("letters, ⏎", "the section's actions, listed at the bottom"),
         k("/", "filter the rows"),
         k("J / K", "scroll the details"),

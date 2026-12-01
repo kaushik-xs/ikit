@@ -36,7 +36,13 @@ impl Command {
     pub fn access(&self) -> Access {
         match self {
             // The TUI runs other ikit commands, each with its own session.
-            Command::Init | Command::Identity(_) | Command::Tui => Access::None,
+            Command::Init
+            | Command::Identity(_)
+            | Command::Tui
+            | Command::Env(_)
+            | Command::Ask { .. }
+            | Command::Doctor { all_orgs: true } => Access::None,
+            Command::Doctor { all_orgs: false } => Read,
             Command::Org(c) => match c {
                 // The secrets file travels with the org's state.
                 OrgCmd::Secrets(s) => match s {
@@ -50,7 +56,7 @@ impl Command {
                     | SecretsCmd::Merge { .. } => Write,
                 },
                 // Restore rewrites the local copy, which the write session then pushes.
-                OrgCmd::Restore { .. } | OrgCmd::Push => Write,
+                OrgCmd::Restore { .. } | OrgCmd::Push | OrgCmd::AddEnv { .. } => Write,
                 OrgCmd::Create { .. }
                 | OrgCmd::List
                 | OrgCmd::Show { .. }

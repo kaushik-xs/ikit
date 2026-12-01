@@ -153,3 +153,12 @@ Order:
    `ikit hook run seed --wl <app>`.
 6. Point `launchpad-headless-dev.regere.ai` at the new server; `ikit apply` the app again so
    Caddy gets the certificate.
+
+## From ikit (CLI or TUI)
+
+`ikit env new demo --recipe deploy/regere` runs `env-up.sh` for a local environment: it checks
+first (`env.yaml` lists what's needed), adds the name to the org, attaches this machine, imports
+missing services, binds the org's S3 and SQS backends, and creates the workloads itself so that
+`ikit env retry demo` and `ikit env undo demo` know them. In `ikit tui`: `W`, then `n`.
+`ikit env connect <app>` runs `env-connect.sh`. Domains are not covered; use `env-up.sh
+--public-url` for those.

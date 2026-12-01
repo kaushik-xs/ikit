@@ -37,6 +37,12 @@ Make an org active for later commands
 
 - `<NAME>`
 
+### `ikit org add-env`
+
+Add an environment to the active org, so workloads can be created in it
+
+- `<NAME>`
+
 ### `ikit org rm`
 
 Delete an org's folder (database, registry, targets, profiles) and its keychain entries. Refused while it has workloads
@@ -1309,6 +1315,65 @@ Only the value goes to stdout, so `$(ikit svc secret show api DB_PASS --yes)` wo
 - `<NAME>`
 - `<KEY>`
 - `-y`, `--yes` Skip the confirmation prompt
+
+## `ikit doctor`
+
+Say what needs someone: failed deploys, targets that don't answer, containers that keep restarting or aren't up, each with the command that helps. Exits 2 when there is something
+
+- `--all-orgs` Every org on this machine
+
+## `ikit ask`
+
+Answer a question from what ikit knows, e.g. `ikit ask what is broken`. No AI is involved and nothing leaves this machine
+
+- `<QUESTION>`
+
+## `ikit env`
+
+Whole environments: an app workload and the platform workload it uses
+
+### `ikit env list`
+
+List environments: each app with its platform, state and address, and launches that didn't finish
+
+### `ikit env check`
+
+Check what a new environment needs, without changing anything. Exits 2 when something stops it
+
+- `<NAME>` What it's called: lowercase letters and digits. Added to the org's environments
+- `--target` Where it runs: a target, or `local` for this machine (attached if needed)
+- `--recipe` Recipe folder holding env.yaml and env-up.sh (default: the last one used, or deploy/regere under the current folder)
+
+### `ikit env new`
+
+Create an environment on one machine, reachable from that machine: checks, then both workloads, secrets, hooks, ports and deploys. The email password comes from SMTP_PASS or a prompt and can wait
+
+- `<NAME>` What it's called: lowercase letters and digits. Added to the org's environments
+- `--target` Where it runs: a target, or `local` for this machine (attached if needed)
+- `--recipe` Recipe folder holding env.yaml and env-up.sh (default: the last one used, or deploy/regere under the current folder)
+
+### `ikit env connect`
+
+Point an app at a platform on the same target, and deploy. Data is kept
+
+- `<APP>` The app's workload
+- `--platform` The platform's workload (default: picked from a list; the only one there is)
+- `--recipe` Recipe folder (default: the last one used)
+- `-y`, `--yes`
+
+### `ikit env retry`
+
+Try a launch that didn't finish again: from the deploys if it got that far, else from the start (what it made is removed first)
+
+- `<NAME>`
+- `-y`, `--yes`
+
+### `ikit env undo`
+
+Remove what `env new` made: both workloads with their data, buckets and queues. The name stays in the org
+
+- `<NAME>`
+- `-y`, `--yes`
 
 ## `ikit tui`
 

@@ -27,6 +27,7 @@ pub enum Mode {
 /// - `{sel}`: the selected row's key, `{sel.a.b}`: a field of the selected row;
 /// - `{0}`, `{1}`, ...: answers to `inputs`, required;
 /// - `{0?}`: an optional positional, dropped when empty;
+/// - `{*sel.a}`: every item of a list in the selected row, as arguments of their own;
 /// - `--flag={0}`: an optional flag, passed as `--flag <value>` and dropped when empty;
 /// - `{wl}`, `{org}`: the current selection.
 pub struct Action {
@@ -89,7 +90,9 @@ impl Action {
 
     /// Whether the command needs a selected row.
     pub fn needs_selection(&self) -> bool {
-        self.args.iter().any(|a| a.contains("{sel"))
+        self.args
+            .iter()
+            .any(|a| a.contains("{sel") || a.contains("{*sel"))
             || self.confirm.is_some_and(|c| c.contains("{sel"))
     }
 }
@@ -250,6 +253,11 @@ pub static SECTIONS: &[Section] = &[
             act('u', "usage", &["registry", "usage", "{sel}"]),
             act('s', "sync", &["registry", "sync", "{sel}"]),
             act('O', "outdated", &["registry", "outdated"]),
+            act('D', "prune (dry run)", &["registry", "version", "prune", "{sel}", "--keep", "{0}", "--dry-run"])
+                .inputs(&["Versions to keep (e.g. 10)"]),
+            act('p', "prune", &["registry", "version", "prune", "{sel}", "--keep", "{0}", "--yes"])
+                .inputs(&["Versions to keep (e.g. 10)"])
+                .confirm("Remove old versions of {sel} that no workload runs?"),
             act('i', "import", &["registry", "import", "{0}"]).inputs(&["Registry YAML file"]),
             act('l', "logins", &["registry", "logins"]),
             act(
@@ -368,6 +376,16 @@ pub static SECTIONS: &[Section] = &[
         hint: "7. The services in the selected workload.",
         actions: &[
             act('\n', "show env", &["svc", "show", "{sel}"]),
+            act('v', "resolved env", &["svc", "show", "{sel}", "--resolved"]),
+            act('l', "logs", &["logs", "{sel}", "--tail", "200"]),
+            act('F', "follow logs", &["logs", "{sel}", "--follow", "--tail", "50"]).terminal(),
+            act('d', "deploy version", &["svc", "deploy", "{sel}", "--version", "{0}", "--image={1}", "--digest={2}", "--yes"])
+                .inputs(&[
+                    "Version (e.g. 1.4.0)",
+                    "Image (optional: the current repository with that tag)",
+                    "Digest sha256:… (optional: resolved from the tag)",
+                ])
+                .confirm("Deploy that version of {sel} in {wl}? It is put back if the deploy fails."),
             act('e', "set env", &["svc", "set", "{sel}", "{0}"])
                 .inputs(&["KEY=VALUE (a var its registry version declares; n declares a new one)"]),
             // A service only takes env vars its registry version declares; these add one to
@@ -421,6 +439,12 @@ pub static SECTIONS: &[Section] = &[
             act('a', "apply", &["apply", "--yes"]).confirm("Apply {wl} to its target?"),
             act('f', "force apply", &["apply", "--yes", "--force"])
                 .confirm("Re-apply {wl} even without changes (recreates drifted containers)?"),
+            act('P', "pull + apply", &["apply", "--pull", "--yes"])
+                .confirm("Pull every image of {wl} and recreate what changed?"),
+            act('u', "pull service", &["apply", "--pull", "{sel}", "--yes"])
+                .confirm("Pull {sel}'s image and recreate it if it changed?"),
+            act('l', "logs", &["logs", "{sel}", "--tail", "200"]),
+            act('F', "follow logs", &["logs", "{sel}", "--follow", "--tail", "50"]).terminal(),
             act('r', "render", &["render"]),
             act('d', "drift", &["status", "--drift"]),
             act('D', "drift (all)", &["status", "--drift", "--all"]),
@@ -625,6 +649,66 @@ pub static SECTIONS: &[Section] = &[
             act('x', "remove", &["mcp", "token", "rm", "{sel}"]).confirm("Remove MCP token {sel}?"),
         ],
     },
+    Section {
+        title: "Environments",
+        scope: Scope::Org,
+        list: &["env", "list"],
+        rows: array,
+        columns: &[
+            ("NAME", "name"),
+            ("STATE", "state"),
+            ("APP", "app"),
+            ("PLATFORM", "platform"),
+            ("TARGET", "target"),
+            ("OPEN", "url"),
+        ],
+        key: "name",
+        hint: "An app and the platform it uses. n creates one from three answers; nothing else needs deciding.",
+        actions: &[
+            act('\n', "use app", &["wl", "use", "{sel.app}"]).reselect(),
+            act('n', "new", &["env", "new", "{0}", "--target={1}", "--recipe={2}"])
+                .inputs(&[
+                    "What is it called? (lowercase letters and digits)",
+                    "Where? (a target, or `local`; empty: pick from a list)",
+                    "Recipe folder (empty: the last one used, or deploy/regere here)",
+                ])
+                .terminal()
+                .reselect(),
+            act('c', "check only", &["env", "check", "{0}", "--target={1}", "--recipe={2}"]).inputs(&[
+                "Name of the new environment",
+                "Where? (a target; empty: this machine)",
+                "Recipe folder (empty: the last one used, or deploy/regere here)",
+            ]),
+            act('C', "connect", &["env", "connect", "{sel.app}", "--recipe={0}"])
+                .inputs(&["Recipe folder (empty: the last one used, or deploy/regere here)"])
+                .terminal(),
+            act('r', "retry", &["env", "retry", "{sel.launch}"]).terminal().reselect(),
+            act('u', "undo", &["env", "undo", "{sel.launch}"]).terminal().reselect(),
+            act('p', "password", &["--wl", "{sel.app}", "svc", "secret", "show", "{0}", "{1}", "--yes"])
+                .inputs(&["Service (e.g. authrs)", "Secret (e.g. SEED_ADMIN_PASSWORD)"])
+                .confirm("Show this secret of {sel.app} in clear text? It is on screen until you close the panel."),
+            act('a', "add name", &["org", "add-env", "{0}"]).inputs(&["Environment name to add to the org"]),
+        ],
+    },
+    Section {
+        title: "Problems",
+        scope: Scope::Home,
+        list: &["doctor", "--all-orgs"],
+        rows: array,
+        columns: &[
+            ("", "severity"),
+            ("WHAT", "title"),
+            ("FIX", "fix"),
+            ("ORG", "org"),
+        ],
+        key: "title",
+        hint: "What needs someone, in every org. Enter fixes the selected one (it asks first). Empty: nothing does.",
+        actions: &[
+            // Attached to the terminal: a fix may ask which platform, show a plan or a log.
+            act('\n', "fix", &["{*sel.fix_args}"]).terminal(),
+            act('a', "ask", &["ask", "{0}"]).inputs(&["Question (e.g. what is broken, how do I open them, dev-007)"]),
+        ],
+    },
 ];
 
 /// The value at a dotted path; `a[].b` maps over an array.
@@ -727,6 +811,17 @@ impl Fill<'_> {
     pub fn args(&self, tokens: &[&str]) -> Result<Vec<String>, String> {
         let mut args = Vec::new();
         for tok in tokens {
+            if let Some(path) = tok.strip_prefix("{*sel.").and_then(|t| t.strip_suffix('}')) {
+                let row = self.row.ok_or("select a row first")?;
+                let Value::Array(items) = lookup(row, path) else {
+                    return Err("nothing to run for this one".into());
+                };
+                if items.is_empty() {
+                    return Err("nothing to run for this one".into());
+                }
+                args.extend(items.into_iter().map(text));
+                continue;
+            }
             if let Some((flag, value)) = tok.split_once('=')
                 && flag.starts_with("--")
                 && value.starts_with('{')
@@ -758,7 +853,9 @@ mod tests {
     use serde_json::json;
 
     /// Keys the TUI itself uses everywhere; section actions must not take them.
-    const GLOBAL_KEYS: &[char] = &['q', ':', '!', '?', 'j', 'k', '/', 'J', 'K', 'w', 'o'];
+    const GLOBAL_KEYS: &[char] = &[
+        'q', ':', '!', '?', 'j', 'k', '/', 'J', 'K', 'w', 'o', 'W', '0',
+    ];
 
     #[test]
     fn looks_up_paths() {
@@ -791,6 +888,19 @@ mod tests {
         );
         assert!(f.args(&["svc", "upgrade", "{sel}", "--to", "{0}"]).is_err());
         assert_eq!(f.text("Apply {wl}?").unwrap(), "Apply wl-acme-dev-001?");
+        let row = json!({"fix_args": ["--wl", "w x", "apply"], "none": []});
+        let f = Fill {
+            row: Some(&row),
+            key: "fix_args",
+            inputs: &[],
+            org: None,
+            wl: None,
+        };
+        assert_eq!(
+            f.args(&["{*sel.fix_args}"]).unwrap(),
+            vec!["--wl", "w x", "apply"]
+        );
+        assert!(f.args(&["{*sel.none}"]).is_err() && f.args(&["{*sel.missing}"]).is_err());
     }
 
     #[test]

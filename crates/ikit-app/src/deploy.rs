@@ -214,6 +214,30 @@ pub(crate) enum Place {
     Ssh { args: Vec<String>, dir: String },
 }
 
+/// The process id in a lock holder such as `cli:me (pid 123)`.
+fn holder_pid(holder: &str) -> Option<i32> {
+    let (_, pid) = holder.rsplit_once("(pid ")?;
+    pid.trim_end_matches(')').parse().ok().filter(|p| *p > 0)
+}
+
+/// Whether a process runs on this machine (assumed where that can't be told).
+#[cfg(unix)]
+fn process_alive(pid: i32) -> bool {
+    // Signal 0 only checks; EPERM means it exists but isn't ours.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(unix))]
+fn process_alive(_pid: i32) -> bool {
+    true
+}
+
+/// The org's `remote.yaml`, if its state is shared.
+fn org_remote_path(org: &crate::OrgPaths) -> Option<PathBuf> {
+    Some(org.dir.join("remote.yaml")).filter(|p| p.exists())
+}
+
 /// Single-quotes `s` for a POSIX shell.
 pub(crate) fn sh(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
@@ -677,19 +701,28 @@ impl App {
     }
 
     pub(crate) async fn lock(&self, wl: &Workload, holder: &str) -> Result<()> {
+        let locks = self.store.workloads();
         let stale = chrono::Utc::now() - STALE_LOCK;
-        if let Some(by) = self
-            .store
-            .workloads()
-            .try_lock(wl.id, holder, stale)
-            .await?
+        let Some(mut by) = locks.try_lock(wl.id, holder, stale).await? else {
+            return Ok(());
+        };
+        // A run that was killed leaves its lock. Its pid is this machine's unless the org's
+        // state is shared; if that process is gone, so is its claim.
+        if org_remote_path(&self.org).is_none()
+            && holder_pid(&by).is_some_and(|pid| !process_alive(pid))
         {
-            return Err(AppError::Invalid(format!(
-                "{} is locked by another run ({by}); try again when it finishes",
-                wl.name
-            )));
+            match locks.try_lock(wl.id, holder, chrono::Utc::now()).await? {
+                None => {
+                    tracing::warn!("took over the lock of a run that was killed ({by})");
+                    return Ok(());
+                }
+                Some(other) => by = other,
+            }
         }
-        Ok(())
+        Err(AppError::Invalid(format!(
+            "{} is locked by another run ({by}); try again when it finishes",
+            wl.name
+        )))
     }
 
     /// Applies `expected` (from [`App::deploy_plan`]). Refused if the plan changed since.
@@ -1232,6 +1265,40 @@ mod tests {
         );
         assert_eq!(images["sim-worker"].0, "sha256:bb");
         assert!(parse_compose_images("p", "not json").is_empty());
+    }
+
+    #[test]
+    fn lock_holders_name_their_process() {
+        assert_eq!(holder_pid("cli:me (pid 123)"), Some(123));
+        assert_eq!(holder_pid("mcp"), None);
+        assert!(process_alive(std::process::id() as i32));
+        assert!(!process_alive(i32::MAX));
+    }
+
+    #[tokio::test]
+    async fn a_killed_runs_lock_is_taken_over_unless_state_is_shared() {
+        let (_tmp, app, _) = crate::testing::app().await;
+        app.target_attach("box", ikit_core::Connection::Local)
+            .await
+            .unwrap();
+        let wl = app.workload_create("dev", "box").await.unwrap();
+        let dead = format!("cli:me (pid {})", i32::MAX);
+        let mine = format!("cli:me (pid {})", std::process::id());
+        app.lock(&wl, &dead).await.unwrap();
+        // Shared state: the process may be on another machine.
+        let remote = app.org.dir.join("remote.yaml");
+        std::fs::write(&remote, "").unwrap();
+        assert!(app.lock(&wl, &mine).await.is_err());
+        std::fs::remove_file(&remote).unwrap();
+        app.lock(&wl, &mine).await.unwrap();
+        // A live one keeps it, and the workload can't be removed under it.
+        let err = app.lock(&wl, &dead).await.unwrap_err();
+        assert!(err.to_string().contains("locked by another run"), "{err}");
+        let err = app
+            .workload_remove(&wl.name, Default::default())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("locked by another run"), "{err}");
     }
 
     /// Answers docker commands like a healthy daemon and records them.

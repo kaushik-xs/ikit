@@ -175,6 +175,23 @@ enum Command {
     /// Manage individual services in a workload.
     #[command(subcommand, name = "svc", alias = "service")]
     Service(cmd::service::ServiceCmd),
+    /// Say what needs someone: failed deploys, targets that don't answer, containers that
+    /// keep restarting or aren't up, each with the command that helps. Exits 2 when there
+    /// is something.
+    Doctor {
+        /// Every org on this machine.
+        #[arg(long)]
+        all_orgs: bool,
+    },
+    /// Answer a question from what ikit knows, e.g. `ikit ask what is broken`. No AI is
+    /// involved and nothing leaves this machine.
+    Ask {
+        #[arg(required = true, num_args = 1..)]
+        question: Vec<String>,
+    },
+    /// Whole environments: an app workload and the platform workload it uses.
+    #[command(subcommand)]
+    Env(cmd::env::EnvCmd),
     /// Open a terminal UI over the whole flow (orgs, registry, targets, workloads, deploys,
     /// routes, hooks, ...). It runs these same commands underneath.
     Tui,
@@ -338,6 +355,9 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
             since,
             timestamps,
         } => cmd::deploy::logs(ctx, &services, follow, tail, since, timestamps).await,
+        Command::Doctor { all_orgs } => cmd::doctor::run(ctx, all_orgs).await,
+        Command::Ask { question } => cmd::doctor::ask(ctx, &question.join(" ")).await,
+        Command::Env(c) => cmd::env::run(ctx, c).await,
         Command::Tui => cmd::tui::run(ctx).await,
     }
 }
