@@ -1,0 +1,50 @@
+[
+  {
+    "id": "ikit-deploy-dev",
+    "execute-command": "/opt/webhooks/deploy/ikit-deploy.sh",
+    "command-working-directory": "/opt/webhooks/deploy",
+    "include-command-output-in-response": false,
+    "pass-arguments-to-command": [
+      { "source": "string", "name": "dev" },
+      { "source": "payload", "name": "service" },
+      { "source": "string", "name": "" },
+      { "source": "string", "name": "" },
+      { "source": "payload", "name": "run" }
+    ],
+    "trigger-rule": {
+      "match": { "type": "value", "value": "{{ getenv \"IKIT_DEPLOY_DEV_SECRET\" }}", "parameter": { "source": "header", "name": "X-SECRET" } }
+    }
+  },
+  {
+    "id": "ikit-deploy-uat",
+    "execute-command": "/opt/webhooks/deploy/ikit-deploy.sh",
+    "command-working-directory": "/opt/webhooks/deploy",
+    "include-command-output-in-response": false,
+    "pass-arguments-to-command": [
+      { "source": "string", "name": "uat" },
+      { "source": "payload", "name": "service" },
+      { "source": "payload", "name": "version" },
+      { "source": "payload", "name": "digest" },
+      { "source": "payload", "name": "run" }
+    ],
+    "trigger-rule": {
+      "match": { "type": "value", "value": "{{ getenv \"IKIT_DEPLOY_UAT_SECRET\" }}", "parameter": { "source": "header", "name": "X-SECRET" } }
+    }
+  },
+  {
+    "id": "ikit-deploy-prod",
+    "execute-command": "/opt/webhooks/deploy/ikit-deploy.sh",
+    "command-working-directory": "/opt/webhooks/deploy",
+    "include-command-output-in-response": false,
+    "pass-arguments-to-command": [
+      { "source": "string", "name": "prod" },
+      { "source": "payload", "name": "service" },
+      { "source": "payload", "name": "version" },
+      { "source": "string", "name": "" },
+      { "source": "payload", "name": "run" }
+    ],
+    "trigger-rule": {
+      "match": { "type": "value", "value": "{{ getenv \"IKIT_DEPLOY_PROD_SECRET\" }}", "parameter": { "source": "header", "name": "X-SECRET" } }
+    }
+  }
+]

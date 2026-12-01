@@ -12,6 +12,7 @@ of envs (dev, qa, stg, ...) on one Docker engine without names colliding.
 | `scripts/seed-app.sh` | Library script: launchpad's service list (the platform services at `<gateway>/<slug>`), authrs tenants and admins, the core tenant. A `post-apply` hook on the app workload. |
 | `env-up.sh` | Brings up one env: creates (or resets) the two workloads, adds the services, removes any `wl link` left on either workload, adds the hooks, publishes or routes, applies. |
 | `mock-backends.sh` | Local S3 (RustFS) and SQS (ElasticMQ) for a mock run in a throwaway ikit home. |
+| `ui-local.sh` | Builds client-ui-next for one app workload so the browser calls that workload's launchpad (see below). |
 
 ## Naming
 
@@ -38,6 +39,24 @@ workload (with RabbitMQ, its only user), so core reaches it as `http://decision-
 Inside a workload nothing is written down either: references such as
 `service:decision-hub.internal_url` resolve to the workload's own services. A new env is `env-up.sh --env qa --target <target>`.
 
+## Bring an env up: `ikit up`
+
+```bash
+ikit up deploy/regere            # later runs: ikit up
+```
+
+It asks for the VMs, the UI, API and platform-gw domains and, when the org does not hold them
+yet, the SMTP password, ghcr.io login, AWS profile and certificate email. Answers are kept in
+the org's secret store and not asked again. It then shows a plan, sets everything up from
+`recipe.yaml`, deploys platform then app, and checks the domains. Running it again repairs or
+resumes; `--set ui_domain=...` changes an answer; `--dry-run` only shows the plan. An env set up
+by hand is adopted: nothing is created twice and its keys are kept.
+
+Only ports 80 and 443 are used between the VMs: launchpad calls platform-gw at its domain with a
+key limited to the app VM's addresses, and browsers open sockudo's WebSocket at `/app/*` there.
+A missing DNS record is added in Route 53 when the org's AWS profile may; existing records are
+never changed. `env-up.sh` remains for local runs without domains.
+
 ## What changed against yotta
 
 | yotta | here |
@@ -58,6 +77,27 @@ Inside a workload nothing is written down either: references such as
 | Caddy: `/ui/app1*` unstripped, `/rt/app/*` stripped, `/` redirected | a stripped `/rt` route; the UI at the root (`env-up.sh --public-url`) |
 | client-ui-next (Next.js) at `/ui/app1` | dwigital-shell at the UI host's root (its links are root-absolute); launchpad on its own host (`env-up.sh --public-url … --api-url …`); dwigital-shell calls launchpad server-side over the workload network |
 | redis on `0.0.0.0:6378`, postgres on the ZeroTier IP | nothing published except what browsers need (or what you publish on purpose) |
+
+## The UI talks to yotta unless you build it
+
+The published `client-ui-next:staging-latest` has `https://launchpad-headless-dev.regere.ai`
+compiled into its browser bundle (Next.js inlines `NEXT_PUBLIC_*` at build time). Whatever
+ikit sets at runtime, a UI from that image logs in to, reads and **writes** yotta dev; only
+its server side reaches the workload's own launchpad. Until client-ui-next reads its URLs at
+runtime, build it per app workload:
+
+```bash
+deploy/regere/ui-local.sh --app wl-regere-dev-005            # --src <checkout>, default ../client-ui-next
+```
+
+```bash
+deploy/regere/ui-local.sh --app wl-regere-dev-005 --undo     # back to the published image
+```
+
+It builds the checkout with the workload's own `NEXT_PUBLIC_LAUNCHPAD_API_URL` and simulation
+URL (what `env-up.sh` set), adds registry version `0.0.0-local.<wl>.g<sha>` for the image (a
+pre-release, so `latest` never picks it for another workload), pins the workload to it and
+applies. The image lives only on the engine that built it, so run it where the target is.
 
 ## Mock run (laptop, nothing outside it touched)
 
@@ -153,3 +193,12 @@ Order:
    `ikit hook run seed --wl <app>`.
 6. Point `launchpad-headless-dev.regere.ai` at the new server; `ikit apply` the app again so
    Caddy gets the certificate.
+
+## From ikit (CLI or TUI)
+
+`ikit env new demo --recipe deploy/regere` runs `env-up.sh` for a local environment: it checks
+first (`env.yaml` lists what's needed), adds the name to the org, attaches this machine, imports
+missing services, binds the org's S3 and SQS backends, and creates the workloads itself so that
+`ikit env retry demo` and `ikit env undo demo` know them. In `ikit tui`: `W`, then `n`.
+`ikit env connect <app>` runs `env-connect.sh`. Domains are not covered; use `env-up.sh
+--public-url` for those.

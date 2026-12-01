@@ -105,6 +105,11 @@ enum Command {
         /// Apply even when the plan has no changes (recreates drifted containers).
         #[arg(long)]
         force: bool,
+        /// Pull images first, so floating tags such as `:latest` pick up new pushes; only
+        /// containers whose image changed are recreated. Without services, pulls all of
+        /// them. Refused in envs that require digest-pinned images (use `ikit svc deploy`).
+        #[arg(long, num_args = 0.., value_delimiter = ',', value_name = "SERVICE")]
+        pull: Option<Vec<String>>,
     },
     /// Show the workload's containers on its target.
     Status {
@@ -114,6 +119,23 @@ enum Command {
         /// With --drift: every applied workload in the org.
         #[arg(long, requires = "drift")]
         all: bool,
+    },
+    /// Show the logs of the workload's containers on its target (locally or over SSH).
+    Logs {
+        /// Services to show (default: all of them).
+        services: Vec<String>,
+        /// Keep streaming new lines.
+        #[arg(long, short)]
+        follow: bool,
+        /// Lines to show from the end of each log (default: all).
+        #[arg(long, short = 'n', value_name = "LINES")]
+        tail: Option<u32>,
+        /// Only lines newer than this, e.g. 10m, 2h or 2026-11-28T10:00:00.
+        #[arg(long)]
+        since: Option<String>,
+        /// Prefix each line with its timestamp.
+        #[arg(long, short)]
+        timestamps: bool,
     },
     /// Stop and remove the workload's containers; the definition is kept.
     Destroy {
@@ -153,6 +175,27 @@ enum Command {
     /// Manage individual services in a workload.
     #[command(subcommand, name = "svc", alias = "service")]
     Service(cmd::service::ServiceCmd),
+    /// Say what needs someone: failed deploys, targets that don't answer, containers that
+    /// keep restarting or aren't up, each with the command that helps. Exits 2 when there
+    /// is something.
+    Doctor {
+        /// Every org on this machine.
+        #[arg(long)]
+        all_orgs: bool,
+    },
+    /// Answer a question from what ikit knows, e.g. `ikit ask what is broken`. No AI is
+    /// involved and nothing leaves this machine.
+    Ask {
+        #[arg(required = true, num_args = 1..)]
+        question: Vec<String>,
+    },
+    /// Whole environments: an app workload and the platform workload it uses.
+    #[command(subcommand)]
+    Env(cmd::env::EnvCmd),
+    /// Bring a whole env up from a recipe: asks for the domains and secrets once, works out
+    /// the rest, shows what it would do, then sets up and deploys it. Run it again to repair
+    /// or change the env.
+    Up(cmd::up::UpArgs),
     /// Open a terminal UI over the whole flow (orgs, registry, targets, workloads, deploys,
     /// routes, hooks, ...). It runs these same commands underneath.
     Tui,
@@ -298,16 +341,28 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
         Command::Net(c) => cmd::net::run(ctx, c).await,
         Command::Route(c) => cmd::route::run(ctx, c).await,
         Command::Resource(c) => cmd::resource::run(ctx, c).await,
+        Command::Up(args) => cmd::up::run(ctx, args).await,
         Command::Render => cmd::deploy::render(ctx).await,
         Command::Plan => cmd::deploy::plan(ctx).await,
         Command::Apply {
             yes,
             allow_changed,
             force,
-        } => cmd::deploy::apply(ctx, yes, allow_changed, force).await,
+            pull,
+        } => cmd::deploy::apply(ctx, yes, allow_changed, force, pull).await,
         Command::Status { drift: false, .. } => cmd::deploy::status(ctx).await,
         Command::Status { drift: true, all } => cmd::deploy::drift(ctx, all).await,
         Command::Destroy { volumes, yes } => cmd::deploy::destroy(ctx, volumes, yes).await,
+        Command::Logs {
+            services,
+            follow,
+            tail,
+            since,
+            timestamps,
+        } => cmd::deploy::logs(ctx, &services, follow, tail, since, timestamps).await,
+        Command::Doctor { all_orgs } => cmd::doctor::run(ctx, all_orgs).await,
+        Command::Ask { question } => cmd::doctor::ask(ctx, &question.join(" ")).await,
+        Command::Env(c) => cmd::env::run(ctx, c).await,
         Command::Tui => cmd::tui::run(ctx).await,
     }
 }
@@ -345,4 +400,78 @@ fn init_tracing(verbose: u8) {
         .with_writer(std::io::stderr)
         .without_time()
         .init();
+}
+
+/// `docs/cli.md`: every command with its description and options, from the clap
+/// definitions, so the reference never drifts from the binary.
+#[cfg(test)]
+mod reference {
+    use clap::CommandFactory;
+
+    fn render(cmd: &clap::Command, path: &str, out: &mut String) {
+        if cmd.is_hide_set() || cmd.get_name() == "help" {
+            return;
+        }
+        let depth = path.matches(' ').count();
+        if depth > 0 {
+            let hashes = "#".repeat((depth + 1).min(4));
+            out.push_str(&format!("{hashes} `{path}`\n\n"));
+            if let Some(about) = cmd.get_long_about().or(cmd.get_about()) {
+                out.push_str(&format!("{}\n\n", about.to_string().trim()));
+            }
+            let args: Vec<_> = cmd
+                .get_arguments()
+                .filter(|a| !a.is_global_set() && !a.is_hide_set())
+                .filter(|a| !matches!(a.get_id().as_str(), "help" | "version"))
+                .collect();
+            if !args.is_empty() {
+                for a in args {
+                    let name = match (a.get_long(), a.get_short()) {
+                        (Some(l), Some(s)) => format!("`-{s}`, `--{l}`"),
+                        (Some(l), None) => format!("`--{l}`"),
+                        (None, Some(s)) => format!("`-{s}`"),
+                        (None, None) => format!("`<{}>`", a.get_id().as_str().to_uppercase()),
+                    };
+                    let help = a
+                        .get_help()
+                        .map(|h| h.to_string().replace('\n', " "))
+                        .unwrap_or_default();
+                    out.push_str(format!("- {name} {help}").trim_end());
+                    out.push('\n');
+                }
+                out.push('\n');
+            }
+        }
+        for sub in cmd.get_subcommands() {
+            render(sub, &format!("{path} {}", sub.get_name()), out);
+        }
+    }
+
+    pub fn markdown() -> String {
+        let cmd = super::Cli::command();
+        let mut out = String::from(
+            "# ikit command reference\n\n\
+             Generated from the CLI definitions by `cargo test -p ikit-cli reference`; do not \
+             edit by hand. Regenerate with `UPDATE_CLI_REFERENCE=1 cargo test -p ikit-cli reference`.\n\n\
+             Global options (any command): `--home`, `--org`, `--wl`, `-o/--output table|json`, \
+             `--no-input`, `--identity-file`, `--lock-timeout`, `-v`.\n\n",
+        );
+        render(&cmd, "ikit", &mut out);
+        out.trim_end().to_owned() + "\n"
+    }
+
+    #[test]
+    fn reference_is_current() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md");
+        let want = markdown();
+        if std::env::var_os("UPDATE_CLI_REFERENCE").is_some() {
+            std::fs::write(path, &want).unwrap();
+            return;
+        }
+        let have = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            have == want,
+            "docs/cli.md is out of date; run `UPDATE_CLI_REFERENCE=1 cargo test -p ikit-cli reference`"
+        );
+    }
 }

@@ -371,6 +371,15 @@ impl WorkloadRepo for SqliteWorkloads {
         Ok(Some(current.unwrap_or_default()))
     }
 
+    async fn lock_holder(&self, workload_id: i64) -> Result<Option<String>> {
+        Ok(
+            sqlx::query_scalar::<_, String>("SELECT holder FROM locks WHERE workload_id = ?")
+                .bind(workload_id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
     async fn unlock(&self, workload_id: i64, holder: &str) -> Result<()> {
         sqlx::query!(
             "DELETE FROM locks WHERE workload_id = ? AND holder = ?",

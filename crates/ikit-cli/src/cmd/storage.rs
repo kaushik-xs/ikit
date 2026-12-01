@@ -35,15 +35,13 @@ pub enum StorageCmd {
         #[arg(long)]
         root: Option<PathBuf>,
     },
+    /// List blob storage locations.
     #[command(alias = "ls")]
     List,
-    Show {
-        name: String,
-    },
+    /// Show a storage location: provider, bucket, prefix and profile.
+    Show { name: String },
     /// Write, read back and delete a probe object.
-    Test {
-        name: String,
-    },
+    Test { name: String },
     /// List objects under the storage's prefix.
     Objects {
         name: String,

@@ -168,7 +168,7 @@ services:
   - api
   versions:
   - version: 0.0.0+spec.1
-    image: docker.io/kaushik91/launchpad:latest
+    image: ghcr.io/regere-ai/launchpad:latest
     release_notes: 'Floating tag `latest`. Spec revision 1: databases, URLs and keys come from templates, links, resources and generated secrets instead of pasted values.'
     ports:
     - container: 3000
@@ -556,6 +556,14 @@ services:
       from: service:sockudo.internal_url
     - name: MF_REALTIME__PUBLIC_PATH
       default: rt
+      description: Path browsers open the WebSocket under; `/` for none
+    - name: MF_REALTIME__PUBLIC_HOST
+      description: Host browsers open the WebSocket on; unset means the page's own
+    - name: MF_REALTIME__PUBLIC_PORT
+      description: Only used with PUBLIC_HOST
+    - name: MF_REALTIME__PUBLIC_TLS
+      enum: *id001
+      description: Only used with PUBLIC_HOST
     - name: MF_REALTIME__APP_ID
       from: service:sockudo.env.SOCKUDO_DEFAULT_APP_ID
     - name: MF_REALTIME__KEY
@@ -825,6 +833,35 @@ services:
     depends_on:
     - postgres@latest
     - simulation-service@latest
+- name: yard-recom
+  display_name: Yard Recommendations
+  description: Yard recommendation service
+  category: platform
+  tags:
+  - rust
+  - platform
+  versions:
+  - version: 0.0.0
+    image: ghcr.io/regere-ai/yard-recom:latest
+    release_notes: Floating tag `latest`
+    ports:
+    - container: 3060
+      name: http
+    env:
+    - name: SERVER_HOST
+      default: 0.0.0.0
+    - name: SERVER_PORT
+      default: '3060'
+    - name: RUST_LOG
+      default: info
+    healthcheck:
+      command:
+      - curl
+      - -sf
+      - http://localhost:3060/health
+      interval: 30s
+      timeout: 5s
+      retries: 3
 - name: postgres
   display_name: PostgreSQL
   description: Relational database

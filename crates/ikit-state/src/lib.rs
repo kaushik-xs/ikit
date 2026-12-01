@@ -153,6 +153,8 @@ pub trait WorkloadRepo: Send + Sync {
         stale_before: DateTime<Utc>,
     ) -> Result<Option<String>>;
     async fn unlock(&self, workload_id: i64, holder: &str) -> Result<()>;
+    /// Who holds the workload's lock, if anyone.
+    async fn lock_holder(&self, workload_id: i64) -> Result<Option<String>>;
     async fn start_run(&self, workload_id: i64, run: NewRun<'_>) -> Result<i64>;
     async fn finish_run(&self, run_id: i64, result: RunResult, error: Option<&str>) -> Result<()>;
     /// Most recent first.

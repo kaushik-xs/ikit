@@ -1,0 +1,1392 @@
+# ikit command reference
+
+Generated from the CLI definitions by `cargo test -p ikit-cli reference`; do not edit by hand. Regenerate with `UPDATE_CLI_REFERENCE=1 cargo test -p ikit-cli reference`.
+
+Global options (any command): `--home`, `--org`, `--wl`, `-o/--output table|json`, `--no-input`, `--identity-file`, `--lock-timeout`, `-v`.
+
+## `ikit init`
+
+Create the ikit home and migrate every org's state database (safe to re-run)
+
+## `ikit org`
+
+Manage orgs: each has its own state database, registry, targets and workloads
+
+### `ikit org create`
+
+Create an org with its own state database, seeded registry and config
+
+- `<NAME>`
+- `--display-name`
+- `--prefix` Workload name prefix (default: wl-<name>, giving wl-<name>-<env>-<nnn>)
+- `--envs` Environments, comma-separated (default: dev,qa,stg,prod)
+
+### `ikit org list`
+
+List orgs; * marks the active one
+
+### `ikit org show`
+
+Show an org (default: the active one)
+
+- `<NAME>`
+
+### `ikit org use`
+
+Make an org active for later commands
+
+- `<NAME>`
+
+### `ikit org add-env`
+
+Add an environment to the active org, so workloads can be created in it
+
+- `<NAME>`
+
+### `ikit org rm`
+
+Delete an org's folder (database, registry, targets, profiles) and its keychain entries. Refused while it has workloads
+
+- `<NAME>`
+- `-y`, `--yes`
+
+### `ikit org remote`
+
+Keep the org's state in object storage, so a team shares one copy
+
+#### `ikit org remote set`
+
+Push the org to <storage prefix>/state/<org> in a storage, as generation 1. The storage's profile must not keep keys in the keychain (use `aws_profile`)
+
+- `--storage` Storage to keep the state in (see `ikit storage list`)
+- `--aws-profile` S3: named profile in ~/.aws/credentials, instead of the storage profile's
+- `--region`
+
+#### `ikit org remote show`
+
+Show where the org's remote state lives
+
+#### `ikit org remote rm`
+
+Make the org local-only again; the remote state is left as it is
+
+- `-y`, `--yes`
+
+### `ikit org secrets`
+
+Keep the org's secrets in an encrypted file that travels with its state, readable by the keys you grant
+
+#### `ikit org secrets init`
+
+Move the org's secrets from the keychain into secrets/org.age, readable by this machine's key and any --recipient. Keychain copies stay until `forget-keychain`
+
+- `--recipient` Another public key that can read the secrets, e.g. a recovery key (repeatable)
+
+#### `ikit org secrets list`
+
+Show who can read the org's secrets
+
+#### `ikit org secrets grant`
+
+Let a public key (age1… or ssh-ed25519 …) read the org's secrets
+
+- `<KEY>`
+- `--as` Whose key it is, e.g. alice@rg2k. Label a recovery key `recovery` and automation keys `ci-…` so `check` can tell them from people
+- `--env` Grant only an environment's own secrets file (see `split`)
+
+#### `ikit org secrets revoke`
+
+Stop a key (or label) from reading the secrets. Rotate what it could read: it may have kept a copy
+
+- `<KEY_OR_LABEL>`
+- `--env` Revoke from an environment's own secrets file instead of the org's
+- `-y`, `--yes`
+
+#### `ikit org secrets split`
+
+Give an environment its own secrets file for a smaller group: its workloads' and hooks' secrets move there, readable by your key and each --recipient
+
+- `<ENV>`
+- `--recipient`
+
+#### `ikit org secrets merge`
+
+Move an environment's secrets back into the org file; everyone who reads the org file can then read them
+
+- `<ENV>`
+- `-y`, `--yes`
+
+#### `ikit org secrets check`
+
+Fail if a secrets file has no recovery key or too few people to read it
+
+- `--min-people` People (keys not labelled recovery… or ci…) each file needs
+
+#### `ikit org secrets forget-keychain`
+
+Delete the keychain copies of secrets the encrypted file now holds
+
+- `-y`, `--yes`
+
+### `ikit org clone`
+
+Create a local org from remote state, e.g. s3://bucket/ikit/state/<org>
+
+- `<URL>` s3://bucket/prefix, az://container/prefix, gs://bucket/prefix or local:/folder/prefix
+- `--aws-profile` S3: named profile in ~/.aws/credentials (default: the environment)
+- `--region` S3: region (default: the AWS profile's, else us-east-1)
+- `--endpoint` S3-compatible endpoint, e.g. http://localhost:9000 for MinIO
+- `--account` Azure: storage account
+- `--credentials-file` GCS: service account key file
+
+### `ikit org pull`
+
+Bring the local copy up to the remote's latest generation. Other commands do this themselves; use it to refresh or to drop local changes
+
+- `--discard` Replace local changes that were never pushed
+
+### `ikit org status`
+
+Compare the local copy with the remote and show who holds the lock
+
+### `ikit org history`
+
+List the remote's generations, newest first
+
+- `--limit`
+
+### `ikit org restore`
+
+Make an old generation current again, as a new generation; history is kept
+
+- `<GENERATION>`
+- `--with-secrets` Also bring back that generation's secrets and who could read them. Off by default: an old snapshot may still let revoked keys in
+- `-y`, `--yes`
+
+### `ikit org push`
+
+Push local changes that a failed command left unpushed (see `ikit org status`)
+
+### `ikit org unlock`
+
+Remove the remote lock left by a crashed or offline writer
+
+- `--force` Required: removes the lock whoever holds it
+- `-y`, `--yes`
+
+## `ikit identity`
+
+This machine's key for reading orgs' encrypted secrets
+
+### `ikit identity create`
+
+Create this machine's key pair; the private key stays in the keychain. Share the printed public key so a teammate can grant it an org's secrets
+
+- `--replace` Replace the existing key. Orgs granted the old key must grant the new one
+- `--print-only` Print a new key pair without storing it: for a recovery key kept offline, or a CI key (set its private key as IKIT_AGE_IDENTITY)
+- `-y`, `--yes` Skip the confirmation prompt for --replace
+
+### `ikit identity show`
+
+Print this machine's public key
+
+## `ikit profile`
+
+Manage provider profiles (aws, azure, gcp, zerotier, k8s)
+
+### `ikit profile add`
+
+Add a profile. Missing fields are prompted for; secrets can also come from IKIT_SECRET_<FIELD> environment variables (e.g. IKIT_SECRET_API_TOKEN)
+
+- `<KIND>` aws | azure | gcp | zerotier | k8s
+- `<NAME>`
+- `--set` Non-secret field value, e.g. --set region=eu-west-1 (repeatable)
+
+### `ikit profile set`
+
+Change fields of an existing profile. Secret fields are prompted for with --secret (or read from IKIT_SECRET_<FIELD>)
+
+- `<KIND>`
+- `<NAME>`
+- `--set` Non-secret field value, e.g. --set region=eu-central-1 (repeatable)
+- `--secret` Secret field to set (repeatable)
+- `--unset` Field to remove (repeatable)
+
+### `ikit profile list`
+
+List profiles
+
+- `--kind`
+
+### `ikit profile show`
+
+Show one profile. Secret values are never printed
+
+- `<KIND>`
+- `<NAME>`
+
+### `ikit profile rm`
+
+Remove a profile and its keychain secrets
+
+- `<KIND>`
+- `<NAME>`
+- `-y`, `--yes` Skip the confirmation prompt
+
+### `ikit profile fields`
+
+List the fields a profile kind accepts
+
+- `<KIND>`
+
+## `ikit registry`
+
+Manage the service registry: services, versions and images
+
+### `ikit registry list`
+
+List registry services
+
+- `--category`
+- `--tag`
+
+### `ikit registry show`
+
+Show a service and all its versions
+
+- `<NAME>`
+
+### `ikit registry add`
+
+Add a service with its first version. For full specs, use `ikit registry import`
+
+- `<NAME>`
+- `--category`
+- `--image` Image reference, e.g. ghcr.io/acme/orders-api:1.4.2
+- `--port` Container port: PORT[:NAME][/udp] (repeatable)
+- `--env` Env var: NAME (required) or NAME=DEFAULT (optional) (repeatable)
+- `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
+- `--volume` Volume: NAME:/container/path (repeatable)
+- `--depends-on` Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable)
+- `--need` Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
+- `--env-from` Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url (repeatable)
+- `--command` Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py". Arguments containing spaces need `registry import`. With `version set`, "" clears it
+- `--replicas` Containers to run per instance (compose deploy.replicas), e.g. 3 workers on one queue
+- `--display-name`
+- `--description`
+- `--tag` Tag for filtering (repeatable)
+- `--owner`
+- `--homepage`
+
+### `ikit registry set`
+
+Change a service's details: description, tags, category, owner, homepage
+
+- `<NAME>`
+- `--display-name` Pass "" to clear
+- `--description` Pass "" to clear
+- `--owner` Pass "" to clear
+- `--homepage` Pass "" to clear
+- `--category`
+- `--tag` Replace all tags (repeatable)
+- `--add-tag`
+- `--remove-tag`
+
+### `ikit registry version`
+
+Manage versions of a service
+
+#### `ikit registry version set`
+
+Change an existing version in place: image, digest, notes, or spec entries. Spec flags add or replace entries by key (env name, port, volume, dependency)
+
+- `<NAME>`
+- `--image`
+- `--digest` Image digest, e.g. sha256:...; pass "" to clear
+- `--notes` Release notes; pass "" to clear
+- `--deprecate` Mark deprecated: hidden from `latest` and ranges, still usable when pinned
+- `--undeprecate` Clear the deprecation
+- `--port` Container port: PORT[:NAME][/udp] (repeatable)
+- `--env` Env var: NAME (required) or NAME=DEFAULT (optional) (repeatable)
+- `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
+- `--volume` Volume: NAME:/container/path (repeatable)
+- `--depends-on` Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable)
+- `--need` Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
+- `--env-from` Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url (repeatable)
+- `--command` Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py". Arguments containing spaces need `registry import`. With `version set`, "" clears it
+- `--replicas` Containers to run per instance (compose deploy.replicas), e.g. 3 workers on one queue
+- `--remove-env`
+- `--remove-port`
+- `--remove-volume`
+- `--remove-depends-on`
+- `--remove-need`
+- `-y`, `--yes` Skip the confirmation when workloads use this version
+
+#### `ikit registry version add`
+
+Add a version. Without spec flags, the spec is copied from --from or the newest version
+
+- `<NAME>`
+- `--image`
+- `--digest`
+- `--notes`
+- `--from` Version to copy the spec from
+- `--port` Container port: PORT[:NAME][/udp] (repeatable)
+- `--env` Env var: NAME (required) or NAME=DEFAULT (optional) (repeatable)
+- `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
+- `--volume` Volume: NAME:/container/path (repeatable)
+- `--depends-on` Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable)
+- `--need` Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
+- `--env-from` Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url (repeatable)
+- `--command` Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py". Arguments containing spaces need `registry import`. With `version set`, "" clears it
+- `--replicas` Containers to run per instance (compose deploy.replicas), e.g. 3 workers on one queue
+
+#### `ikit registry version pin`
+
+Pin a version to its image's current digest (docker buildx imagetools), so deploys use `image@sha256:…`. Required for envs in the org's `require_digest_envs`
+
+- `<NAME>`
+
+#### `ikit registry version deprecate`
+
+Mark a version deprecated: hidden from `latest` and ranges, still usable when pinned
+
+- `<NAME>`
+- `--undo` Clear the deprecation instead
+
+#### `ikit registry version rm`
+
+Remove a version (refused while workloads use it)
+
+- `<NAME>`
+- `-y`, `--yes`
+
+#### `ikit registry version prune`
+
+Remove all but the newest N versions of a service, skipping versions any workload runs (so a rollback target stays as long as something uses it). For services that get a version per release from `ikit svc deploy`
+
+- `<NAME>`
+- `--keep` How many of the newest versions to keep
+- `--dry-run` Only list what would be removed
+- `-y`, `--yes`
+
+### `ikit registry rm`
+
+Remove a service and all its versions (refused while workloads use it)
+
+- `<NAME>`
+- `-y`, `--yes`
+
+### `ikit registry import`
+
+Import services from a registry.yaml file
+
+- `<FILE>`
+- `--replace` Also delete services and versions missing from the file (in-use entries are kept)
+
+### `ikit registry export`
+
+Write the registry as YAML (to stdout, or --file)
+
+- `-f`, `--file`
+
+### `ikit registry usage`
+
+Show which workload services use a registry service
+
+- `<NAME>`
+
+### `ikit registry outdated`
+
+Workload services on older or deprecated versions (run `registry sync` first to learn about new upstream tags). Exits 2 when any are found
+
+- `--current` Only the selected workload (--wl or the active one) instead of the whole org
+
+### `ikit registry sync`
+
+Find image tags newer than a service's newest version (and add them with --add)
+
+- `<NAME>`
+- `--add` Add the new versions, copying the newest version's spec
+- `--pre` Include prerelease tags (e.g. 2.0.0-rc.1)
+
+### `ikit registry login`
+
+Store credentials for a private image registry; `ikit apply` logs the target in before pulling. The password or token is read from a prompt or IKIT_REGISTRY_PASSWORD
+
+- `<HOST>` Registry host, e.g. ghcr.io or 123456789012.dkr.ecr.eu-west-1.amazonaws.com
+- `-u`, `--username`
+
+### `ikit registry logins`
+
+List stored registry logins
+
+### `ikit registry logout`
+
+Remove a registry login and its keychain entry
+
+- `<HOST>`
+
+## `ikit target`
+
+Manage targets: the VMs and Kubernetes clusters workloads run on
+
+### `ikit target attach`
+
+Register an existing VM or cluster, then test it
+
+#### `ikit target attach vm`
+
+A VM running Docker: this machine (--local), one reached over SSH, or one reached over SSH at its ZeroTier address (--zt with --node)
+
+- `<NAME>`
+- `--local` This machine
+- `--ssh` [user@]host[:port]; uses your ssh config and agent
+- `--zt` ikit ZeroTier network the VM is on; it is reached at its address there
+- `--node` The VM's ZeroTier node ID (`zerotier-cli info` on the VM); it is authorized, even before it joins
+- `--user` SSH user, with --zt
+- `--port` SSH port, with --zt
+- `--identity` SSH private key
+- `--no-test` Skip the connectivity test
+
+#### `ikit target attach k8s`
+
+A Kubernetes cluster from a kubeconfig context
+
+- `<NAME>`
+- `--context`
+- `--kubeconfig` kubeconfig path (default: $KUBECONFIG or ~/.kube/config)
+- `--no-test`
+
+### `ikit target list`
+
+List targets
+
+### `ikit target show`
+
+Show a target and its last test results
+
+- `<NAME>`
+
+### `ikit target test`
+
+Check a target is reachable and ready for workloads
+
+- `<NAME>`
+
+### `ikit target ports`
+
+Show the host ports in use or claimed on a VM target, who holds each, and what is still free in `ports.range`
+
+- `<NAME>`
+
+### `ikit target use-zt`
+
+Reach an SSH target over ZeroTier from now on: join it to the network over its current connection, authorize it, and switch to its ZeroTier address
+
+- `<NAME>`
+- `<NETWORK>` ikit network name (see `ikit net zt list`)
+- `--no-test`
+
+### `ikit target edge`
+
+Manage the reverse proxy (Caddy or Ferron) on a VM target's host
+
+#### `ikit target edge install`
+
+Set up a reverse proxy on the target's host for this org: install it, adopt one that is already installed, or join the one another org runs there. Ports 80/443 go to it, and routes (`ikit route add`) get certificates automatically
+
+- `<TARGET>`
+- `<KIND>` caddy or ferron (default: the one already on the host, else asked)
+- `--email` ACME account email for this org's certificates, saved as `edge.acme_email` in the org's config.yaml (default: the one already there)
+- `--staging` Use Let's Encrypt staging (untrusted certificates, for trying things out)
+- `--exclusive` Keep other orgs off this proxy
+- `--open-firewall` Allow ports 80 and 443 in ufw or firewalld
+- `-y`, `--yes`
+
+#### `ikit target edge status`
+
+Show the proxy, the orgs using it and the sites it serves
+
+- `<TARGET>`
+
+#### `ikit target edge upgrade`
+
+Upgrade the proxy's package (every org on the host is affected). The previous version is reinstalled if the new one rejects the config or does not start
+
+- `<TARGET>`
+- `-y`, `--yes`
+
+#### `ikit target edge reload`
+
+Check the proxy's config and reload it
+
+- `<TARGET>`
+
+#### `ikit target edge uninstall`
+
+Take this org off the proxy. The last org removes ikit from it: a proxy ikit installed is stopped, an adopted one keeps running without ikit's sites
+
+- `<TARGET>`
+- `--purge` Also remove the package (not for adopted proxies)
+- `-y`, `--yes`
+
+### `ikit target detach`
+
+Remove an attached target from ikit (the host or cluster is not touched)
+
+- `<NAME>`
+- `-y`, `--yes`
+
+## `ikit wl`
+
+Manage workloads (<prefix>-<env>-<nnn>, e.g. wl-acme-dev-001)
+
+### `ikit wl create`
+
+Create wl-<env>-<nnn> on a target and select it
+
+- `--env` Environment from config.yaml (dev, qa, stg, prod by default)
+- `--target` Target to run on (see `ikit target list`)
+
+### `ikit wl list`
+
+List workloads; * marks the selected one
+
+- `--env`
+- `--all-orgs` List workloads of every org
+
+### `ikit wl show`
+
+Show a workload and its services (default: the selected one)
+
+- `<NAME>`
+
+### `ikit wl runs`
+
+Show the workload's apply and destroy history
+
+- `<NAME>`
+- `--limit`
+
+### `ikit wl use`
+
+Select the workload later commands act on; switches to its org if needed
+
+- `<NAME>`
+
+### `ikit wl rm`
+
+Remove a workload definition and its keychain secrets. Only for a workload with nothing deployed (never applied, or destroyed): run `ikit destroy` first. Containers are never torn down by this command
+
+- `<NAME>`
+- `-y`, `--yes`
+- `--delete-resources` Also delete the buckets and queues ikit created for it (a bucket must be empty)
+- `--keep-resources` Leave the buckets and queues ikit created where they are, and forget them
+
+### `ikit wl link`
+
+Let the selected workload (or --wl) reach another workload's app and platform services, e.g. an app workload its platform workload. Both must be on one target
+
+- `<PROVIDER>` The workload to reach
+
+### `ikit wl unlink`
+
+Remove a link made with `wl link`
+
+- `<PROVIDER>`
+
+### `ikit wl links`
+
+Show which workloads the selected one links to, and which link to it
+
+- `<NAME>`
+
+## `ikit sg`
+
+Manage a workload's service groups (app, platform, data)
+
+### `ikit sg add`
+
+Add services from the registry to a group (created if needed). Without --services, pick them interactively
+
+- `<KIND>`
+- `--services` SERVICE[@CONSTRAINT] list, e.g. postgres@16,redis. Constraints: latest, 1.4.2, 16, ^1.4
+- `--with-deps` Add missing dependencies without asking
+- `--all-categories` Offer services from every category, not just this group's
+- `--set` Env value: SERVICE.KEY=VALUE (repeatable). Secrets come from prompts or IKIT_SECRET_<SERVICE>_<KEY>
+
+### `ikit sg list`
+
+List groups and their services
+
+### `ikit sg rm`
+
+Remove a group with all its services
+
+- `<KIND>`
+- `-y`, `--yes`
+
+## `ikit render`
+
+Show the compose file the selected workload deploys (secret values are not shown)
+
+## `ikit plan`
+
+Show what `apply` would change on the workload's target
+
+## `ikit apply`
+
+Deploy the selected workload to its target with Docker Compose
+
+- `-y`, `--yes` Skip the confirmation prompt
+- `--allow-changed` Re-run hook scripts that changed after they were applied
+- `--force` Apply even when the plan has no changes (recreates drifted containers)
+- `--pull` Pull images first, so floating tags such as `:latest` pick up new pushes; only containers whose image changed are recreated. Without services, pulls all of them. Refused in envs that require digest-pinned images (use `ikit svc deploy`)
+
+## `ikit status`
+
+Show the workload's containers on its target
+
+- `--drift` Compare running containers with the applied files; exits 2 when they differ
+- `--all` With --drift: every applied workload in the org
+
+## `ikit logs`
+
+Show the logs of the workload's containers on its target (locally or over SSH)
+
+- `<SERVICES>` Services to show (default: all of them)
+- `-f`, `--follow` Keep streaming new lines
+- `-n`, `--tail` Lines to show from the end of each log (default: all)
+- `--since` Only lines newer than this, e.g. 10m, 2h or 2026-11-28T10:00:00
+- `-t`, `--timestamps` Prefix each line with its timestamp
+
+## `ikit destroy`
+
+Stop and remove the workload's containers; the definition is kept
+
+- `--volumes` Also delete its volumes (all data)
+- `-y`, `--yes`
+
+## `ikit storage`
+
+Manage blob storage (S3/MinIO, Azure, GCS, local) for backups
+
+### `ikit storage add`
+
+Add a blob storage location (for backups)
+
+- `<NAME>`
+- `--provider`
+- `--bucket` Bucket (S3, GCS) or container (Azure); any label for local storage
+- `--prefix` Key prefix inside the bucket
+- `--profile` Profile with credentials: aws for S3, azure, gcp. Omit to use the environment
+- `--endpoint` S3-compatible endpoint, e.g. http://localhost:9000 for MinIO
+- `--region`
+- `--account` Azure storage account
+- `--root` Local: folder to store into
+
+### `ikit storage list`
+
+List blob storage locations
+
+### `ikit storage show`
+
+Show a storage location: provider, bucket, prefix and profile
+
+- `<NAME>`
+
+### `ikit storage test`
+
+Write, read back and delete a probe object
+
+- `<NAME>`
+
+### `ikit storage objects`
+
+List objects under the storage's prefix
+
+- `<NAME>`
+- `<PREFIX>`
+
+### `ikit storage rm`
+
+Remove a storage from ikit (refused while backups are catalogued in it)
+
+- `<NAME>`
+- `-y`, `--yes`
+
+## `ikit backup`
+
+Back up and restore database services
+
+### `ikit backup run`
+
+Dump each database of a database service of the workload to storage
+
+- `<SERVICE>`
+- `--storage` Storage to write to (default: the only one)
+- `--keep` Afterwards keep only the newest N backups of each of its databases
+
+### `ikit backup list`
+
+List backups (of the selected workload, or --all)
+
+- `--service`
+- `--all` Backups of every workload in the org
+
+### `ikit backup restore`
+
+Restore a backup into its database, replacing the data there
+
+- `<ID>`
+- `-y`, `--yes`
+
+### `ikit backup prune`
+
+Delete all but the newest N backups of each database of a service
+
+- `<SERVICE>`
+- `--keep`
+- `-y`, `--yes`
+
+### `ikit backup schedule`
+
+Print a crontab line that runs this backup on a schedule
+
+- `<SERVICE>`
+- `--cron` 5-field cron expression
+- `--storage`
+- `--keep`
+
+## `ikit hook`
+
+Manage hooks: SQL scripts, shell commands, HTTP calls, MCP tools and library scripts run around the workload's deploys
+
+### `ikit hook add`
+
+Add a hook. Exactly one of --source (SQL scripts), --shell, --http, --mcp or --script picks the kind.
+
+SQL scripts run once each (tracked in the database's `_ikit_hook_ledger`); `R__*.sql` scripts re-run when they change. Shell, HTTP and MCP hooks run every time their phase comes.
+
+- `<NAME>`
+- `--source` SQL: a .sql file, or a folder whose *.sql files run in name order
+- `--shell` Shell: a command run with `sh -c`, in --service's container or on the target host. $IKIT_ORG, $IKIT_WORKLOAD, $IKIT_ENV, $IKIT_TARGET, $IKIT_PHASE, $IKIT_RUN_ID are set
+- `--http` HTTP: `METHOD URL`, e.g. "POST https://hooks.slack.com/services/...". The URL is kept in the keychain
+- `--mcp` MCP: the command that starts an MCP server over stdio, split on spaces, e.g. "npx -y @acme/mcp-server". Runs on this machine; needs --tool
+- `--script` Script: a script from the org's library (`ikit script add`), run with its params resolved against this workload
+- `--param` Script: override or add a param, `NAME=value` or `NAME=@source` (repeatable)
+- `--tool` MCP: the tool to call
+- `--args` MCP: tool arguments as a JSON object; {{workload}} and friends are replaced in string values
+- `--secret-env` MCP: env var the server needs, kept in the keychain (repeatable). Its value is read from the same variable in this shell, or prompted for
+- `--service` Service the hook runs in (required for SQL)
+- `--phase` When it runs (SQL hooks run post-apply only)
+- `--via` SQL: `exec` (through the container, no ports needed) or `direct` (to the service's published port)
+- `--engine` SQL: postgres or mysql (detected from the service when omitted)
+- `--database` SQL: database to run in (default: the one the service's env configures)
+- `--body` HTTP: request body; {{org}}, {{workload}}, {{env}}, {{target}}, {{phase}} and {{run_id}} are replaced
+- `--header` HTTP: header `Name: value` (repeatable)
+- `--warn-only` Report failures as warnings instead of failing the run (the default for HTTP)
+- `--fail-on-error` Fail the run when this hook fails (the default for SQL and shell)
+
+### `ikit hook list`
+
+List the workload's hooks
+
+### `ikit hook rm`
+
+Remove a hook (a SQL hook's ledger rows stay in the database)
+
+- `<NAME>`
+- `-y`, `--yes`
+
+### `ikit hook run`
+
+Run post-apply hooks now (or just one hook) against the deployed workload, without re-deploying
+
+- `<NAME>` Only this hook
+- `--allow-changed` Also re-run SQL scripts that changed after they were applied
+
+### `ikit hook history`
+
+Show hook steps that ran (or failed), newest first
+
+- `<NAME>`
+- `--limit`
+
+## `ikit script`
+
+The org's script library: scripts run against workloads with their env (credentials, hosts, containers) resolved from ikit's state
+
+### `ikit script add`
+
+Add a script to the org's library, or update it from its file.
+
+The file's `# ikit:` header names it, says where it runs and maps the env vars it reads to sources in ikit's state (see docs/scripts.md). Flags fill in or override the header.
+
+- `<FILE>`
+- `--name`
+- `--runs-on` target (the workload's host, in its compose folder), local (this machine) or service:<name> (inside that service's container)
+- `--interpreter` sh, bash, python3 or sql (default: sql for .sql files, else from the #! line)
+- `--description`
+- `--param` An env var the script reads: `NAME=value`, or `NAME=@source` to resolve it, e.g. `PGPASS=@service.postgres.env.POSTGRES_PASSWORD` (repeatable)
+
+### `ikit script list`
+
+List the org's scripts
+
+### `ikit script show`
+
+Show a script's params, input and where it runs
+
+- `<NAME>`
+- `--body` Also print the script itself
+
+### `ikit script export`
+
+Print a script exactly as it was added
+
+- `<NAME>`
+
+### `ikit script rm`
+
+Remove a script and its history (refused while a hook runs it)
+
+- `<NAME>`
+- `-y`, `--yes`
+
+### `ikit script run`
+
+Run a script against the selected workload (or --to), after showing what it will run with
+
+- `<NAME>`
+- `--to` The workload it runs against (default: --wl or the selected one)
+- `--from` A second workload whose values `from.` params read (e.g. prod, when copying a dump into dev)
+- `--param` Override or add a param: `NAME=value` or `NAME=@source` (repeatable)
+- `--csv` Use this CSV file instead of the rows built from the services
+- `--database` SQL scripts: the database to run in (default: the script's, else the service's)
+- `--timeout` Seconds before the script is stopped (default: its header's, or 600)
+- `--dry-run` Only show what it would run with
+- `-y`, `--yes`
+- `<ARGS>` Arguments passed to the script, after `--`
+
+### `ikit script history`
+
+Show script runs, newest first (of every workload, or --wl's)
+
+- `<NAME>`
+- `--limit`
+
+## `ikit mcp`
+
+Serve ikit tools to AI agents over MCP (stdio or HTTP)
+
+### `ikit mcp serve`
+
+Serve the org's tools over stdio (the default, for local MCP clients such as Claude Code) or streamable HTTP for remote agents
+
+- `--stdio` Serve over stdin/stdout (the default)
+- `--http` Serve over HTTP at http://ADDR/mcp, with bearer tokens from `ikit mcp token create`. ADDR is HOST:PORT where HOST is localhost, a loopback or ZeroTier address of this machine, `zt` (the first joined ZeroTier network), a ZeroTier network ID or interface name. Other interfaces are refused
+- `--workload` Only reach these workloads (repeat or comma-separate); other workloads look missing and tools for the whole org are refused. Over HTTP, tokens can narrow it further
+
+### `ikit mcp token`
+
+Manage the bearer tokens `ikit mcp serve --http` accepts
+
+#### `ikit mcp token create`
+
+Create a token; it is printed once and only its hash is kept
+
+- `<NAME>` A name for who uses it, e.g. the agent or machine
+- `--workload` Only reach these workloads (repeat or comma-separate); default: the whole org
+
+#### `ikit mcp token list`
+
+#### `ikit mcp token rm`
+
+Revoke a token; a running server rejects it from the next request
+
+- `<NAME>`
+
+### `ikit mcp install`
+
+Register `ikit mcp serve` for the active org (or --org) with an MCP client
+
+- `<CLIENT>`
+- `--scope` Claude Code config scope
+- `--dry-run` Print the command instead of running it
+- `--workload` Register a server that only reaches these workloads (see `mcp serve --workload`)
+
+## `ikit net`
+
+Manage networks: ZeroTier networks, members and links to workloads
+
+### `ikit net zt`
+
+ZeroTier networks: create, join, authorize members, link to workloads
+
+#### `ikit net zt create`
+
+Create a private network in ZeroTier Central (needs a zerotier profile)
+
+- `<NAME>`
+- `--profile` zerotier profile with the Central API token
+- `--cidr` Managed route and address pool (default: a free 10.147.x.0/24)
+- `--link` Link a workload to it (default: the selected workload, if any; --no-link to skip)
+- `--no-link` Do not link the selected workload
+
+#### `ikit net zt attach`
+
+Register an existing network by its ID
+
+- `<NAME>`
+- `<NETWORK_ID>` 16-digit network ID
+- `--profile`
+- `--link` Link a workload to it
+
+#### `ikit net zt list`
+
+#### `ikit net zt show`
+
+Show a network's Central config and members
+
+- `<NAME>`
+
+#### `ikit net zt members`
+
+List a network's members
+
+- `<NAME>`
+
+#### `ikit net zt join`
+
+Join this machine (or --target) to the network
+
+- `<NAME>`
+- `--target` VM target to join instead of this machine (over SSH)
+- `--authorize` Also authorize the node in Central
+- `--member-name` Member name in Central (default: the target's name)
+
+#### `ikit net zt leave`
+
+Leave the network on this machine (or --target)
+
+- `<NAME>`
+- `--target`
+- `--deauthorize` Also deauthorize the node in Central
+
+#### `ikit net zt authorize`
+
+Authorize a node (10-digit ID from `zerotier-cli info`); works before it joins
+
+- `<NAME>`
+- `<NODE>`
+- `--member-name` Member name in Central
+
+#### `ikit net zt deauthorize`
+
+Revoke a node's access
+
+- `<NAME>`
+- `<NODE>`
+
+#### `ikit net zt link`
+
+Link the selected workload (or --wl) to the network
+
+- `<NAME>`
+- `--sidecar` Also run a ZeroTier sidecar container in the workload that joins the network, for VM targets without ZeroTier installed. Applied on the next `ikit apply`
+
+#### `ikit net zt sidecar`
+
+Turn the ZeroTier sidecar of the selected workload (or --wl) on or off
+
+- `<STATE>`
+
+#### `ikit net zt unlink`
+
+Unlink the selected workload (or --wl) from its network
+
+#### `ikit net zt status`
+
+Show this machine's (or --target's) ZeroTier node and joined networks
+
+- `--target`
+
+#### `ikit net zt rm`
+
+Remove a network from ikit (refused while workloads are linked)
+
+- `<NAME>`
+- `--delete` Also delete it in ZeroTier Central (networks ikit created only)
+- `-y`, `--yes`
+
+### `ikit net docker`
+
+Docker networks outside the selected workload (or --wl) that a group joins
+
+#### `ikit net docker attach`
+
+Have a group join an existing Docker network (`external: true`) from the next apply. Its services also get a `<workload>-<service>` alias there
+
+- `<NAME>`
+- `--group` The service group that joins it
+
+#### `ikit net docker detach`
+
+Stop a group (or, without --group, every group) joining a Docker network
+
+- `<NAME>`
+- `--group`
+
+#### `ikit net docker list`
+
+## `ikit route`
+
+Route domains to the workload's services through the target's reverse proxy
+
+### `ikit route add`
+
+Route a domain (and optional path prefix) through the target's reverse proxy, with a certificate from ACME, to a service (its port is published on the host's loopback address only), to a folder of static files the proxy serves itself (`--static`), or to an address such as a process on the host (`--to`). Takes effect on the next apply
+
+- `<SERVICE>` Service instance (default: asked, unless --static or --to is given)
+- `--host` Domain (default: the org's host template under `edge.base_domain`)
+- `--path` Path prefix, stripped before proxying, e.g. /api
+- `--port` Container port number or registry port name (default: `http`, else the first)
+- `--tls` acme (public certificate), internal (the proxy's own CA) or off (plain HTTP)
+- `--static` Serve the files of this local folder (e.g. a build's dist/). Each apply copies changed files to the host. Needs --host
+- `--spa` With --static: answer requests for missing files with index.html (single-page apps)
+- `--to` Proxy to an address instead of a service: a port on the host (3000), host:port or http(s)://host:port. Needs --host
+- `--keep-prefix` With --path: pass the prefix on instead of stripping it, for apps served under a base path (e.g. a Next.js basePath of /ui/app1). Caddy only
+
+### `ikit route snippet`
+
+Add extra proxy directives to a route (`host` or `host/path`), written into its Caddyfile or ferron.conf block as they are: headers, auth, rate limits, timeouts. The proxy checks them on apply and keeps the previous site if they are invalid
+
+- `<ROUTE>`
+- `--file` File with the directives (`-` reads stdin)
+- `--clear` Remove the route's snippet
+- `--show` Print the route's snippet
+
+### `ikit route list`
+
+List the workload's routes and redirects
+
+### `ikit route rm`
+
+Remove a route: `host` or `host/path`
+
+- `<ROUTE>`
+
+### `ikit route redirect`
+
+Redirect a domain to a URL, keeping the request path (e.g. www → apex)
+
+- `<HOST>`
+- `<TO>` e.g. https://acme.com
+- `--temporary` 302/307 instead of a permanent redirect
+- `--tls`
+
+### `ikit route unredirect`
+
+Remove a redirect
+
+- `<HOST>`
+
+### `ikit route auto`
+
+Keep routes in step with the workload's services, at the org's host template
+
+#### `ikit route auto on`
+
+Route every service in these groups that has a port named --port-name
+
+- `--groups`
+- `--port-name`
+
+#### `ikit route auto off`
+
+Stop and remove automatic routes (manual routes stay)
+
+## `ikit res`
+
+Buckets and queues services need, and the backends (AWS, or S3/SQS-compatible servers) that provide them
+
+### `ikit res list`
+
+List the workload's resources (or, with --all, every workload's)
+
+- `--all`
+
+### `ikit res show`
+
+Show one resource: <service>.<resource>
+
+- `<RESOURCE>`
+
+### `ikit res bind`
+
+Create a resource on this backend instead of the one bound to the workload's env. Only before it exists
+
+- `<RESOURCE>`
+- `<BACKEND>`
+
+### `ikit res adopt`
+
+Use an existing bucket or queue for the resource instead of creating one. ikit never deletes adopted resources, only forgets them
+
+- `<RESOURCE>`
+- `<ID>` Bucket name, or queue name or URL
+
+### `ikit res rm`
+
+Remove a resource no service needs any more (after `ikit svc rm`). One ikit created is deleted at its backend; a bucket must be empty
+
+- `<RESOURCE>`
+- `--keep` Forget it but leave it at the backend
+- `-y`, `--yes`
+
+### `ikit res backend`
+
+Backends that provide resources, and which one each env uses
+
+#### `ikit res backend add`
+
+Add a backend: AWS itself, or an S3- or SQS-compatible server with --endpoint
+
+- `<NAME>`
+- `--api` s3 (buckets) or sqs (queues)
+- `--provider`
+- `--profile` aws profile with credentials; services get them too. Omit to use the environment
+- `--region` Default: the profile's region, else us-east-1
+- `--endpoint` A compatible server, e.g. http://minio.lan:9000. Must be reachable from targets
+- `--per-service-keys` Give each service an IAM user and key of its own (AWS only; needs --boundary)
+- `--boundary` Permissions boundary (policy ARN) every IAM user ikit creates carries
+
+#### `ikit res backend set`
+
+Turn per-service keys on or off, or change the boundary. Takes effect on each workload's next apply
+
+- `<NAME>`
+- `--per-service-keys`
+- `--no-per-service-keys` Back to the profile's keys; existing IAM users stay until `res keys rm` or `wl rm`
+- `--boundary` Permissions boundary (policy ARN); "" clears it
+
+#### `ikit res backend iam-policy`
+
+Print the permissions boundary and the provisioning identity's policy that per-service keys need, for this backend's account. Apply them yourself (e.g. with Terraform)
+
+- `<NAME>`
+
+#### `ikit res backend test`
+
+Check the backend's credentials: who they are, and for per-service keys the boundary
+
+- `<NAME>`
+
+#### `ikit res backend list`
+
+List backends and the envs bound to them
+
+#### `ikit res backend show`
+
+- `<NAME>`
+
+#### `ikit res backend rm`
+
+Remove a backend (refused while bound or holding resources)
+
+- `<NAME>`
+- `-y`, `--yes`
+
+#### `ikit res backend bind`
+
+Create new resources of an env's workloads on these backends (one per API)
+
+- `<ENV>`
+- `<BACKENDS>`
+
+#### `ikit res backend unbind`
+
+Stop creating an env's resources of this API anywhere
+
+- `<ENV>`
+- `<API>`
+
+### `ikit res keys`
+
+IAM users ikit created for the workload's services (backends with per-service keys). Lists them without a subcommand
+
+- `--all` Every workload's
+
+#### `ikit res keys list`
+
+List the workload's IAM users (or, with --all, every workload's)
+
+- `--all`
+
+#### `ikit res keys rm`
+
+Delete the IAM user and keys of a service removed from the workload
+
+- `<SERVICE>`
+- `--keep` Forget them but leave them in IAM
+- `-y`, `--yes`
+
+### `ikit res rotate`
+
+Give a service a new access key. The next `ikit apply` redeploys it with the new key and then deletes the old one
+
+- `<SERVICE>`
+
+## `ikit svc`
+
+Manage individual services in a workload
+
+### `ikit svc list`
+
+List the workload's services
+
+### `ikit svc show`
+
+Show one service with its env schema
+
+- `<NAME>`
+- `--resolved` Show env values as the container gets them: references and templates resolved (e.g. `service:launchpad.internal_url` → `http://launchpad:3000`). Secrets stay masked
+
+### `ikit svc upgrade`
+
+Switch a service to the newest version matching its constraint, or --to a new one
+
+- `<NAME>`
+- `--to` New constraint, e.g. ^17 or 17.2.0
+
+### `ikit svc deploy`
+
+Deploy one exact version of a service: register it if the registry lacks it (spec copied from the version running now), pin its digest, switch the service to it and apply. If the apply fails, the previous version is put back and applied.
+
+For pinned releases (UAT, prod): CI passes the version and the digest it pushed. A version that is already pinned to another digest is refused (the tag was moved), so what UAT tested is what prod runs; promote with the same --version and no --digest.
+
+- `<NAME>`
+- `--image` Image of a version not in the registry yet (default: the service's current repository tagged with --version)
+- `--digest` The image's digest, sha256:… (default: resolved from the tag when the version is registered)
+- `--no-rollback` Leave the failed version in place instead of rolling back
+- `-y`, `--yes` Skip the confirmation prompt
+
+### `ikit svc set`
+
+Set or unset env values
+
+- `<NAME>`
+- `<VALUES>` KEY=VALUE for non-secret vars
+- `--secret` Secret var to set; prompts, or reads IKIT_SECRET_<SERVICE>_<KEY> (repeatable)
+- `--unset`
+- `--generate` Generate (or regenerate) a secret the registry marks `generate:` (repeatable). Services that read it pick the new value up on their next apply
+
+### `ikit svc publish`
+
+Publish container ports on the target's host, or stop publishing them. Takes effect on the next `ikit apply`.
+
+Give only the container port (`80`, or `127.0.0.1::5432` for one address) and ikit picks a free host port from `ports.range` in config.yaml, skipping ports in use on the target and reserved ones. A port it picked stays the same until you remove it.
+
+- `<NAME>`
+- `<PORTS>` CONTAINER, BIND::CONTAINER or [BIND:]HOST:CONTAINER, each with an optional /udp, e.g. 80, 127.0.0.1::5432 or 8080:80 (repeatable)
+- `--auto` Publish every port the registry declares for the service, at host ports ikit picks
+- `--bind` With --auto: publish on this address only, e.g. 127.0.0.1
+- `--remove` Host port to stop publishing (repeatable)
+
+### `ikit svc rm`
+
+Remove services and their keychain secrets
+
+- `<NAMES>`
+- `-y`, `--yes`
+
+### `ikit svc secret`
+
+Read a service's secret env values
+
+#### `ikit svc secret show`
+
+Print a secret env value in clear text. Works only for whoever can already read the org's secrets (the keychain, or a key the secrets file is encrypted to).
+
+Only the value goes to stdout, so `$(ikit svc secret show api DB_PASS --yes)` works; mind shell history, scrollback and logs.
+
+- `<NAME>`
+- `<KEY>`
+- `-y`, `--yes` Skip the confirmation prompt
+
+## `ikit doctor`
+
+Say what needs someone: failed deploys, targets that don't answer, containers that keep restarting or aren't up, each with the command that helps. Exits 2 when there is something
+
+- `--all-orgs` Every org on this machine
+
+## `ikit ask`
+
+Answer a question from what ikit knows, e.g. `ikit ask what is broken`. No AI is involved and nothing leaves this machine
+
+- `<QUESTION>`
+
+## `ikit env`
+
+Whole environments: an app workload and the platform workload it uses
+
+### `ikit env list`
+
+List environments: each app with its platform, state and address, and launches that didn't finish
+
+### `ikit env check`
+
+Check what a new environment needs, without changing anything. Exits 2 when something stops it
+
+- `<NAME>` What it's called: lowercase letters and digits. Added to the org's environments
+- `--target` Where it runs: a target, or `local` for this machine (attached if needed)
+- `--recipe` Recipe folder holding env.yaml and env-up.sh (default: the last one used, or deploy/regere under the current folder)
+
+### `ikit env new`
+
+Create an environment on one machine, reachable from that machine: checks, then both workloads, secrets, hooks, ports and deploys. The email password comes from SMTP_PASS or a prompt and can wait
+
+- `<NAME>` What it's called: lowercase letters and digits. Added to the org's environments
+- `--target` Where it runs: a target, or `local` for this machine (attached if needed)
+- `--recipe` Recipe folder holding env.yaml and env-up.sh (default: the last one used, or deploy/regere under the current folder)
+
+### `ikit env connect`
+
+Point an app at a platform on the same target, and deploy. Data is kept
+
+- `<APP>` The app's workload
+- `--platform` The platform's workload (default: picked from a list; the only one there is)
+- `--recipe` Recipe folder (default: the last one used)
+- `-y`, `--yes`
+
+### `ikit env retry`
+
+Try a launch that didn't finish again: from the deploys if it got that far, else from the start (what it made is removed first)
+
+- `<NAME>`
+- `-y`, `--yes`
+
+### `ikit env undo`
+
+Remove what `env new` made: both workloads with their data, buckets and queues. The name stays in the org
+
+- `<NAME>`
+- `-y`, `--yes`
+
+## `ikit up`
+
+Bring a whole env up from a recipe: asks for the domains and secrets once, works out the rest, shows what it would do, then sets up and deploys it. Run it again to repair or change the env
+
+- `<RECIPE>` A recipe file, or a folder with a recipe.yaml (default: the last one used in the org)
+- `--env` Env to bring up (default: the org's only one, else asked)
+- `--set` Answer a question up front, or change an earlier answer: ui_domain=..., tenant=..., target.<role>=<target>. Secrets come from a prompt or IKIT_SECRET_<NAME>
+- `--workload` Use this workload for a role, when ikit cannot tell which it is
+- `--tls` How the domains are served (default: what the env uses, else acme)
+- `--dry-run` Show what would change, and stop
+- `-y`, `--yes` Skip the confirmation
+
+## `ikit tui`
+
+Open a terminal UI over the whole flow (orgs, registry, targets, workloads, deploys, routes, hooks, ...). It runs these same commands underneath

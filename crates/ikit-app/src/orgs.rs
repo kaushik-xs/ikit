@@ -81,6 +81,47 @@ pub(crate) fn write_org_config(paths: &Paths, name: &str, config: &Config) -> Re
     Ok(())
 }
 
+/// Adds an environment to an org's `config.yaml`, leaving the rest of the file (comments
+/// included) as it is. Returns whether it was new.
+pub fn org_add_env(paths: &Paths, org: &str, env: &str) -> Result<bool> {
+    if !ikit_core::workload::is_env(env) {
+        return Err(AppError::Invalid(format!(
+            "`{env}` is not an environment name: lowercase letters and digits, at most 16, starting with a letter"
+        )));
+    }
+    let mut config = org_config(paths, org)?;
+    if config.envs.iter().any(|e| e == env) {
+        return Ok(false);
+    }
+    config.envs.push(env.to_owned());
+    let path = paths.org(org).config_file();
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    match insert_env(&text, env) {
+        // Only when the file then says exactly that.
+        Some(new)
+            if serde_yaml_ng::from_str::<Config>(&new).is_ok_and(|c| c.envs == config.envs) =>
+        {
+            fs::write(&path, new)?
+        }
+        _ => write_org_config(paths, org, &config)?,
+    }
+    Ok(true)
+}
+
+/// `text` with `env` at the end of its `envs:` block list, if it has one.
+fn insert_env(text: &str, env: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let start = lines.iter().position(|l| l.trim_end() == "envs:")? + 1;
+    let n = lines[start..]
+        .iter()
+        .take_while(|l| l.trim_start().starts_with("- "))
+        .count();
+    let first = lines.get(start).filter(|_| n > 0)?;
+    let indent: String = first.chars().take_while(|c| *c == ' ').collect();
+    lines.insert(start + n, format!("{indent}- {env}"));
+    Some(lines.join("\n") + "\n")
+}
+
 /// Opens (migrating) an org's store and adds any missing built-in registry services.
 /// Returns the store with what was migrated and seeded.
 pub(crate) async fn open_and_seed(
@@ -226,6 +267,9 @@ pub async fn org_remove(paths: &Paths, name: &str, secrets: &dyn SecretStore) ->
     }
     for login in store.registry().logins().await? {
         secrets.delete(&format!("org/{name}/registry/{}", login.host))?;
+    }
+    for key in crate::up::secret_keys(name, &org_config(paths, name)?.envs) {
+        secrets.delete(&key)?;
     }
     drop(store);
     fs::remove_dir_all(paths.org(name).dir)?;
@@ -383,5 +427,37 @@ mod tests {
         assert!(!paths.org("acme").dir.exists());
         assert_eq!(secrets.get("org/acme/profile/zerotier/zt").unwrap(), None);
         assert_eq!(Context::load(&paths).unwrap().org, None);
+    }
+
+    #[tokio::test]
+    async fn add_env_keeps_comments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path());
+        org_create(
+            &paths,
+            NewOrg {
+                name: "acme".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let file = paths.org("acme").config_file();
+        fs::write(
+            &file,
+            "# ours\nprefix: wl-acme\nenvs:\n- dev # first\n- qa\nrequire_digest_envs:\n- prod\n",
+        )
+        .unwrap();
+        assert!(org_add_env(&paths, "acme", "demo").unwrap());
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "# ours\nprefix: wl-acme\nenvs:\n- dev # first\n- qa\n- demo\nrequire_digest_envs:\n- prod\n"
+        );
+        assert!(!org_add_env(&paths, "acme", "demo").unwrap());
+        assert!(org_add_env(&paths, "acme", "My-Env").is_err());
+        // An inline list is rewritten.
+        fs::write(&file, "prefix: wl-acme\nenvs: [dev]\n").unwrap();
+        org_add_env(&paths, "acme", "demo").unwrap();
+        assert_eq!(org_config(&paths, "acme").unwrap().envs, ["dev", "demo"]);
     }
 }

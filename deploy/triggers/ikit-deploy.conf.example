@@ -1,0 +1,6 @@
+# <env> <service> <workload> <mode> <image repository>
+# mode: pull (floating :latest) | release (CI sends version + digest) | promote (version only,
+# must already be in the registry). Only lines here can be deployed by a trigger.
+dev   launchpad   wl-regere-dev-007   pull     ghcr.io/regere-ai/launchpad
+uat   launchpad   wl-regere-uat-001   release  ghcr.io/regere-ai/launchpad
+prod  launchpad   wl-regere-prod-001  promote  ghcr.io/regere-ai/launchpad

@@ -727,13 +727,11 @@ pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
         }
         if joins_links(inst.group) {
             for name in &link_networks {
-                // Linked workloads reach this service as `<workload>-<service>`, which is
-                // unique on the target however many workloads share the network.
-                let aliases = if input.offers_link && *name == link_network_name(&input.workload) {
-                    vec![format!("{}-{}", input.workload, inst.name)]
-                } else {
-                    vec![]
-                };
+                // Both sides of a link answer as `<workload>-<service>`, which is unique on
+                // the target however many workloads share the network. (Compose also adds
+                // the bare service name on every network; references across a link always
+                // use the prefixed name, so they never hit another workload's service.)
+                let aliases = vec![format!("{}-{}", input.workload, inst.name)];
                 service_networks.insert(name.clone(), ServiceNetwork { aliases });
             }
         }
@@ -1416,8 +1414,12 @@ pub(crate) mod tests {
         );
         // The local postgres still wins over the linked workload's.
         assert_eq!(api["environment"]["DB_HOST"], "postgres");
-        // App services join the provider's link network; data services do not.
-        assert_eq!(api["networks"]["wl-acme-dev-002-link"], yaml("{}"));
+        // App services join the provider's link network under their prefixed name, so the
+        // provider can reach them uniquely too; data services do not join.
+        assert_eq!(
+            api["networks"]["wl-acme-dev-002-link"]["aliases"][0],
+            "wl-acme-dev-001-orders-api"
+        );
         assert!(
             c["services"]["postgres"]["networks"]
                 .get("wl-acme-dev-002-link")

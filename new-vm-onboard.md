@@ -24,15 +24,20 @@ What gets deployed: two linked workloads per env:
 
 ---
 
-## Before you start: blockers (checked 27 Nov 2026)
+## Before you start: blockers (checked 28 Nov 2026)
 
-These stop a public deploy today. Clear them first.
+This stops a public deploy today. Clear it first.
 
 | # | Blocker | What breaks | Clear it by |
 |---|---|---|---|
 | 1 | The deploy files live on branch `feat/standalone-platform-gw`, not `main` | A `main` clone has the old linked-workload `env-up.sh` and no `seed-platform-gw.sh` | Merge the branch, or `git checkout feat/standalone-platform-gw` (Step 2) |
-| 2 | [Regere-AI/platform-gw#5](https://github.com/Regere-AI/platform-gw/pull/5) (IP allowlists) is still open | `seed-platform-gw` stops with "has no IP allowlists yet". Post-apply hooks fail hard, so the **platform apply fails** and `env-up.sh` (`set -e`) never deploys the app | Merge it and let `ghcr.io/regere-ai/platform-gw:latest` rebuild |
-| 3 | [Regere-AI/launchpad#2](https://github.com/Regere-AI/launchpad/pull/2) (sends the gateway key) is still open | Everything deploys, but launchpad calls the gateway without a key: every platform call (load-optimizer, simulation, message-flow, ...) returns 401 | Merge it and let `kaushik91/launchpad:latest` rebuild |
+
+Regere-AI/platform-gw#5 and Regere-AI/launchpad#2 are merged, and both images are published by CI
+(`ghcr.io/regere-ai/platform-gw`, `ghcr.io/regere-ai/launchpad`). A test run on a laptop
+(28 Nov 2026) of `env-up.sh` with the unmodified `registry.yaml` confirmed: the workloads share no
+network, the app reaches the platform only through platform-gw with the key (401 without it, 403
+from an address outside the allowlist), and a forged `X-Forwarded-For` is ignored unless it comes
+from a trusted proxy.
 
 ---
 
@@ -307,7 +312,7 @@ ikit --wl wl-regere-dev-002 svc secret show authrs SEED_ADMIN_PASSWORD --yes
 
 Open `https://dev.example.com` in a browser.
 
-Check the app → gateway path (blockers 2 and 3, and hairpin). From inside launchpad, the
+Check the app → gateway path (key, allowlist and hairpin). From inside launchpad, the
 gateway should answer, not time out:
 
 ```bash

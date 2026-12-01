@@ -12,7 +12,9 @@ mod aws_shared;
 mod backup;
 mod context;
 mod deploy;
+mod dns;
 mod docker_networks;
+mod doctor;
 mod drift;
 mod edge;
 pub mod exec;
@@ -31,6 +33,7 @@ mod registry;
 mod registry_auth;
 mod registry_edit;
 mod registry_ops;
+mod release;
 mod remote;
 mod resources;
 mod routes;
@@ -40,12 +43,14 @@ mod services;
 mod static_files;
 mod storage;
 mod targets;
+mod up;
 mod workloads;
 mod zerotier;
 
 pub use backup::BackupReport;
 pub use context::resolve_org;
-pub use deploy::{ApplyReport, ContainerStatus, DeployPlan};
+pub use deploy::{ApplyOptions, ApplyReport, ContainerStatus, DeployPlan, PulledImage};
+pub use doctor::{ContainerHealth, Problem, Severity, WorkloadHealth, platform_of};
 pub use drift::{DriftItem, DriftKind, DriftReport};
 pub use edge::{
     EdgeInstallAction, EdgeInstallReport, EdgeInstallRequest, EdgePlan, EdgeSite, EdgeStatus,
@@ -64,8 +69,8 @@ pub use org_secrets::{
     secrets_revoke, secrets_split,
 };
 pub use orgs::{
-    NewOrg, OrgSummary, find_org_for_workload, org_config, org_create, org_list, org_remove,
-    org_show, org_use,
+    NewOrg, OrgSummary, find_org_for_workload, org_add_env, org_config, org_create, org_list,
+    org_remove, org_show, org_use,
 };
 pub use paths::{OrgPaths, Paths};
 pub use ports::{PortEntry, PortReport};
@@ -73,6 +78,7 @@ pub use profiles::AddProfile;
 pub use registry::{AddVersion, Outdated, RegistryFilter};
 pub use registry_edit::{ServiceChanges, VersionChanges, VersionUpdate};
 pub use registry_ops::{ImageRef, SyncReport};
+pub use release::{PreparedVersion, VersionDeploy, VersionDeployReport};
 pub use remote::{
     HistoryEntry, PullReport, Remote, RemoteOverrides, RemoteStatus, RestoreReport, Session,
     SessionOptions, SyncOutcome, org_clone, org_history, org_lock_info, org_pull, org_restore,
@@ -91,6 +97,7 @@ pub use secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
 pub use services::{AddServicesReport, ServiceRequest, UnmetDependency};
 pub use storage::{NewStorageRequest, ObjectEntry};
 pub use targets::ZtSsh;
+pub use up::{UpAnswers, UpHost, UpQuestion, UpQuestionKind, UpRun, UpSaved, load_recipe};
 pub use workloads::{ResourcePolicy, SPEC_HEADER, WorkloadDetail};
 pub use zerotier::{ZtJoin, ZtNetworkDetail, ZtNode};
 

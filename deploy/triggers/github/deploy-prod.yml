@@ -1,0 +1,27 @@
+# App repo: .github/workflows/deploy-prod.yml
+# Manual: promote a version that UAT already runs. The `production` environment's required
+# reviewers approve before the job starts. Nothing is built: prod gets the digest UAT tested.
+name: deploy-prod
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to promote, e.g. 1.4.0 (must already be deployed to UAT)
+        required: true
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Trigger prod
+        env:
+          URL: ${{ secrets.IKIT_DEPLOY_URL }}
+          SECRET: ${{ secrets.IKIT_DEPLOY_PROD_SECRET }}
+          SERVICE: ${{ github.event.repository.name }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must be x.y.z"; exit 1; }
+          curl -fsS -m 30 -X POST "$URL/ikit-deploy-prod" -H "X-SECRET: $SECRET" \
+            -H 'content-type: application/json' \
+            --data "$(jq -n --arg s "$SERVICE" --arg v "$VERSION" --arg r "$GITHUB_RUN_NUMBER" '{service:$s, version:$v, run:$r}')"

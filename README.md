@@ -6,7 +6,10 @@ ZeroTier networking, and an MCP server for agents.
 
 Design notes: [docs/resources.md](docs/resources.md) (service resources) and
 [docs/team.md](docs/team.md) (sharing an org with a team) and
-[docs/ports.md](docs/ports.md) (host ports and reserved ports).
+[docs/ports.md](docs/ports.md) (host ports and reserved ports) and
+[docs/deploy-triggers.md](docs/deploy-triggers.md) (CI builds, a URL deploys: `:latest` in dev,
+pinned versions in UAT and prod). Every command and option: [docs/cli.md](docs/cli.md)
+(generated from the CLI).
 Done so far: Phase 0 (workspace, state store, `ikit init`, provider profiles), Phase 1 (service
 registry, attached targets, workloads with service groups, orgs) and Phase 2 (Docker Compose
 deploys to local and SSH targets, registry logins, an MCP server) Phase 3 (SQL, shell and HTTP
@@ -21,7 +24,8 @@ targets) are still open.
 
 `ikit tui` opens a terminal UI (ratatui) over the whole flow below: orgs, profiles, registry,
 targets, workloads, groups and services, plan/apply/destroy, routes, hooks, resources, runs,
-backups, storage, networks, scripts and MCP tokens. It runs these same commands underneath
+backups, storage, networks, scripts and MCP tokens. On Workloads, `u` brings a whole env up
+with `ikit up` (its prompts run in the terminal) and `U` is its dry run. It runs these same commands underneath
 (`-o json` for lists), so locking, syncing and prompts behave exactly as on the command line;
 `:` runs any other `ikit` command from inside it.
 
@@ -64,6 +68,12 @@ ikit apply                                         # docker compose up --wait, l
 ikit status
 ikit status --drift [--all]                        # containers vs the applied files; exits 2 on drift
 ikit apply --force                                 # re-apply with no plan changes (repairs drift)
+ikit apply --pull [web,api]                        # pull floating tags (:latest) first; recreates what changed
+ikit svc deploy web --version 1.4.0 [--digest sha256:…]   # register, pin, apply; rolls back on failure
+ikit logs [web] [-f] [-n 200] [--since 10m]        # container logs, locally or over SSH
+ikit svc show web --resolved                       # env values with references resolved
+ikit doctor [--all-orgs]                           # what needs someone, each with its fix
+ikit env new demo --recipe deploy/regere           # a whole local environment; env list/retry/undo/connect
 ikit wl runs                                       # apply/destroy history
 ikit destroy [--volumes]                           # removes containers; --volumes deletes data
 
@@ -95,6 +105,7 @@ ikit org secrets split prod [--recipient <key>] | merge prod | check | forget-ke
 ikit registry version pin postgres 16.6            # deploy as image@sha256:… (required for prod)
 ikit registry sync postgres [--add]                # newer version tags from the image registry
 ikit registry outdated [--current]                 # services behind the registry; exits 2 if any
+ikit registry version prune web --keep 10 [--dry-run]   # old versions no workload runs
 
 ikit mcp install claude                            # registers `ikit --org <org> mcp serve` with Claude Code
 ikit mcp token create laptop                       # bearer token for HTTP, shown once
@@ -346,8 +357,11 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
 - `wl link <provider> --wl <consumer>` lets one workload reach another on the same target, e.g.
   an app workload its own platform workload. ikit creates `<provider>-link` on the target
   before either side is applied; the provider's app and platform services join it as
-  `<provider>-<service>` (unique on the engine however many envs share it), and so do the
-  consumer's. Data services never join. Links go one way; `wl links` lists both directions and
+  `<provider>-<service>` (unique on the engine however many envs share it), and the
+  consumer's join as `<consumer>-<service>`. Compose also gives every container its bare
+  service name on each network it joins, so two linked workloads with a service of the same
+  name both answer to it there: across a link, always use the prefixed name (`service:`
+  references do). Data services never join. Links go one way; `wl links` lists both directions and
   `wl unlink` removes one. `plan` notes a provider that was never applied.
 - `service:<name>` references (and script `service.<name>` sources) look in the workload
   first, then in the workloads it links to, so `service:decision-hub.internal_url` becomes

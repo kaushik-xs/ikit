@@ -36,8 +36,9 @@ pub enum WorkloadCmd {
     },
     /// Select the workload later commands act on; switches to its org if needed.
     Use { name: String },
-    /// Remove a workload definition and its keychain secrets. Nothing is deployed yet, so
-    /// nothing is torn down.
+    /// Remove a workload definition and its keychain secrets. Only for a workload with
+    /// nothing deployed (never applied, or destroyed): run `ikit destroy` first. Containers
+    /// are never torn down by this command.
     #[command(alias = "remove")]
     Rm {
         name: String,

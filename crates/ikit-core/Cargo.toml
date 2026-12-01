@@ -12,7 +12,5 @@ chrono.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
-
-[dev-dependencies]
 serde_yaml_ng.workspace = true
+thiserror.workspace = true

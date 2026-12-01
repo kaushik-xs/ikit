@@ -1,0 +1,119 @@
+# The regere env for `ikit up deploy/regere`: a standalone platform workload and an app
+# workload, on one VM or two.
+#
+# Three domains, all HTTPS, and nothing else is exposed:
+#   ui_domain   -> dwigital-shell   (app VM)
+#   api_domain  -> launchpad        (app VM)
+#   gw_domain   -> platform-gw      (platform VM), and /app/* -> sockudo for WebSockets
+# launchpad calls the platform at gw_domain with a key that only works from the app VM, so
+# the VMs need no private network between them.
+name: regere
+description: regere app and platform
+registry: registry.yaml
+scripts:
+- scripts/create-service-dbs.sh
+- scripts/seed-platform-gw.sh
+- scripts/seed-app.sh
+logins: [ghcr.io]
+
+asks:
+- {name: ui_domain, kind: domain, prompt: Domain for the UI, role: app, label: ui}
+- {name: api_domain, kind: domain, prompt: Domain for the API (launchpad), role: app, label: api}
+- {name: gw_domain, kind: domain, prompt: Domain for platform-gw, role: platform, label: gw}
+- name: smtp_pass
+  kind: secret
+  prompt: SMTP password (ZeptoMail)
+  scope: org
+  reuse: [common-services.SMTP_PASS, authrs.SMTP_PASS, message-flow.MF_CHANNELS__EMAIL__PASSWORD]
+# Not asked; change with --set tenant=... .
+- name: tenant
+  kind: text
+  prompt: Tenant ID
+  default: siemens_energy
+- name: tenant_name
+  kind: text
+  prompt: Tenant name
+  default: Siemens Energy
+- name: logo_url
+  kind: text
+  prompt: Login page logo
+  default: https://upload.wikimedia.org/wikipedia/commons/thumb/f/f2/Siemens_Energy_logo.svg/1280px-Siemens_Energy_logo.svg.png
+
+generate:
+- name: vapid
+  kind: vapid
+  private: message-flow.MF_CHANNELS__PUSH__VAPID_PRIVATE_KEY
+  public: message-flow.MF_CHANNELS__PUSH__VAPID_PUBLIC_KEY
+
+workloads:
+- role: platform
+  groups:
+    data: [postgres, redis]
+    platform:
+    - common-services
+    - load-optimizer
+    - message-flow
+    - platform-gw
+    - sockudo
+    - yard-recom
+    - simulation-service
+    - simulation-worker
+  env:
+    common-services:
+      SMTP_PASS: '{{smtp_pass}}'
+    message-flow:
+      MF_CHANNELS__EMAIL__PASSWORD: '{{smtp_pass}}'
+      MF_CHANNELS__PUSH__VAPID_PRIVATE_KEY: '{{vapid.private}}'
+      MF_CHANNELS__PUSH__VAPID_PUBLIC_KEY: '{{vapid.public}}'
+      MF_REALTIME__PUBLIC_HOST: '{{gw_domain}}'
+      MF_REALTIME__PUBLIC_PATH: /
+      MF_REALTIME__PUBLIC_PORT: '{{port}}'
+      MF_REALTIME__PUBLIC_TLS: '{{secure}}'
+    platform-gw:
+      APP_ALLOWED_IPS: '{{egress.app}}'
+      # Caddy on the host, as the container sees it.
+      GW_PROXY__TRUSTED_PROXIES: 172.16.0.0/12,192.168.0.0/16
+    sockudo:
+      SOCKUDO_DEFAULT_APP_ALLOWED_ORIGINS: '{{scheme}}://{{ui_domain}}'
+  hooks:
+  - {name: service-dbs, script: create-service-dbs, phase: post-data}
+  - {name: gw-seed, script: seed-platform-gw, phase: post-apply, params: {TENANT: '{{tenant}}'}}
+  routes:
+  - {service: platform-gw, host: '{{gw_domain}}', port: proxy}
+  # Only the WebSocket endpoint; sockudo's /apps/* HTTP API stays internal.
+  - {service: sockudo, host: '{{gw_domain}}', path: /app}
+
+- role: app
+  groups:
+    data: [postgres, redis, rabbitmq]
+    app: [authrs, core, launchpad, workflow-engine, decision-hub, dwigital-shell]
+  env:
+    authrs:
+      SMTP_PASS: '{{smtp_pass}}'
+      FRONTEND_URL: '{{scheme}}://{{ui_domain}}'
+    dwigital-shell:
+      TENANT: '{{tenant}}'
+      LOGO_URL: '{{logo_url}}'
+      BASE_URL: '{{scheme}}://{{ui_domain}}'
+    launchpad:
+      PUBLIC_URL: '{{scheme}}://{{api_domain}}'
+      PLATFORM_GW_URL: '{{scheme}}://{{gw_domain}}'
+      # As seed-platform-gw derives it.
+      PLATFORM_GW_API_KEY: 'pgw_{{platform/platform-gw.APP_KEY_SEED[0..8]}}_{{platform/platform-gw.APP_KEY_SEED[8..48]}}'
+  hooks:
+  - {name: service-dbs, script: create-service-dbs, phase: post-data}
+  - name: seed
+    script: seed-app
+    phase: post-apply
+    params:
+      TENANT_NAME: '{{tenant_name}}'
+      SOCKUDO_URL: '{{scheme}}://{{gw_domain}}'
+  routes:
+  - {service: dwigital-shell, host: '{{ui_domain}}'}
+  - {service: launchpad, host: '{{api_domain}}'}
+
+checks:
+- {name: UI, url: '{{scheme}}://{{ui_domain}}/', expect: [200, 302, 303, 307]}
+- {name: API, url: '{{scheme}}://{{api_domain}}/launchpad/api/v1/health', expect: [200]}
+# No key: the gateway is up and refuses.
+- {name: platform-gw, url: '{{scheme}}://{{gw_domain}}/message-flow/', expect: [401]}

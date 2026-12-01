@@ -626,6 +626,14 @@ impl App {
                 self.set_section(section_index("Workloads"));
                 self.focus = Focus::Table;
             }
+            KeyCode::Char('W') => {
+                self.set_section(section_index("Environments"));
+                self.focus = Focus::Table;
+            }
+            KeyCode::Char('0') => {
+                self.set_section(section_index("Problems"));
+                self.focus = Focus::Table;
+            }
             KeyCode::Esc => self.filter.clear(),
             KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = match self.focus {

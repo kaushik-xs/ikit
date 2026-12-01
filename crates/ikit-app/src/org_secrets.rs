@@ -300,6 +300,7 @@ impl App {
             }
             keys.extend(self.hook_secret_keys(&w.name).await?);
         }
+        keys.extend(self.up_secret_keys()?);
         Ok(keys)
     }
 

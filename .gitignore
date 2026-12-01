@@ -5,4 +5,5 @@
 *.db-wal
 *.pdf
 org_illustrations/
-compose/
+/compose/
+graphify-out/

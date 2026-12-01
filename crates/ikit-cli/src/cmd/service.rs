@@ -14,13 +14,47 @@ pub enum ServiceCmd {
     #[command(alias = "ls")]
     List,
     /// Show one service with its env schema.
-    Show { name: String },
+    Show {
+        name: String,
+        /// Show env values as the container gets them: references and templates resolved
+        /// (e.g. `service:launchpad.internal_url` → `http://launchpad:3000`). Secrets stay
+        /// masked.
+        #[arg(long)]
+        resolved: bool,
+    },
     /// Switch a service to the newest version matching its constraint, or --to a new one.
     Upgrade {
         name: String,
         /// New constraint, e.g. ^17 or 17.2.0.
         #[arg(long)]
         to: Option<VersionConstraint>,
+    },
+    /// Deploy one exact version of a service: register it if the registry lacks it (spec
+    /// copied from the version running now), pin its digest, switch the service to it and
+    /// apply. If the apply fails, the previous version is put back and applied.
+    ///
+    /// For pinned releases (UAT, prod): CI passes the version and the digest it pushed. A
+    /// version that is already pinned to another digest is refused (the tag was moved), so
+    /// what UAT tested is what prod runs; promote with the same --version and no --digest.
+    Deploy {
+        name: String,
+        /// The version to run, e.g. 1.4.0.
+        #[arg(long)]
+        version: semver::Version,
+        /// Image of a version not in the registry yet (default: the service's current
+        /// repository tagged with --version).
+        #[arg(long)]
+        image: Option<String>,
+        /// The image's digest, sha256:… (default: resolved from the tag when the version is
+        /// registered).
+        #[arg(long)]
+        digest: Option<String>,
+        /// Leave the failed version in place instead of rolling back.
+        #[arg(long)]
+        no_rollback: bool,
+        /// Skip the confirmation prompt.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Set or unset env values.
     Set {
@@ -104,10 +138,19 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                 print_table(&services);
             }
         }
-        ServiceCmd::Show { name } => {
+        ServiceCmd::Show { name, resolved } => {
             let (service, version) = app.service_show(&wl, &name).await?;
+            let resolved = if resolved {
+                Some(resolved_env(&app, &wl, &name).await?)
+            } else {
+                None
+            };
             if ctx.output == Output::Json {
-                return print_json(&serde_json::json!({ "service": service, "version": version }));
+                return print_json(&serde_json::json!({
+                    "service": service,
+                    "version": version,
+                    "resolved_env": resolved,
+                }));
             }
             print_table(std::slice::from_ref(&service));
             if !version.spec.env.is_empty() {
@@ -118,7 +161,11 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                     } else if let Some(v) = service.env.get(&var.name) {
                         (v.clone(), "set")
                     } else if let Some(from) = &var.from {
-                        (from.clone(), "reference")
+                        let value = match resolved.as_ref().and_then(|r| r.get(&var.name)) {
+                            Some(v) => format!("{v}\n  ← {from}"),
+                            None => from.clone(),
+                        };
+                        (value, "reference")
                     } else if let Some(d) = &var.default {
                         (d.clone(), "registry default")
                     } else {
@@ -150,6 +197,62 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                     "{}@{} is deprecated",
                     svc.registry_service, svc.version
                 ));
+            }
+        }
+        ServiceCmd::Deploy {
+            name,
+            version,
+            image,
+            digest,
+            no_rollback,
+            yes,
+        } => {
+            let (svc, _) = app.service_show(&wl, &name).await?;
+            if !ctx.confirm(
+                &format!("Deploy {name} {version} to {wl} (now on {})?", svc.version),
+                yes,
+            )? {
+                return Ok(());
+            }
+            let req = ikit_app::VersionDeploy {
+                service: name.clone(),
+                version,
+                image,
+                digest,
+                rollback: !no_rollback,
+            };
+            let prepared = app.release_prepare(&wl, &req).await?;
+            if ctx.output == Output::Table {
+                let p = &prepared;
+                let how = match (p.registered, p.pinned) {
+                    (true, _) => "registered",
+                    (false, true) => "pinned",
+                    (false, false) => "already registered",
+                };
+                println!(
+                    "{}@{} {how}: {}@{}",
+                    p.registry_service,
+                    p.version,
+                    p.image,
+                    p.digest.as_deref().unwrap_or("?")
+                );
+                println!("Applying {name} {} → {}...", p.previous, p.version);
+            }
+            let report = app
+                .release_deploy(&wl, prepared, &super::deploy::actor(), req.rollback)
+                .await?;
+            if ctx.output == Output::Json {
+                return print_json(&report);
+            }
+            match &report.apply {
+                Some(r) => println!(
+                    "{name} runs {} on {wl} (run {}).",
+                    report.prepared.version, r.run_id
+                ),
+                None => println!(
+                    "{wl} already runs {name} {}; nothing to apply.",
+                    report.prepared.version
+                ),
             }
         }
         ServiceCmd::Set {
@@ -273,6 +376,37 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The service's environment as rendered into the compose file (references resolved).
+/// Secret values live in a separate file and are not included.
+async fn resolved_env(
+    app: &ikit_app::App,
+    wl: &str,
+    name: &str,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let rendered = app.render_workload(wl).await?;
+    let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&rendered.compose)?;
+    let env = &doc["services"][name]["environment"];
+    let mut out = BTreeMap::new();
+    if let Some(map) = env.as_mapping() {
+        for (k, v) in map {
+            let (Some(k), Some(v)) = (k.as_str(), yaml_scalar(v)) else {
+                continue;
+            };
+            out.insert(k.to_owned(), v);
+        }
+    }
+    Ok(out)
+}
+
+fn yaml_scalar(v: &serde_yaml_ng::Value) -> Option<String> {
+    match v {
+        serde_yaml_ng::Value::String(s) => Some(s.clone()),
+        serde_yaml_ng::Value::Number(n) => Some(n.to_string()),
+        serde_yaml_ng::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
 }
 
 pub fn print_table(services: &[ServiceInstance]) {

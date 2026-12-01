@@ -1,0 +1,412 @@
+//! Recipes: a whole environment (its workloads, services, hooks and domains) written down
+//! once, so `ikit up` only has to ask for what it cannot work out.
+//!
+//! Values are literal text with `{{placeholder}}`s:
+//! - `{{<ask>}}`: an answer, e.g. `{{ui_domain}}`
+//! - `{{scheme}}`, `{{port}}`, `{{secure}}`: `https`, `443` and `true`, or `http`, `80` and
+//!   `false` when TLS is off
+//! - `{{egress.<role>}}`: the addresses the role's host is seen calling from
+//! - `{{<generated>.private}}`, `{{<generated>.public}}`: a generated key pair
+//! - `{{<role>/<service>.<VAR>}}`: an env value of a service of an earlier role, with an
+//!   optional `[from..to]` slice, e.g. `{{platform/platform-gw.APP_KEY_SEED[0..8]}}`
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::hook::HookPhase;
+use crate::registry::Category;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recipe {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// A `registry.yaml` to merge into the org's registry, relative to the recipe.
+    #[serde(default)]
+    pub registry: Option<String>,
+    /// Library scripts to add, relative to the recipe.
+    #[serde(default)]
+    pub scripts: Vec<String>,
+    /// Private image registries the targets must be able to pull from.
+    #[serde(default)]
+    pub logins: Vec<String>,
+    #[serde(default)]
+    pub asks: Vec<Ask>,
+    /// Key pairs ikit makes once per env and keeps.
+    #[serde(default)]
+    pub generate: Vec<Generated>,
+    /// In deploy order.
+    pub workloads: Vec<RecipeWorkload>,
+    /// Requests made after the deploy to prove it works.
+    #[serde(default)]
+    pub checks: Vec<Check>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AskKind {
+    Domain,
+    Secret,
+    Text,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AskScope {
+    /// Asked once, then used by every env of the org.
+    Org,
+    #[default]
+    Env,
+}
+
+/// Something ikit cannot work out, asked once and remembered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    pub name: String,
+    pub kind: AskKind,
+    pub prompt: String,
+    #[serde(default)]
+    pub scope: AskScope,
+    /// Used without asking; change it with `--set`.
+    #[serde(default)]
+    pub default: Option<String>,
+    /// Domains: the role whose host it points to.
+    #[serde(default)]
+    pub role: Option<String>,
+    /// Domains: the word that stands for it in a name, e.g. `ui` in `qa-ui.acme.dev`; used
+    /// to suggest the others once one is known.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Secrets: `service.VAR`s that may already hold it in one of the org's workloads.
+    #[serde(default)]
+    pub reuse: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Generated {
+    pub name: String,
+    pub kind: GeneratedKind,
+    /// `service.VAR`s holding an existing pair, kept when the workload is adopted.
+    pub private: String,
+    pub public: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GeneratedKind {
+    /// A Web Push (VAPID) P-256 key pair, base64url.
+    Vapid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeWorkload {
+    pub role: String,
+    pub groups: BTreeMap<Category, Vec<String>>,
+    /// `service -> VAR -> value`.
+    #[serde(default)]
+    pub env: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub hooks: Vec<RecipeHook>,
+    #[serde(default)]
+    pub routes: Vec<RecipeRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeHook {
+    pub name: String,
+    pub script: String,
+    pub phase: HookPhase,
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeRoute {
+    pub service: String,
+    pub host: String,
+    /// Passed on to the service, not stripped.
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub port: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub name: String,
+    pub url: String,
+    /// Statuses that mean it works.
+    pub expect: Vec<u16>,
+}
+
+/// One `{{…}}`, parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placeholder<'a> {
+    /// An answer, `scheme`, `egress.<role>` or `<generated>.<half>`.
+    Name(&'a str),
+    /// Another workload's service env value.
+    Env {
+        role: &'a str,
+        service: &'a str,
+        var: &'a str,
+        slice: Option<(usize, usize)>,
+    },
+}
+
+impl<'a> Placeholder<'a> {
+    pub fn parse(s: &'a str) -> Result<Self, String> {
+        let bad = || format!("invalid placeholder `{{{{{s}}}}}`");
+        let Some((role, rest)) = s.split_once('/') else {
+            return if s.contains('[') || s.is_empty() {
+                Err(bad())
+            } else {
+                Ok(Self::Name(s))
+            };
+        };
+        let (rest, slice) = match rest.strip_suffix(']').and_then(|r| r.split_once('[')) {
+            Some((r, range)) => {
+                let (a, b) = range.split_once("..").ok_or_else(bad)?;
+                let a: usize = a.parse().map_err(|_| bad())?;
+                let b: usize = b.parse().map_err(|_| bad())?;
+                if a >= b {
+                    return Err(bad());
+                }
+                (r, Some((a, b)))
+            }
+            None if rest.contains('[') => return Err(bad()),
+            None => (rest, None),
+        };
+        let (service, var) = rest.split_once('.').ok_or_else(bad)?;
+        Ok(Self::Env {
+            role,
+            service,
+            var,
+            slice,
+        })
+    }
+}
+
+impl Recipe {
+    pub fn parse(yaml: &str) -> Result<Self, String> {
+        let r: Self = serde_yaml_ng::from_str(yaml).map_err(|e| e.to_string())?;
+        r.validate()?;
+        Ok(r)
+    }
+
+    pub fn ask(&self, name: &str) -> Option<&Ask> {
+        self.asks.iter().find(|a| a.name == name)
+    }
+
+    pub fn services(w: &RecipeWorkload) -> impl Iterator<Item = (Category, &str)> {
+        w.groups
+            .iter()
+            .flat_map(|(g, s)| s.iter().map(|s| (*g, s.as_str())))
+    }
+
+    /// Services that only `role` runs: what an existing workload of that role is known by.
+    pub fn distinctive(&self, role: &str) -> BTreeSet<&str> {
+        let others: BTreeSet<&str> = self
+            .workloads
+            .iter()
+            .filter(|w| w.role != role)
+            .flat_map(|w| Self::services(w).map(|(_, s)| s))
+            .collect();
+        self.workloads
+            .iter()
+            .filter(|w| w.role == role)
+            .flat_map(|w| Self::services(w).map(|(_, s)| s))
+            .filter(|s| !others.contains(s))
+            .collect()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if !crate::is_slug(&self.name) {
+            return Err(format!(
+                "recipe name `{}`: use {}",
+                self.name,
+                crate::SLUG_RULE
+            ));
+        }
+        if self.workloads.is_empty() {
+            return Err("the recipe has no workloads".into());
+        }
+        let mut names = BTreeSet::new();
+        for n in self
+            .asks
+            .iter()
+            .map(|a| &a.name)
+            .chain(self.generate.iter().map(|g| &g.name))
+        {
+            let plain = n.starts_with(|c: char| c.is_ascii_lowercase())
+                && n.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !plain
+                || ["scheme", "port", "secure", "egress"].contains(&n.as_str())
+                || !names.insert(n)
+            {
+                return Err(format!("ask `{n}`: names are unique, a-z, 0-9 and `_`"));
+            }
+        }
+        let mut roles: Vec<&str> = Vec::new();
+        for w in &self.workloads {
+            if !crate::is_slug(&w.role) || roles.contains(&w.role.as_str()) {
+                return Err(format!("role `{}` is listed twice or not a slug", w.role));
+            }
+            // Values may read roles before this one, and none of its own.
+            let services: BTreeSet<&str> = Self::services(w).map(|(_, s)| s).collect();
+            let known = |s: &str| match services.contains(s) {
+                true => Ok(()),
+                false => Err(format!("role `{}` has no service `{s}`", w.role)),
+            };
+            for (svc, vars) in &w.env {
+                known(svc)?;
+                for v in vars.values() {
+                    self.check_value(v, &roles)?;
+                }
+            }
+            for h in &w.hooks {
+                for v in h.params.values() {
+                    self.check_value(v, &roles)?;
+                }
+            }
+            for r in &w.routes {
+                known(&r.service)?;
+                self.check_value(&r.host, &[])?;
+            }
+            roles.push(&w.role);
+        }
+        for a in &self.asks {
+            if let Some(r) = &a.role
+                && !roles.contains(&r.as_str())
+            {
+                return Err(format!("ask `{}`: no role `{r}`", a.name));
+            }
+            if a.kind == AskKind::Domain && a.role.is_none() {
+                return Err(format!("ask `{}`: a domain needs `role`", a.name));
+            }
+        }
+        for c in &self.checks {
+            self.check_value(&c.url, &[])?;
+        }
+        Ok(())
+    }
+
+    fn check_value(&self, value: &str, earlier: &[&str]) -> Result<(), String> {
+        for p in crate::template::template_refs(value)? {
+            let ok = match Placeholder::parse(p)? {
+                Placeholder::Name("scheme" | "port" | "secure") => true,
+                Placeholder::Name(n) => match n.split_once('.') {
+                    Some(("egress", role)) => self.workloads.iter().any(|w| w.role == role),
+                    Some((g, half)) => {
+                        self.generate.iter().any(|x| x.name == g)
+                            && ["private", "public"].contains(&half)
+                    }
+                    None => self.ask(n).is_some(),
+                },
+                Placeholder::Env { role, .. } => earlier.contains(&role),
+            };
+            if !ok {
+                return Err(format!("`{{{{{p}}}}}` names nothing the recipe knows here"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Suggests a domain from one already given: `qa-ui.acme.dev` with label `ui` gives
+/// `qa-api.acme.dev` for label `api`; without the word, the new label is put in front.
+pub fn suggest_domain(known: &str, known_label: &str, label: &str) -> Option<String> {
+    let (first, rest) = known.split_once('.')?;
+    let mut parts: Vec<&str> = first.split('-').collect();
+    match parts.iter_mut().rev().find(|p| **p == known_label) {
+        Some(p) => {
+            *p = label;
+            Some(format!("{}.{rest}", parts.join("-")))
+        }
+        None => Some(format!("{first}-{label}.{rest}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OK: &str = "
+name: demo
+asks:
+- {name: ui, kind: domain, prompt: UI, role: app, label: ui}
+- {name: pass, kind: secret, prompt: Pass, scope: org}
+generate:
+- {name: vapid, kind: vapid, private: mf.PRIV, public: mf.PUB}
+workloads:
+- role: platform
+  groups: {data: [postgres], platform: [gw]}
+  env: {gw: {IPS: '{{egress.app}}', K: '{{vapid.private}}'}}
+- role: app
+  groups: {data: [postgres], app: [web]}
+  env: {web: {KEY: 'k_{{platform/gw.SEED[0..8]}}', URL: '{{scheme}}://{{ui}}'}}
+  routes: [{service: web, host: '{{ui}}'}]
+checks: [{name: UI, url: '{{scheme}}://{{ui}}/', expect: [200]}]
+";
+
+    #[test]
+    fn parses_and_tells_roles_apart() {
+        let r = Recipe::parse(OK).unwrap();
+        assert_eq!(r.distinctive("platform"), ["gw"].into());
+        assert_eq!(r.distinctive("app"), ["web"].into());
+    }
+
+    #[test]
+    fn refuses_unknown_and_forward_references() {
+        for (from, to) in [
+            ("{{ui}}/", "{{nope}}/"),
+            ("{{egress.app}}", "{{app/web.X}}"),
+            ("{{vapid.private}}", "{{vapid.secret}}"),
+            ("[0..8]", "[8..0]"),
+            ("service: web", "service: gw"),
+            ("role: app, label", "role: web, label"),
+        ] {
+            assert!(OK.contains(from), "{from}");
+            assert!(Recipe::parse(&OK.replace(from, to)).is_err(), "{to}");
+        }
+    }
+
+    #[test]
+    fn parses_placeholders() {
+        assert_eq!(
+            Placeholder::parse("platform/platform-gw.SEED[8..48]"),
+            Ok(Placeholder::Env {
+                role: "platform",
+                service: "platform-gw",
+                var: "SEED",
+                slice: Some((8, 48))
+            })
+        );
+        assert_eq!(Placeholder::parse("a.b"), Ok(Placeholder::Name("a.b")));
+        assert!(Placeholder::parse("p/gw").is_err());
+    }
+
+    #[test]
+    fn suggests_domains() {
+        assert_eq!(
+            suggest_domain("ikit-ui.regere.ai", "ui", "gw").as_deref(),
+            Some("ikit-gw.regere.ai")
+        );
+        assert_eq!(
+            suggest_domain("ui.acme.dev", "ui", "api").as_deref(),
+            Some("api.acme.dev")
+        );
+        assert_eq!(
+            suggest_domain("qa.acme.dev", "ui", "api").as_deref(),
+            Some("qa-api.acme.dev")
+        );
+    }
+}
