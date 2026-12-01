@@ -1,0 +1,212 @@
+# Connect an app to a platform on the same machine (src/environment.rs connect).
+version: 1
+state:
+  pf: '{{ first }}'
+root:
+  type: element
+  props:
+    tag: div
+  attrs:
+    class: k-g
+  children:
+  - type: element
+    props:
+      tag: div
+    children:
+    - type: element
+      props:
+        tag: h1
+      children:
+      - type: text
+        props:
+          value: Connect {{ short }} to a platform
+    - type: text
+      props:
+        value: '{{ why }}'
+      attrs:
+        class: mut
+  - type: element
+    props:
+      tag: section
+    attrs:
+      class: k-card
+    children:
+    - type: element
+      props:
+        tag: div
+      attrs:
+        class: k-q
+      children:
+      - type: text
+        props:
+          value: '1'
+        attrs:
+          class: k-num
+      - type: text
+        props:
+          value: Which platform should it use?
+    - type: if
+      props:
+        when: '{{ platforms.length == 0 }}'
+      children:
+      - type: text
+        props:
+          value: There is no platform on the same machine. Create a new environment instead.
+        attrs:
+          class: warn
+    - type: element
+      props:
+        tag: div
+      attrs:
+        class: k-opts
+      children:
+      - type: list
+        props:
+          items: '{{ platforms }}'
+          as: p
+        children:
+        - type: element
+          props:
+            tag: button
+          attrs:
+            type: button
+            class: 'k-opt {{ pf == p.value ? ''on'' : '''' }}'
+          'on':
+            click:
+              action: set_state
+              key: pf
+              value: '{{ p.value }}'
+          children:
+          - type: element
+            props:
+              tag: svg
+            attrs:
+              width: '24'
+              height: '24'
+              viewBox: 0 0 24 24
+              fill: none
+              stroke: currentColor
+              stroke-width: '1.8'
+              stroke-linecap: round
+              stroke-linejoin: round
+              aria-hidden: 'true'
+            children:
+            - type: element
+              props:
+                tag: path
+              attrs:
+                d: '{{ I[''layers''] }}'
+          - type: element
+            props:
+              tag: div
+            children:
+            - type: text
+              props:
+                value: '{{ p.title }}'
+                tag: b
+            - type: text
+              props:
+                value: '{{ p.sub }}'
+              attrs:
+                class: lab
+        attrs:
+          class: k-contents
+  - type: element
+    props:
+      tag: section
+    attrs:
+      class: k-card
+    children:
+    - type: element
+      props:
+        tag: h3
+      attrs:
+        class: k-h
+      children:
+      - type: element
+        props:
+          tag: svg
+        attrs:
+          width: '18'
+          height: '18'
+          viewBox: 0 0 24 24
+          fill: none
+          stroke: currentColor
+          stroke-width: '1.8'
+          stroke-linecap: round
+          stroke-linejoin: round
+          aria-hidden: 'true'
+        children:
+        - type: element
+          props:
+            tag: path
+          attrs:
+            d: '{{ I[''shield''] }}'
+      - type: text
+        props:
+          value: What happens
+    - type: element
+      props:
+        tag: div
+      attrs:
+        class: k-row
+      children:
+      - type: text
+        props:
+          value: The app gets its own key for that platform’s gateway.
+    - type: element
+      props:
+        tag: div
+      attrs:
+        class: k-row
+      children:
+      - type: text
+        props:
+          value: Its settings point at the gateway.
+    - type: element
+      props:
+        tag: div
+      attrs:
+        class: k-row
+      children:
+      - type: text
+        props:
+          value: Both are deployed again where something changed. Data is kept.
+  - type: element
+    props:
+      tag: div
+    attrs:
+      style: display:flex;gap:12px
+    children:
+    - type: element
+      props:
+        tag: button
+      attrs:
+        type: button
+        disabled: '{{ pf == '''' }}'
+        class: k-btn big
+      'on':
+        click:
+        - action: submit
+          endpoint: /api/connect
+          body:
+            org: '{{ org }}'
+            wl: '{{ wl }}'
+            platform: '{{ pf }}'
+          into: resp
+        - action: navigate
+          url: '{{ resp.id ? resp.url : ''#notice'' }}'
+      children:
+      - type: text
+        props:
+          value: Connect and deploy
+    - type: element
+      props:
+        tag: a
+      attrs:
+        href: /
+        class: k-btn o
+      children:
+      - type: text
+        props:
+          value: Not now

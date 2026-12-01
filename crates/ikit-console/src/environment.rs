@@ -1,0 +1,1476 @@
+//! New environment: three answers (name, where, who opens it), everything else worked out
+//! from what the org already has, then `launch` does the work. Also what comes after:
+//! stop, undo, retry, and connecting an app to a platform.
+
+use crate::ikit::{json as ik, json_or};
+use crate::jobs::{Ctx, Job, Jobs, Status};
+use crate::launch::{self, Launch};
+use crate::pages::st;
+use crate::watch::Watch;
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use std::path::{Path, PathBuf};
+
+const SMTP_LATER: &str = "not-set-yet";
+/// In every new org's registry already.
+const SEEDED: &[&str] = &["postgres", "redis"];
+pub const ADMIN: &str = "tech@regere.ai";
+
+/// The form. Fields left empty are worked out.
+#[derive(Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct New {
+    pub org: String,
+    pub new_org: String,
+    pub name: String,
+    /// `local` (this machine) or a target's name.
+    pub target: String,
+    /// `me` (loopback ports) or `team` (domains).
+    pub access: String,
+    pub ui_host: String,
+    pub api_host: String,
+    pub gw_host: String,
+    pub acme_email: String,
+    pub ui_port: String,
+    pub api_port: String,
+    pub rt_port: String,
+    pub smtp_pass: String,
+    pub ghcr_user: String,
+    pub ghcr_token: String,
+    /// `auto` (what the org has), `aws` or `endpoint`.
+    pub buckets: String,
+    pub aws_profile: String,
+    pub region: String,
+    pub s3_endpoint: String,
+    pub sqs_endpoint: String,
+    pub access_key: String,
+    pub secret_key: String,
+    pub tenant: String,
+    pub tenant_name: String,
+}
+
+pub fn env_ok(s: &str) -> bool {
+    (1..=16).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+fn name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// What the org has that decides the rest.
+struct Facts {
+    exists: bool,
+    envs: Vec<String>,
+    pinned: Vec<String>,
+    config: PathBuf,
+    targets: Vec<Json>,
+    services: Vec<String>,
+    scripts: Vec<String>,
+    ghcr: Option<String>,
+    backends: Json,
+}
+
+async fn facts(org: &str) -> Facts {
+    let o = ["--org", org];
+    let a = |rest: &'static [&'static str]| [&o[..], rest].concat();
+    let orgs = json_or(&["org", "list"], json!([])).await;
+    let exists = orgs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|x| x["name"] == org);
+    if !exists {
+        return Facts {
+            exists,
+            envs: vec![],
+            pinned: vec![],
+            config: PathBuf::new(),
+            targets: vec![],
+            services: vec![],
+            scripts: vec![],
+            ghcr: None,
+            backends: Json::Null,
+        };
+    }
+    let (show, targets, reg, scr, log, back) = (
+        a(&["org", "show"]),
+        a(&["target", "list"]),
+        a(&["registry", "list"]),
+        a(&["script", "list"]),
+        a(&["registry", "logins"]),
+        a(&["res", "backend", "list"]),
+    );
+    let (show, targets, reg, scr, log, back) = tokio::join!(
+        json_or(&show, Json::Null),
+        json_or(&targets, json!([])),
+        json_or(&reg, json!([])),
+        json_or(&scr, json!([])),
+        json_or(&log, json!([])),
+        json_or(&back, Json::Null)
+    );
+    let names = |v: &Json| {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| st(&x["name"]))
+            .collect::<Vec<_>>()
+    };
+    let config = PathBuf::from(st(&show["dir"])).join("config.yaml");
+    let yaml: Json = std::fs::read_to_string(&config)
+        .ok()
+        .and_then(|s| serde_yaml_ng::from_str(&s).ok())
+        .unwrap_or(Json::Null);
+    let pinned = match yaml["require_digest_envs"].as_array() {
+        Some(a) => a.iter().map(st).collect(),
+        None => vec!["prod".into()],
+    };
+    Facts {
+        exists,
+        envs: show["envs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(st)
+            .collect(),
+        pinned,
+        config,
+        targets: targets.as_array().cloned().unwrap_or_default(),
+        services: names(&reg),
+        scripts: names(&scr),
+        ghcr: log
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|l| l["host"] == "ghcr.io")
+            .map(|l| st(&l["username"])),
+        backends: back,
+    }
+}
+
+impl Facts {
+    fn local(&self) -> Option<String> {
+        self.targets
+            .iter()
+            .find(|t| t["connection"]["type"] == "local")
+            .map(|t| st(&t["name"]))
+    }
+    fn missing(&self) -> Vec<&'static str> {
+        launch::NEEDED
+            .iter()
+            .filter(|n| !self.services.iter().any(|s| s == *n))
+            .copied()
+            .collect()
+    }
+    fn scripts_missing(&self) -> bool {
+        ["create-service-dbs", "seed-app", "seed-platform-gw"]
+            .iter()
+            .any(|n| !self.scripts.iter().any(|s| s == n))
+    }
+    fn bound(&self, env: &str) -> bool {
+        ["s3", "sqs"].iter().all(|api| {
+            self.backends["bindings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|b| b["env"] == env && b["api"] == *api)
+        })
+    }
+    /// The org's S3 and SQS backends, when it has exactly one clear choice of each.
+    fn backend(&self, api: &str) -> Option<String> {
+        self.backends["backends"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|b| b["api"] == api)
+            .map(|b| st(&b["name"]))
+    }
+}
+
+/// Whether a registry.yaml defines `name` (its services are a list, or one per document).
+fn recipe_has(text: &str, name: &str) -> bool {
+    use serde::Deserialize;
+    fn named(v: &Json, name: &str) -> bool {
+        match v {
+            Json::Array(a) => a.iter().any(|x| x["name"] == name),
+            Json::Object(o) => {
+                o.get("name").is_some_and(|n| n == name)
+                    || o.get("services")
+                        .is_some_and(|s| named(s, name) || s.get(name).is_some())
+            }
+            _ => false,
+        }
+    }
+    serde_yaml_ng::Deserializer::from_str(text)
+        .any(|d| Json::deserialize(d).is_ok_and(|v| named(&v, name)))
+}
+
+fn docker_login(host: &str) -> bool {
+    let Ok(home) = std::env::var("HOME") else {
+        return false;
+    };
+    let dir = std::env::var("DOCKER_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(home).join(".docker"));
+    let v: Json = std::fs::read_to_string(dir.join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Json::Null);
+    v["auths"].get(host).is_some() || v["credHelpers"].get(host).is_some()
+}
+
+async fn docker_version() -> Option<String> {
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::process::Command::new("docker")
+            .args(["version", "--format", "{{.Server.Version}}"])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Whether this ikit has `up` (domains go through it).
+async fn has_up() -> bool {
+    tokio::process::Command::new(crate::ikit::bin())
+        .args(["up", "--help"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|s| s.success())
+}
+
+/// Three free host ports on the target, from ikit's own list.
+async fn free_ports(org: &str, target: &str, local: bool) -> Vec<u16> {
+    let a = ["--org", org, "target", "ports", target];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(8), json_or(&a, Json::Null))
+        .await
+        .unwrap_or(Json::Null);
+    let used: Vec<u64> = read["ports"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["port"].as_u64())
+        .collect();
+    let start = read["next_free"]
+        .as_u64()
+        .unwrap_or(10000)
+        .clamp(1024, 65000) as u16;
+    (start..=65000)
+        .filter(|p| !used.contains(&(*p as u64)))
+        .filter(|p| !local || std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        .take(3)
+        .collect()
+}
+
+/// Host names in `~/.ssh/config` (no patterns), to pick a new server from.
+pub fn ssh_hosts() -> Vec<String> {
+    let Ok(home) = std::env::var("HOME") else {
+        return vec![];
+    };
+    parse_ssh_hosts(
+        &std::fs::read_to_string(Path::new(&home).join(".ssh/config")).unwrap_or_default(),
+    )
+}
+
+fn parse_ssh_hosts(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            l.trim()
+                .strip_prefix("Host ")
+                .or_else(|| l.trim().strip_prefix("host "))
+        })
+        .flat_map(|l| l.split_whitespace())
+        .filter(|h| name_ok(h) && !h.contains(['*', '?', '!']))
+        .map(String::from)
+        .collect()
+}
+
+/// The page's data: orgs, and for each the places to run and its names.
+pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Json> {
+    let orgs = ik(&["org", "list"]).await?;
+    let list: Vec<Json> = orgs.as_array().cloned().unwrap_or_default();
+    let active = list
+        .iter()
+        .find(|o| o["active"] == true)
+        .or(list.first())
+        .map(|o| st(&o["name"]))
+        .unwrap_or_default();
+    let org = wanted
+        .filter(|w| list.iter().any(|o| o["name"] == *w))
+        .map(String::from)
+        .unwrap_or(active);
+    let mut places = serde_json::Map::new();
+    let mut envs = serde_json::Map::new();
+    for o in &list {
+        let name = st(&o["name"]);
+        places.insert(name.clone(), json!(places_of(&name, watch).await));
+        envs.insert(name, o["envs"].clone());
+    }
+    if list.is_empty() {
+        places.insert(String::new(), json!([local_place()]));
+        envs.insert(String::new(), json!([]));
+    }
+    let first = places
+        .get(&org)
+        .and_then(|p| p.as_array())
+        .and_then(|p| p.iter().find(|x| x["ready"] == true))
+        .map(|x| x["value"].clone())
+        .unwrap_or(json!("local"));
+    let attached: Vec<String> = places
+        .values()
+        .flat_map(|p| p.as_array().cloned().unwrap_or_default())
+        .map(|p| st(&p["host"]))
+        .collect();
+    Ok(json!({
+        "org": org,
+        "orgOptions": list.iter().map(|o| json!({ "value": o["name"], "label": o["name"] })).collect::<Vec<_>>(),
+        "firstRun": list.is_empty(),
+        "places": places,
+        "envsByOrg": envs,
+        "firstPlace": first,
+        "sshHosts": ssh_hosts().into_iter().filter(|h| !attached.contains(h)).map(|h| json!({ "value": h, "label": h })).collect::<Vec<_>>(),
+        "takes": takes(jobs),
+    }))
+}
+
+fn local_place() -> Json {
+    json!({ "value": "local", "host": "", "icon": "laptop", "title": "This laptop", "sub": "Runs in Docker here", "ready": true })
+}
+
+pub async fn places_of(org: &str, watch: &Watch) -> Vec<Json> {
+    let a = ["--org", org, "target", "list"];
+    let seen = watch.targets();
+    let mut out = vec![local_place()];
+    for t in json_or(&a, json!([]))
+        .await
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["connection"]["type"] == "ssh")
+    {
+        let name = st(&t["name"]);
+        let ok = seen
+            .iter()
+            .find(|s| s.org == org && s.name == name)
+            .map(|s| s.ok)
+            .unwrap_or(t["status"] == "ready");
+        out.push(json!({ "value": name, "host": t["connection"]["host"], "icon": "server", "title": name, "sub": if ok { "Ready" } else { "Not answering" }, "ready": ok }));
+    }
+    out
+}
+
+/// "About 4 minutes", from launches that finished; empty before there are any.
+fn takes(jobs: &Jobs) -> String {
+    let secs: Vec<i64> = jobs
+        .list()
+        .iter()
+        .filter(|j| j.kind == "launch" && j.status == Status::Succeeded)
+        .filter_map(seconds)
+        .take(5)
+        .collect();
+    match secs.len() {
+        0 => "A few minutes.".into(),
+        n => {
+            let m = (secs.iter().sum::<i64>() / n as i64 + 30) / 60;
+            format!("About {} minute{}.", m.max(1), if m > 1 { "s" } else { "" })
+        }
+    }
+}
+
+fn seconds(j: &Job) -> Option<i64> {
+    let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+    Some((at(j.finished.as_deref()?)? - at(&j.started)?).num_seconds())
+}
+
+/// The ready check: one line per thing, and what (if anything) stops Create.
+pub async fn ready(n: &New, watch: &Watch) -> Json {
+    let fresh = n.org.is_empty() || !n.new_org.trim().is_empty();
+    let org = if fresh {
+        n.new_org.trim().to_string()
+    } else {
+        n.org.clone()
+    };
+    let f = facts(&org).await;
+    let local = n.target.is_empty() || n.target == "local";
+    let mut items: Vec<Json> = Vec::new();
+    let mut stop = String::new();
+    let mut row = |dot: &str, label: &str, value: String, sub: &str, blocks: bool| {
+        items.push(json!({ "dot": dot, "label": label, "value": value, "sub": sub }));
+        if blocks && stop.is_empty() {
+            stop = if sub.is_empty() {
+                format!("{label}: {value}")
+            } else {
+                sub.to_string()
+            };
+        }
+    };
+    let name = n.name.trim();
+    if fresh && !name_ok(&org) {
+        row(
+            "b",
+            "Org",
+            "no name".into(),
+            "Name the org under Advanced: letters, digits and -.",
+            true,
+        );
+    } else if fresh && f.exists {
+        row(
+            "b",
+            "Org",
+            "exists".into(),
+            "That org exists already: pick it instead of a new one.",
+            true,
+        );
+    }
+    if name.is_empty() {
+        row("n", "Name", "waiting".into(), "Give it a name.", true);
+    } else if !env_ok(name) {
+        row(
+            "b",
+            "Name",
+            "not allowed".into(),
+            "Lowercase letters and digits only, up to 16, starting with a letter.",
+            true,
+        );
+    } else if f.pinned.iter().any(|p| p == name) {
+        row(
+            "b",
+            "Name",
+            name.into(),
+            "This one only takes pinned releases, not a new environment from latest images.",
+            true,
+        );
+    } else if f.exists && !f.envs.iter().any(|e| e == name) {
+        row("", "Name", "new".into(), "", false);
+    } else {
+        row("", "Name", "free to use".into(), "", false);
+    }
+    if local {
+        match docker_version().await {
+            Some(v) => row("", "Docker on this laptop", v, "", false),
+            None => row(
+                "b",
+                "Docker on this laptop",
+                "not running".into(),
+                "Start Docker, then this turns green.",
+                true,
+            ),
+        }
+    } else {
+        let known = watch
+            .targets()
+            .into_iter()
+            .find(|t| t.org == org && t.name == n.target);
+        match known {
+            Some(t) if t.ok => row("", "Server", format!("{} answers", t.name), "", false),
+            Some(t) => row(
+                "b",
+                "Server",
+                "not answering".into(),
+                &format!("{} isn't answering: start it, or pick another.", t.name),
+                true,
+            ),
+            None => row("b", "Server", "unknown".into(), "Pick where it runs.", true),
+        }
+    }
+    if let Some(u) = &f.ghcr {
+        row(
+            "",
+            "Images (ghcr.io)",
+            format!("signed in as {u}"),
+            "",
+            false,
+        );
+    } else if !n.ghcr_token.is_empty() {
+        row("", "Images (ghcr.io)", "with your token".into(), "", false);
+    } else if local && docker_login("ghcr.io") {
+        row(
+            "",
+            "Images (ghcr.io)",
+            "Docker is signed in".into(),
+            "",
+            false,
+        );
+    } else {
+        row(
+            "b",
+            "Images (ghcr.io)",
+            "not signed in".into(),
+            "Add a GitHub token with read:packages under Advanced.",
+            true,
+        );
+    }
+    let recipe = launch::deploy_dir().join("registry.yaml");
+    let missing = f.missing();
+    if f.exists && missing.is_empty() {
+        row(
+            "",
+            "Service list",
+            format!("{} found", f.services.len()),
+            "",
+            false,
+        );
+    } else if recipe.is_file() {
+        // Only what neither the org nor the file has is missing.
+        let text = std::fs::read_to_string(&recipe).unwrap_or_default();
+        let short: Vec<&str> = missing
+            .iter()
+            .filter(|m| !SEEDED.contains(m) && !recipe_has(&text, m))
+            .copied()
+            .collect();
+        if short.is_empty() {
+            row("", "Service list", "will be imported".into(), "", false);
+        } else {
+            row(
+                "b",
+                "Service list",
+                "incomplete".into(),
+                &format!(
+                    "{} has no {}. Point IKIT_DEPLOY_DIR at one that does and start the console again.",
+                    recipe.display(),
+                    short.join(", ")
+                ),
+                true,
+            );
+        }
+    } else {
+        row(
+            "b",
+            "Service list",
+            "missing".into(),
+            "No registry.yaml found: set IKIT_DEPLOY_DIR and start the console again.",
+            true,
+        );
+    }
+    let mut ports = vec![];
+    if n.access == "team" {
+        if !has_up().await {
+            row(
+                "b",
+                "Domains",
+                "not in this ikit".into(),
+                "Domains need a newer ikit (one with `ikit up`). Install it, or choose Just me.",
+                true,
+            );
+        } else if [&n.ui_host, &n.api_host, &n.gw_host]
+            .iter()
+            .any(|h| !h.contains('.'))
+            || !n.acme_email.contains('@')
+        {
+            row(
+                "n",
+                "Domains",
+                "waiting".into(),
+                "Enter the domain and an email for its certificate.",
+                true,
+            );
+        } else {
+            row("", "Domains", "3 names".into(), "", false);
+        }
+    } else {
+        let t = if local {
+            f.local().unwrap_or_else(|| "-".into())
+        } else {
+            n.target.clone()
+        };
+        ports = free_ports(&org, &t, local).await;
+        let typed = [&n.ui_port, &n.api_port, &n.rt_port];
+        if typed
+            .iter()
+            .any(|p| !p.trim().is_empty() && p.trim().parse::<u16>().map_or(true, |p| p < 1024))
+        {
+            row(
+                "b",
+                "Ports",
+                "not valid".into(),
+                "Ports are numbers from 1024 to 65535.",
+                true,
+            );
+        } else if ports.len() == 3 {
+            row(
+                "",
+                "Ports",
+                format!("{}, {}, {} free", ports[0], ports[1], ports[2]),
+                "",
+                false,
+            );
+        } else {
+            row(
+                "b",
+                "Ports",
+                "none free".into(),
+                "No free ports on that machine.",
+                true,
+            );
+        }
+    }
+    if local {
+        let gb = watch.disk_free() / 1_000_000_000;
+        match gb {
+            _ if watch.disk_free() == 0 => row("n", "Disk", "checking".into(), "", false),
+            0..5 => row(
+                "b",
+                "Disk",
+                format!("{gb} GB left"),
+                "Too little room: free some disk space first.",
+                true,
+            ),
+            5..20 => row(
+                "a",
+                "Disk",
+                format!("{gb} GB left"),
+                "Tight if images must be downloaded.",
+                false,
+            ),
+            _ => row("", "Disk", format!("{gb} GB left"), "", false),
+        }
+    }
+    match n.buckets.as_str() {
+        "aws" if n.region.trim().is_empty() || n.aws_profile.trim().is_empty() => row(
+            "a",
+            "Buckets",
+            "not set".into(),
+            "Enter the AWS profile and region under Advanced.",
+            true,
+        ),
+        "aws" => row(
+            "",
+            "Buckets",
+            format!("AWS, {}", n.aws_profile.trim()),
+            "",
+            false,
+        ),
+        "endpoint"
+            if [
+                &n.s3_endpoint,
+                &n.sqs_endpoint,
+                &n.access_key,
+                &n.secret_key,
+            ]
+            .iter()
+            .any(|x| x.trim().is_empty()) =>
+        {
+            row(
+                "a",
+                "Buckets",
+                "not set".into(),
+                "Enter the storage server's details under Advanced.",
+                true,
+            )
+        }
+        "endpoint" => row("", "Buckets", "your server".into(), "", false),
+        _ if f.bound(name) => row("", "Buckets", "ready".into(), "", false),
+        _ => match (f.backend("s3"), f.backend("sqs")) {
+            (Some(a), Some(b)) => row("", "Buckets", format!("{a}, {b}"), "", false),
+            _ => row(
+                "a",
+                "Buckets",
+                "not set".into(),
+                "Choose where buckets go under Advanced.",
+                true,
+            ),
+        },
+    }
+    if n.smtp_pass.is_empty() {
+        row(
+            "a",
+            "Email password",
+            "later".into(),
+            "Emails stay off until it is set.",
+            false,
+        );
+    } else {
+        row("", "Email password", "given".into(), "", false);
+    }
+    let port = |typed: &str, i: usize| {
+        typed
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .or_else(|| ports.get(i).copied())
+            .unwrap_or(0)
+    };
+    let prefix = if fresh {
+        format!("wl-{org}")
+    } else {
+        prefix(&org).await
+    };
+    json!({
+        "items": items, "ok": stop.is_empty(), "stop": stop,
+        "ports": [port(&n.ui_port, 0), port(&n.api_port, 1), port(&n.rt_port, 2)],
+        "becomes": if env_ok(name) { format!("becomes {prefix}-{name}-…") } else { String::new() },
+        "url": if n.access == "team" { format!("https://{}", n.ui_host) } else { format!("http://localhost:{}", port(&n.ui_port, 0)) },
+    })
+}
+
+async fn prefix(org: &str) -> String {
+    let a = ["--org", org, "org", "show"];
+    st(&json_or(&a, Json::Null).await["prefix"])
+}
+
+/// Adds `env` to the org's `envs:` in config.yaml (ikit has no command for it and says to
+/// edit this file), leaving everything else in it as it is.
+fn add_env(text: &str, env: &str) -> Result<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let at = lines
+        .iter()
+        .position(|l| l.trim_end() == "envs:")
+        .context("config.yaml has no envs list")?;
+    let mut end = at + 1;
+    while end < lines.len() && lines[end].trim_start().starts_with("- ") {
+        end += 1;
+    }
+    if end == at + 1 {
+        bail!("config.yaml's envs list isn't one per line");
+    }
+    let indent: String = lines[at + 1].chars().take_while(|c| *c == ' ').collect();
+    lines.insert(end, format!("{indent}- {env}"));
+    let out = lines.join("\n") + "\n";
+    let v: Json = serde_yaml_ng::from_str(&out).context("config.yaml wouldn't parse")?;
+    if !v["envs"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|e| e == env))
+    {
+        bail!("config.yaml didn't take the new name");
+    }
+    Ok(out)
+}
+
+pub fn steps(n: &New) -> Vec<&'static str> {
+    let mut s = vec!["Get ready"];
+    s.extend(
+        as_launch(n, "x", "x", &[1, 2, 3])
+            .map(|l| l.steps())
+            .unwrap_or_default(),
+    );
+    s
+}
+
+fn as_launch(n: &New, org: &str, target: &str, ports: &[u16]) -> Result<Launch> {
+    let or = |v: &str, d: &str| {
+        if v.trim().is_empty() {
+            d.to_string()
+        } else {
+            v.trim().to_string()
+        }
+    };
+    let team = n.access == "team";
+    let buckets = match n.buckets.as_str() {
+        "aws" | "endpoint" => n.buckets.as_str(),
+        _ => "keep",
+    };
+    let deploy = launch::deploy_dir();
+    let mut v = json!({
+        "orgMode": "existing", "org": org, "env": n.name.trim(),
+        "platformTarget": target, "appTarget": target, "gateway": "bridge",
+        "expose": if team { "domains" } else { "loopback" },
+        "uiPort": ports.first(), "apiPort": ports.get(1), "rtPort": ports.get(2),
+        "uiHost": n.ui_host, "apiHost": n.api_host, "gwHost": n.gw_host, "acmeEmail": n.acme_email,
+        "ghcrUser": n.ghcr_user, "ghcrToken": n.ghcr_token,
+        "backends": buckets, "profileName": or(&n.aws_profile, "storage"), "awsProfile": n.aws_profile, "region": or(&n.region, "us-east-1"),
+        "s3Endpoint": n.s3_endpoint, "sqsEndpoint": n.sqs_endpoint, "accessKey": n.access_key, "secretKey": n.secret_key,
+        "smtpPass": if n.smtp_pass.is_empty() && !team { SMTP_LATER } else { n.smtp_pass.as_str() },
+        "vapidMode": "generate", "apply": true,
+        "registryFile": deploy.join("registry.yaml").to_string_lossy(),
+    });
+    if !n.tenant.trim().is_empty() {
+        v["tenant"] = json!(n.tenant.trim());
+    }
+    if !n.tenant_name.trim().is_empty() {
+        v["tenantName"] = json!(n.tenant_name.trim());
+    }
+    serde_json::from_value(v).map_err(|e| anyhow!("bad request: {e}"))
+}
+
+pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> Result<()> {
+    for s in [&n.smtp_pass, &n.secret_key, &n.ghcr_token] {
+        ctx.secret(s);
+    }
+    ctx.step("Get ready");
+    ctx.meta_push("environment", json!(n.name.trim()));
+    for (org, wl) in undo.iter().rev() {
+        remove(&ctx, org, wl).await?;
+    }
+    let fresh = n.org.is_empty() || !n.new_org.trim().is_empty();
+    let org = if fresh {
+        n.new_org.trim().to_string()
+    } else {
+        n.org.clone()
+    };
+    let env = n.name.trim().to_string();
+    let mut f = facts(&org).await;
+    if !f.exists {
+        ctx.ikit(&["org", "create", &org, "--envs", &env]).await?;
+        ctx.ikit(&["org", "use", &org]).await?;
+        f = facts(&org).await;
+    }
+    if !f.envs.contains(&env) {
+        let remote = ctx
+            .ikit_json(&["--org", &org, "org", "remote", "show"])
+            .await
+            .ok();
+        if remote.is_some_and(|r| {
+            r.as_object().is_some_and(|o| {
+                o.get("storage").is_some_and(|s| !s.is_null())
+                    || o.get("url").is_some_and(|s| !s.is_null())
+            })
+        }) {
+            bail!(
+                "org `{org}` is shared: add `{env}` to envs in {} and push it, then retry",
+                f.config.display()
+            );
+        }
+        let text = std::fs::read_to_string(&f.config)
+            .with_context(|| format!("reading {}", f.config.display()))?;
+        let new = add_env(&text, &env)?;
+        let tmp = f.config.with_extension("yaml.tmp");
+        std::fs::write(&tmp, new)?;
+        std::fs::rename(&tmp, &f.config)?;
+        ctx.info(format!("added {env} to {}", f.config.display()));
+    }
+    let local = n.target.is_empty() || n.target == "local";
+    let target = if local {
+        match f.local() {
+            Some(t) => t,
+            None => {
+                let name = if f.targets.iter().any(|t| t["name"] == "laptop") {
+                    "this-machine"
+                } else {
+                    "laptop"
+                };
+                ctx.ikit(&["--org", &org, "target", "attach", "vm", name, "--local"])
+                    .await?;
+                name.to_string()
+            }
+        }
+    } else {
+        n.target.clone()
+    };
+    // What the org has stays as it is; only what's missing is brought in.
+    let deploy = launch::deploy_dir();
+    let mut ports = vec![];
+    if n.access != "team" {
+        ports = free_ports(&org, &target, local).await;
+        for (i, typed) in [&n.ui_port, &n.api_port, &n.rt_port].iter().enumerate() {
+            if let Ok(p) = typed.trim().parse() {
+                if ports.len() > i {
+                    ports[i] = p
+                } else {
+                    ports.push(p)
+                }
+            }
+        }
+        if ports.len() < 3 {
+            bail!("no free ports on {target}");
+        }
+    }
+    let mut req = as_launch(&n, &org, &target, &ports)?;
+    req.import_registry = !f.missing().is_empty();
+    if f.scripts_missing() {
+        req.scripts_dir = deploy.join("scripts").to_string_lossy().to_string();
+    }
+    if req.backends == "keep" && !f.bound(&env) {
+        let (Some(s3), Some(sqs)) = (f.backend("s3"), f.backend("sqs")) else {
+            bail!("choose where buckets go under Advanced")
+        };
+        ctx.ikit(&["--org", &org, "res", "backend", "bind", &env, &s3, &sqs])
+            .await?;
+    }
+    req.validate()?;
+    let _ = jobs;
+    launch::run(ctx, req).await
+}
+
+/// Destroys a workload with its volumes and removes it with its buckets and queues.
+pub async fn remove(ctx: &Ctx, org: &str, wl: &str) -> Result<()> {
+    // Never deployed is fine (destroy then does nothing). A destroy that fails is not: removing
+    // the workload would leave its containers running with nothing to find them.
+    ctx.ikit(&["--org", org, "--wl", wl, "destroy", "--volumes", "-y"])
+        .await?;
+    ctx.ikit(&["--org", org, "wl", "rm", wl, "--delete-resources", "-y"])
+        .await?;
+    Ok(())
+}
+
+/// The workloads a job created and nothing has removed yet.
+pub fn created(job: &Job) -> Vec<(String, String)> {
+    job.meta
+        .get("created")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some((
+                c["org"].as_str()?.to_string(),
+                c["wl"].as_str()?.to_string(),
+            ))
+        })
+        .filter(|(o, w)| name_ok(o) && name_ok(w))
+        .collect()
+}
+
+/// Whether a failed launch got as far as deploying, so only that needs doing again.
+pub fn configured(job: &Job) -> bool {
+    job.steps
+        .iter()
+        .any(|s| s.label == "Deploy platform" && s.status != Status::Pending)
+}
+
+/// The deploy part of a launch again: both workloads are set up already.
+pub async fn redeploy(
+    ctx: Ctx,
+    pair: Vec<(String, String)>,
+    facts: Vec<(String, String)>,
+) -> Result<()> {
+    let [(org, pf), (_, app)] = pair.as_slice() else {
+        bail!("the first try didn't create both workloads")
+    };
+    for (o, w) in &pair {
+        ctx.meta_push("created", json!({ "org": o, "wl": w }));
+        ctx.meta_push("workloads", json!({ "org": o, "wl": w }));
+    }
+    for (k, v) in facts {
+        ctx.fact(&k, v);
+    }
+    for (step, wl) in [("Deploy platform", pf), ("Deploy app", app)] {
+        ctx.step(step);
+        ctx.ikit(&["--org", org, "--wl", wl, "apply", "-y"]).await?;
+    }
+    ctx.step("Verify");
+    for wl in [pf, app] {
+        ctx.ikit(&["--org", org, "--wl", wl, "status", "--drift"])
+            .await?;
+    }
+    Ok(())
+}
+
+/// The friendly steps of a launch: each covers some of the job's own.
+const STEPS: &[(&str, &[&str])] = &[
+    ("Check everything", &["Get ready", "Pre-flight checks"]),
+    (
+        "Org and services",
+        &[
+            "Org",
+            "Registry and scripts",
+            "Resource backends",
+            "Web push keys",
+        ],
+    ),
+    ("Set up the platform", &["Workloads", "Platform services"]),
+    ("Make the gateway key", &["Gateway key"]),
+    (
+        "Set up the app",
+        &[
+            "App services",
+            "Loopback ports",
+            "Reverse proxy and domains",
+            "URLs",
+        ],
+    ),
+    ("Start the platform", &["Deploy platform", "ikit up"]),
+    ("Start the app", &["Deploy app"]),
+    ("Check it works", &["Verify"]),
+];
+
+pub fn friendly(job: &Job) -> Vec<Json> {
+    STEPS
+        .iter()
+        .filter_map(|(label, parts)| {
+            let mine: Vec<Status> = job.steps.iter().filter(|s| parts.contains(&s.label.as_str())).map(|s| s.status).collect();
+            if mine.is_empty() {
+                return None;
+            }
+            let done = |s: &Status| matches!(s, Status::Succeeded | Status::Skipped);
+            let status = if mine.contains(&Status::Failed) {
+                "failed"
+            } else if mine.iter().all(done) {
+                "done"
+            } else if mine.contains(&Status::Running) || mine.iter().any(done) {
+                "running"
+            } else {
+                "pending"
+            };
+            Some(json!({ "label": label, "status": status, "dot": match status { "failed" => "b", "done" => "", "running" => "a", _ => "n" } }))
+        })
+        .collect()
+}
+
+/// A launch's error in one sentence, where it's a known one.
+pub fn sentence(error: &str) -> String {
+    let e = error.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|x| e.contains(x));
+    // ikit names the port and who holds it.
+    let held = error
+        .split_once("host port ")
+        .map(|(_, r)| r)
+        .filter(|r| r.contains("already in use"));
+    if let Some(r) = held {
+        let port = r.split_whitespace().next().unwrap_or("");
+        let by = r
+            .split_once(" by `")
+            .and_then(|(_, x)| x.split('`').next())
+            .unwrap_or("something else");
+        format!("Port {port} is taken by {by}. Free it, then retry.")
+    } else if has(&["stopped by you"]) {
+        "You stopped it.".into()
+    } else if has(&[
+        "doesn't answer",
+        "connection timed out",
+        "connection refused",
+        "no route to host",
+    ]) {
+        "The machine it should run on isn't answering.".into()
+    } else if has(&["no space left"]) {
+        "The disk is full.".into()
+    } else if has(&["denied", "unauthorized", "authentication required"]) {
+        "The image registry refused: the GitHub token is missing or has no access.".into()
+    } else if has(&["port is already allocated", "address already in use"]) {
+        "One of the ports is taken by something else.".into()
+    } else if has(&["unhealthy", "exited", "timed out waiting", "--wait"]) {
+        "A container didn't come up. The log below says which.".into()
+    } else if has(&["interrupted"]) {
+        "The console was closed while it ran.".into()
+    } else {
+        error
+            .lines()
+            .next()
+            .unwrap_or("It failed.")
+            .chars()
+            .take(200)
+            .collect()
+    }
+}
+
+/// A launch job for its building screen: friendly steps, the map, containers as they come up.
+pub async fn view(job: &Job, can_retry: bool) -> Json {
+    let mut v = job.view();
+    let steps = friendly(job);
+    let status = |label: &str| {
+        steps
+            .iter()
+            .find(|s| s["label"] == label)
+            .map(|s| st(&s["status"]))
+            .unwrap_or_default()
+    };
+    let done = steps.iter().filter(|s| s["status"] == "done").count();
+    let pair: Vec<(String, String)> = job
+        .meta
+        .get("workloads")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .map(|w| (st(&w["org"]), st(&w["wl"])))
+        .collect();
+    let local = crate::watch::local_containers().await.unwrap_or_default();
+    let mut now: Vec<Json> = Vec::new();
+    let mut counts = Vec::new();
+    for (org, wl) in &pair {
+        let a = ["--org", org.as_str(), "--wl", wl.as_str(), "svc", "list"];
+        let names: Vec<String> = json_or(&a, json!([]))
+            .await
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| st(&s["name"]))
+            .collect();
+        let have = local.get(wl).cloned().unwrap_or_default();
+        let up = have.iter().filter(|c| c.ok()).count();
+        counts.push((up, names.len().max(have.len())));
+        let mut rows: Vec<Json> = have.iter().map(|c| c.view()).collect();
+        rows.extend(
+            names
+                .iter()
+                .filter(|n| !have.iter().any(|c| c.service == **n))
+                .map(|n| json!({ "name": n, "dot": "n", "text": "waiting" })),
+        );
+        // The workload being started is the interesting one.
+        if !rows.is_empty() && (now.is_empty() || up > 0) {
+            now = rows;
+        }
+    }
+    now.sort_by_key(|r| {
+        if r["dot"] == "b" {
+            0
+        } else if r["dot"] == "a" {
+            1
+        } else if r["dot"] == "n" {
+            2
+        } else {
+            3
+        }
+    });
+    let more = now.len().saturating_sub(7);
+    now.truncate(7);
+    let short = |i: usize| {
+        pair.get(i)
+            .map(|(_, w)| w.rsplitn(3, '-').collect::<Vec<_>>())
+            .filter(|p| p.len() == 3)
+            .map(|p| format!("{}-{}", p[1], p[0]))
+    };
+    let words = |s: &str, i: usize| match (s, counts.get(i)) {
+        ("done", Some((u, a))) if *u > 0 => format!("{u} / {a} up"),
+        ("done", _) => "ready".into(),
+        ("running", Some((u, a))) => format!("starting {u} / {a}…"),
+        ("running", None) => "starting…".into(),
+        ("failed", _) => "failed".into(),
+        _ => "waiting".into(),
+    };
+    let k = |s: &str| {
+        match s {
+            "done" => "ok",
+            "running" => "run",
+            "failed" => "bad",
+            _ => "off",
+        }
+        .to_string()
+    };
+    let (pf, app, key, setup, net) = (
+        status("Start the platform"),
+        status("Start the app"),
+        status("Make the gateway key"),
+        status("Org and services"),
+        status("Set up the app"),
+    );
+    // `ikit up` does it all in one step.
+    let (app, key, net) = if app.is_empty() {
+        (pf.clone(), pf.clone(), pf.clone())
+    } else {
+        (app, key, net)
+    };
+    let elapsed = {
+        let at = |t: &str| {
+            chrono::DateTime::parse_from_rfc3339(t)
+                .map(|t| t.with_timezone(&chrono::Utc))
+                .ok()
+        };
+        let end = job
+            .finished
+            .as_deref()
+            .and_then(at)
+            .unwrap_or_else(chrono::Utc::now);
+        at(&job.started)
+            .map(|s| (end - s).num_seconds().max(0))
+            .unwrap_or(0)
+    };
+    let time = if elapsed < 60 {
+        format!("{elapsed} s")
+    } else {
+        format!("{} min {:02} s", elapsed / 60, elapsed % 60)
+    };
+    let ui = job.facts.get("UI").cloned().unwrap_or_default();
+    let ok = job.status == Status::Succeeded;
+    let name = job
+        .meta
+        .get("environment")
+        .and_then(|e| e[0].as_str())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            job.title
+                .trim_start_matches("Launch ")
+                .split(' ')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        });
+    v["name"] = json!(name);
+    v["head"] = json!(match job.status {
+        Status::Succeeded => format!("{name} is ready"),
+        Status::Failed => format!("{name} didn't finish"),
+        _ => format!("Building {name}"),
+    });
+    v["friendly"] = json!(steps);
+    v["pill"] = json!(format!("{done} of {} · {time}", steps.len()));
+    v["bar"] = json!(format!(
+        "{}%",
+        if ok {
+            100
+        } else {
+            done * 100 / steps.len().max(1)
+        }
+    ));
+    v["now"] = json!(now);
+    v["nowMore"] = json!(if more > 0 {
+        format!("+{more} more")
+    } else {
+        String::new()
+    });
+    v["sentence"] = json!(job.error.as_deref().map(sentence).unwrap_or_default());
+    v["net"] = json!({
+        "ports": { "k": k(&net), "text": words(&net, 9) }, "key": { "k": k(&key), "text": match key.as_str() { "done" => "key made", "failed" => "failed", "running" => "making the key", _ => "waiting" } },
+        "pf": { "k": k(&pf), "title": short(0).map(|s| format!("{s} · platform")).unwrap_or_else(|| "platform".into()), "text": words(&pf, 0) },
+        "app": { "k": k(&app), "title": short(1).map(|s| format!("{s} · app")).unwrap_or_else(|| "app".into()), "text": words(&app, 1) },
+        "res": { "k": k(&setup), "text": match setup.as_str() { "done" => "ready", "failed" => "failed", "running" => "connecting", _ => "waiting" } },
+    });
+    v["result"] = json!({
+        "url": if ui.is_empty() { "…".into() } else { ui }, "ready": ok, "admin": ADMIN,
+        "org": pair.get(1).map(|p| p.0.clone()).unwrap_or_default(), "wl": pair.get(1).map(|p| p.1.clone()).unwrap_or_default(),
+        "tunnels": job.facts.get("Tunnels").cloned().unwrap_or_default(),
+        "manage": pair.get(1).map(|(o, w)| format!("/workloads/{w}?org={o}")).unwrap_or_else(|| "/".into()),
+    });
+    let undoable = !created(job).is_empty() && job.meta.get("cleanedBy").is_none();
+    v["canUndo"] = json!(job.status == Status::Failed && undoable);
+    v["canRetry"] = json!(
+        job.status == Status::Failed
+            && job.meta.get("cleanedBy").is_none()
+            && (can_retry || (configured(job) && created(job).len() == 2))
+    );
+    v["retryLabel"] = json!(if configured(job) {
+        "Retry from here"
+    } else {
+        "Try again"
+    });
+    v
+}
+
+// ───────────────────────────── connect an app to a platform
+
+/// The connect page: the app, and the platforms it can use (same org and target).
+pub fn connect_page(watch: &Watch, org: &str, wl: &str) -> Result<Json> {
+    let all = watch.workloads();
+    let app = all
+        .iter()
+        .find(|w| w.org == org && w.name == wl)
+        .ok_or_else(|| anyhow!("no environment `{wl}` in {org}"))?;
+    let list: Vec<Json> = all
+        .iter()
+        .filter(|p| p.org == org && p.target == app.target && p.is_platform())
+        .map(|p| {
+            let users = all.iter().filter(|a| a.is_app() && crate::watch::platform_of(a, &all).is_some_and(|x| x.name == p.name)).map(|a| a.short()).collect::<Vec<_>>();
+            let how = if p.gw_at.iter().any(|g| g.starts_with("172.17.")) { "gateway open on the Docker bridge" } else { "its gateway will be opened on the Docker bridge, and it's deployed again" };
+            json!({ "value": p.name, "title": p.short(), "sub": if users.is_empty() { how.to_string() } else { format!("{how}; shared with {}", users.join(", ")) } })
+        })
+        .collect();
+    Ok(
+        json!({ "org": org, "wl": wl, "short": app.short(), "platforms": list, "first": list.first().map(|p| p["value"].clone()).unwrap_or(json!("")), "why": app.last_error.split(" / ").next().unwrap_or("") }),
+    )
+}
+
+/// Points an app at a platform's gateway, as launching the pair does: the gateway and
+/// sockudo on the Docker bridge, the app's key derived from the platform's seed, the seed
+/// hook's sockudo address; then deploys.
+pub async fn connect(ctx: Ctx, org: String, app: String, pf: String) -> Result<()> {
+    const BRIDGE: &str = "172.17.0.1";
+    ctx.about(&org, &app);
+    let (o, a, p) = (org.as_str(), app.as_str(), pf.as_str());
+    ctx.step("Open the platform's gateway");
+    let list = ctx
+        .ikit_json(&["--org", o, "--wl", p, "svc", "list"])
+        .await?;
+    let at = |list: &Json, svc: &str| {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["name"] == svc)
+            .flat_map(|s| s["publish"].as_array().cloned().unwrap_or_default())
+            .find(|x| x["bind"] == BRIDGE)
+            .and_then(|x| x["host"].as_u64())
+    };
+    let mut changed = false;
+    for (svc, port) in [("platform-gw", 8080), ("sockudo", 6002)] {
+        if at(&list, svc).is_none() {
+            ctx.ikit(&[
+                "--org",
+                o,
+                "--wl",
+                p,
+                "svc",
+                "publish",
+                svc,
+                &format!("{BRIDGE}::{port}"),
+            ])
+            .await?;
+            changed = true;
+        }
+    }
+    if changed {
+        ctx.ikit(&[
+            "--org",
+            o,
+            "--wl",
+            p,
+            "svc",
+            "set",
+            "platform-gw",
+            &format!("APP_ALLOWED_IPS={}", launch::DOCKER_NETS),
+        ])
+        .await?;
+    } else {
+        ctx.info("already open on the Docker bridge");
+    }
+    let list = ctx
+        .ikit_json(&["--org", o, "--wl", p, "svc", "list"])
+        .await?;
+    let (gw, so) = (
+        at(&list, "platform-gw").context("platform-gw isn't published")?,
+        at(&list, "sockudo").context("sockudo isn't published")?,
+    );
+    ctx.step("Make the app's key");
+    let key = launch::gateway_key(&ctx, o, p).await?;
+    ctx.step("Point the app at it");
+    ctx.ikit(&[
+        "--org",
+        o,
+        "--wl",
+        a,
+        "svc",
+        "set",
+        "launchpad",
+        &format!("PLATFORM_GW_URL=http://{BRIDGE}:{gw}"),
+    ])
+    .await?;
+    ctx.ikit_env(
+        &[
+            "--org",
+            o,
+            "--wl",
+            a,
+            "svc",
+            "set",
+            "launchpad",
+            "--secret",
+            "PLATFORM_GW_API_KEY",
+        ],
+        &[("IKIT_SECRET_LAUNCHPAD_PLATFORM_GW_API_KEY".into(), key)],
+    )
+    .await?;
+    let hooks = ctx
+        .ikit_json(&["--org", o, "--wl", a, "hook", "list"])
+        .await?;
+    if let Some(h) = hooks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|h| h["script"] == "seed-app")
+    {
+        let mut params = h["params"].as_object().cloned().unwrap_or_default();
+        params.insert("SOCKUDO_URL".into(), json!(format!("http://{BRIDGE}:{so}")));
+        params.remove("PLATFORM_GW_URL");
+        let (name, phase) = (st(&h["name"]), st(&h["phase"]));
+        let mut args: Vec<String> = [
+            "--org", o, "--wl", a, "hook", "add", &name, "--script", "seed-app", "--phase", &phase,
+        ]
+        .map(String::from)
+        .to_vec();
+        for (k, v) in params {
+            args.extend([
+                "--param".into(),
+                format!(
+                    "{k}={}",
+                    v.as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| v.to_string())
+                ),
+            ]);
+        }
+        ctx.ikit(&["--org", o, "--wl", a, "hook", "rm", &name, "-y"])
+            .await?;
+        ctx.ikit(&args.iter().map(String::as_str).collect::<Vec<_>>())
+            .await?;
+    }
+    if changed {
+        ctx.step("Deploy the platform");
+        ctx.ikit(&["--org", o, "--wl", p, "apply", "-y"]).await?;
+    } else {
+        ctx.skip("Deploy the platform", "nothing changed in it");
+    }
+    ctx.step("Deploy the app");
+    ctx.ikit(&["--org", o, "--wl", a, "apply", "-y"]).await?;
+    ctx.link("Open it", format!("/workloads/{app}?org={org}"));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_names_as_ikit_takes_them() {
+        assert!(env_ok("demo") && env_ok("qa2"));
+        for bad in ["", "Demo", "my-env", "2qa", "a b", "waytoolongname17x"] {
+            assert!(!env_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn add_env_keeps_the_rest() {
+        let t = "display_name: R\nenvs:\n- dev\n- qa\nrequire_digest_envs:\n- prod\n";
+        assert_eq!(
+            add_env(t, "demo").unwrap(),
+            "display_name: R\nenvs:\n- dev\n- qa\n- demo\nrequire_digest_envs:\n- prod\n"
+        );
+        assert_eq!(
+            add_env("envs:\n  - dev\n", "demo").unwrap(),
+            "envs:\n  - dev\n  - demo\n"
+        );
+        assert!(add_env("envs: [dev]\n", "demo").is_err());
+        assert!(add_env("prefix: x\n", "demo").is_err());
+    }
+
+    #[test]
+    fn recipes_are_read() {
+        assert!(
+            recipe_has("services:\n- name: a\n- name: b\n", "b")
+                && recipe_has("- name: a\n", "a")
+                && recipe_has("name: x\n---\nname: y\n", "y")
+        );
+        assert!(!recipe_has(
+            "services:\n- name: a\n  env:\n  - name: z\n",
+            "z"
+        ));
+    }
+
+    #[test]
+    fn ssh_hosts_skip_patterns() {
+        assert_eq!(
+            parse_ssh_hosts("Host a b\n  HostName x\nHost *\nHost c.example\n"),
+            ["a", "b", "c.example"]
+        );
+    }
+
+    #[test]
+    fn errors_read_as_sentences() {
+        assert_eq!(
+            sentence("target `x` doesn't answer: …"),
+            "The machine it should run on isn't answering."
+        );
+        assert_eq!(
+            sentence("denied: requested access"),
+            "The image registry refused: the GitHub token is missing or has no access."
+        );
+        assert_eq!(
+            sentence(
+                "apply is blocked: `x` publishes 127.0.0.1:10440:3000, but host port 10440 on `laptop` is already in use by `python3` on the host"
+            ),
+            "Port 10440 is taken by python3. Free it, then retry."
+        );
+        assert_eq!(sentence("something odd\nmore"), "something odd");
+    }
+
+    #[test]
+    fn three_answers_make_a_valid_launch() {
+        let n = New {
+            name: "demo".into(),
+            org: "o".into(),
+            target: "local".into(),
+            access: "me".into(),
+            ..Default::default()
+        };
+        let l = as_launch(&n, "o", "laptop", &[10010, 10011, 10012]).unwrap();
+        l.validate().unwrap();
+        assert!(steps(&n).contains(&"Deploy app"));
+    }
+}

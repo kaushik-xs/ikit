@@ -1,0 +1,29 @@
+# Jobs started from this console since it started, newest first.
+# Data: jobs [{ id, title, kind, status, started, href }].
+version: 1
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+  - { type: include, props: { name: head-text, with: { title: Activity, text: "Every job run from this console, newest first (the last 200 are kept)." } } }
+  - type: ui-card
+    children:
+      - type: if
+        props: { when: "{{ jobs.length == 0 }}" }
+        children:
+          - type: ui-empty
+            props: { title: No jobs yet, description: "Actions such as attach, deploy and launch run as jobs and show here.", illustration: no-data, illustrationSize: 140 }
+      - type: else
+        children:
+          - type: ui-data-table
+            props: { rows: "{{ jobs }}", rowKey: id, search: Search jobs, pageSize: 20, title: Jobs }
+            children:
+              - { type: ui-data-table-column, props: { field: id, label: "#", width: 60 } }
+              - type: ui-data-table-column
+                props: { field: title, label: Job }
+                children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.href }}" }, style: { font-weight: 500, color: $color.primary }, children: [ { type: text, props: { value: "{{ row.title }}" } } ] } ]
+              - { type: ui-data-table-column, props: { field: kind, label: Kind, filter: select } }
+              - type: ui-data-table-column
+                props: { field: status, label: Status, filter: select }
+                children: [ { type: ui-status-badge, props: { status: "{{ row.status }}", tones: { Running: info, Succeeded: success, Failed: danger } } } ]
+              - { type: ui-data-table-column, props: { field: started, label: Started } }

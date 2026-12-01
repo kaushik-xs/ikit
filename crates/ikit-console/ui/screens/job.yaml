@@ -1,0 +1,116 @@
+# One job, live: polls /api/jobs/<id> every second until it's done.
+# Data: crumbs, org, job (src/jobs.rs Job::view): id, title, status, statusLabel, done, progress,
+#       steps [{ label, status }], lines [{ time, level, text }], links [{ label, href }],
+#       factList [{ label, value }], error, started, finished.
+version: 1
+state:
+  job: "{{ job }}"
+  live: connecting
+root:
+  type: stack
+  props: { gap: 16 }
+  children:
+    - type: ui-live-data
+      props: { url: "/api/jobs/{{ job.id }}", into: job, every: 1000, paused: "{{ job.done }}", status: live }
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+
+    - type: ui-card
+      children:
+        - type: element
+          style: { display: flex, align-items: center, gap: 12, flex-wrap: wrap }
+          children:
+            - type: if
+              props: { when: "{{ !job.done }}" }
+              children: [ { type: ui-spinner, props: { size: 20, label: Running } } ]
+            - { type: ui-heading, props: { text: "{{ job.title }}", level: 3 }, style: { margin: 0 } }
+            - { type: ui-status-badge, props: { status: "{{ job.statusLabel }}", tones: { Running: info, Succeeded: success, Failed: danger } } }
+            - { type: text, props: { value: "{{ job.stepsDone }} of {{ job.steps.length }} steps" }, style: { margin-left: auto, font-size: 13, color: $color.muted } }
+        - { type: ui-progress, props: { value: "{{ job.progress }}" }, style: { margin-top: 12 } }
+        - type: if
+          props: { when: "{{ job.status == 'failed' }}" }
+          children:
+            - type: ui-alert
+              props: { variant: destructive, title: Failed, description: "{{ job.error }}" }
+              style: { margin-top: 14 }
+              children:
+                - type: if
+                  props: { when: "{{ job.canCleanUp }}" }
+                  children:
+                    - type: element
+                      style: { display: flex, gap: 10, align-items: center, flex-wrap: wrap, margin-top: 10 }
+                      children:
+                        - type: ui-button
+                          props: { label: "Clean up: remove the {{ job.createdCount }} workload(s) it created", variant: outline, size: sm }
+                          on:
+                            click:
+                              - { action: submit, endpoint: "/api/jobs/{{ job.id }}/cleanup", body: {}, into: resp }
+                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                        - { type: text, props: { value: "Destroys them with their volumes and deletes their buckets and queues." }, style: { font-size: 12, color: $color.muted } }
+                - type: if
+                  props: { when: "{{ job.cleanedBy }}" }
+                  children:
+                    - { type: ui-button, props: { label: "Cleaned up by job #{{ job.cleanedBy }}", href: "/jobs/{{ job.cleanedBy }}", variant: link, size: sm }, style: { padding: 0, margin-top: 6 } }
+        - type: if
+          props: { when: "{{ job.status == 'succeeded' }}" }
+          children:
+            - type: ui-alert
+              props: { variant: success, title: Done, description: "Every step finished." }
+              style: { margin-top: 14 }
+        - type: if
+          props: { when: "{{ job.links.length > 0 }}" }
+          children:
+            - type: list
+              props: { items: "{{ job.links }}", as: l }
+              style: { display: flex, gap: 8, flex-wrap: wrap, margin-top: 14 }
+              children:
+                - { type: ui-button, props: { label: "{{ l.label }}", href: "{{ l.href }}", variant: outline, size: sm, icon: external-link } }
+
+    - type: element
+      style: { display: grid, gap: 16, grid-template-columns: "minmax(240px, 300px) minmax(0, 1fr)", "@media (max-width: 960px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: stack
+          props: { gap: 16 }
+          children:
+            - type: ui-card
+              props: { title: Steps }
+              children:
+                - type: list
+                  props: { items: "{{ job.steps }}", as: s, tag: ol }
+                  style: { list-style: none, margin: 0, padding: 0, display: flex, flex-direction: column, gap: 2 }
+                  children:
+                    - type: element
+                      props: { tag: li }
+                      style: { display: flex, align-items: center, gap: 10, padding: 6px 4px, font-size: 14 }
+                      children:
+                        - type: if
+                          props: { when: "{{ s.status == 'running' }}" }
+                          children: [ { type: ui-spinner, props: { size: 16 } } ]
+                        - type: else
+                          props: { when: "{{ s.status == 'succeeded' }}" }
+                          children: [ { type: ui-icon, props: { name: "status:circle-check", size: 16, label: Done }, style: { color: $color.primary } } ]
+                        - type: else
+                          props: { when: "{{ s.status == 'failed' }}" }
+                          children: [ { type: ui-icon, props: { name: "status:circle-x", size: 16, label: Failed }, style: { color: $color.destructive } } ]
+                        - type: else
+                          props: { when: "{{ s.status == 'skipped' }}" }
+                          children: [ { type: ui-icon, props: { name: "status:circle-stop", size: 16, label: Skipped }, style: { color: $color.muted } } ]
+                        - type: else
+                          children: [ { type: ui-icon, props: { name: "status:circle-dot", size: 16, label: Pending }, style: { color: $color.muted, opacity: 0.5 } } ]
+                        - { type: text, props: { value: "{{ s.label }}" }, style: { color: "{{ s.status == 'pending' ? 'var(--color-muted)' : 'inherit' }}" } }
+            - type: if
+              props: { when: "{{ job.factList.length > 0 }}" }
+              children:
+                - type: ui-card
+                  props: { title: Details }
+                  children:
+                    - type: ui-description-list
+                      props: { items: "{{ job.factList }}", divided: true }
+        - type: ui-log
+          props:
+            lines: "{{ job.lines }}"
+            levels: [debug, info, warn, error]
+            title: "Log · {{ live }}"
+            download: "job-{{ job.id }}.log"
+            height: 560
+            wrap: false
+            emptyText: Starting…

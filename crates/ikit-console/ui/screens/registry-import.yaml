@@ -1,0 +1,50 @@
+# Import a registry and the hook scripts into an org.
+# Data: org, orgOptions, registryFile, scriptsDir (defaults from deploy/regere).
+version: 1
+state:
+  iOrg: "{{ org }}"
+  file: "{{ registryFile }}"
+  scripts: "{{ scriptsDir }}"
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: [ { label: Registry, href: /registry }, { label: Import } ] } }
+    - { type: include, props: { name: head-text, with: { title: Import a registry, text: "Adds new services and versions and updates changed ones. Existing versions in use stay. The scripts are the hooks' library: create-service-dbs, seed-app, seed-platform-gw." } } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: stack
+          props: { gap: 16 }
+          children:
+            - type: ui-card
+              props: { title: Into org }
+              children: [ { type: ui-select, props: { options: "{{ orgOptions }}", bind: iOrg } } ]
+            - type: ui-card
+              props: { title: Files, description: "Paths on this machine" }
+              children:
+                - type: stack
+                  props: { gap: 12 }
+                  children:
+                    - type: ui-field
+                      props: { label: Registry file, description: "e.g. deploy/regere/registry.yaml in the ikit repo" }
+                      children: [ { type: ui-input, props: { bind: file } } ]
+                    - type: ui-field
+                      props: { label: Scripts folder, description: "Every *.sh is added to the org's script library; empty skips it" }
+                      children: [ { type: ui-input, props: { bind: scripts } } ]
+        - type: ui-card
+          props: { title: Summary }
+          children:
+            - type: ui-description-list
+              props: { divided: true }
+              children:
+                - { type: ui-description-item, props: { label: Org, value: "{{ iOrg }}" } }
+                - { type: ui-description-item, props: { label: Registry, value: "{{ file }}" } }
+                - { type: ui-description-item, props: { label: Scripts, value: "{{ scripts == '' ? 'skip' : scripts }}" } }
+            - type: ui-button
+              props: { label: Import, disabled: "{{ file == '' }}" }
+              style: { width: 100%, margin-top: 16 }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/registry/import, body: { org: "{{ iOrg }}", file: "{{ file }}", scripts: "{{ scripts }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

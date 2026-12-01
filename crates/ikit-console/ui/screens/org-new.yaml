@@ -1,0 +1,60 @@
+# Create an org: a full-page form with a summary beside it.
+# Data: org (current), orgCount.
+version: 1
+state:
+  newName: ""
+  newDisplay: ""
+  newPrefix: ""
+  newEnvs: "dev,qa,stg,prod"
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: [ { label: Orgs, href: /orgs }, { label: Create } ] } }
+    - { type: include, props: { name: head-text, with: { title: Create an org, text: "Its own state, registry (seeded with postgres, redis, …), secrets, targets and workloads. It becomes the current org." } } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: stack
+          props: { gap: 16 }
+          children:
+            - type: ui-card
+              props: { title: Identity }
+              children:
+                - type: element
+                  style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
+                  children:
+                    - type: ui-field
+                      props: { label: Name, description: "Letters, digits, - and _. e.g. regere-ikit-test" }
+                      children: [ { type: ui-input, props: { bind: newName, placeholder: regere-ikit-test } } ]
+                    - type: ui-field
+                      props: { label: Display name, description: Optional }
+                      children: [ { type: ui-input, props: { bind: newDisplay, placeholder: Regere ikit test } } ]
+            - type: ui-card
+              props: { title: Workloads }
+              children:
+                - type: element
+                  style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
+                  children:
+                    - type: ui-field
+                      props: { label: Workload prefix, description: "Default wl-<name>; unique on shared targets" }
+                      children: [ { type: ui-input, props: { bind: newPrefix, placeholder: wl-regere-ikit } } ]
+                    - type: ui-field
+                      props: { label: Environments, description: Comma separated }
+                      children: [ { type: ui-input, props: { bind: newEnvs } } ]
+        - type: ui-card
+          props: { title: Summary }
+          children:
+            - type: ui-description-list
+              props: { divided: true }
+              children:
+                - { type: ui-description-item, props: { label: Org, value: "{{ newName }}" } }
+                - { type: ui-description-item, props: { label: Workloads named, value: "{{ (newPrefix == '' ? 'wl-' + newName : newPrefix) + '-<env>-001' }}" } }
+                - { type: ui-description-item, props: { label: Environments, value: "{{ newEnvs }}" } }
+            - type: ui-button
+              props: { label: Create org, disabled: "{{ newName == '' }}" }
+              style: { width: 100%, margin-top: 16 }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/orgs, body: { name: "{{ newName }}", displayName: "{{ newDisplay }}", prefix: "{{ newPrefix }}", envs: "{{ newEnvs }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

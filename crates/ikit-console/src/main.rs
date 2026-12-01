@@ -1,0 +1,1347 @@
+//! ikit-console: a local web console for ikit.
+//!
+//! Server-rendered iRender screens (`ui/`) over the ikit CLI on this machine: pages read
+//! with `ikit … -o json`, and every change runs as a job (`jobs`) whose log streams to its
+//! page. It listens on loopback only and refuses requests from other sites.
+//!
+//!   ikit-console                 serve on IKIT_CONSOLE_ADDR (default 127.0.0.1:7700)
+//!   ikit-console check           render every screen with sample data and exit
+//!
+//! Environment: IKIT_BIN (the ikit binary), IKIT_HOME (passed to ikit), IKIT_DEPLOY_DIR
+//! (deploy/regere for Launch), IKIT_CONSOLE_UI (read the screens from a folder).
+
+mod environment;
+mod ikit;
+mod jobs;
+mod launch;
+mod pages;
+mod render;
+mod watch;
+
+use anyhow::{Result, bail};
+use axum::{
+    Json as AxJson, Router,
+    extract::{Path as AxPath, Query, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use jobs::Jobs;
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub struct App {
+    pub jobs: Jobs,
+    pub ui: render::Ui,
+    pub port: u16,
+    /// The login token (`None`: IKIT_CONSOLE_AUTH=off). The link printed at start carries
+    /// it once; the console then keeps it in an HttpOnly, SameSite=Strict cookie.
+    pub token: Option<String>,
+    pub watch: watch::Watch,
+    /// Answers of the launches started here, to try again with. In memory only: they hold
+    /// secrets.
+    pub news: std::sync::Mutex<HashMap<u64, environment::New>>,
+}
+
+const COOKIE: &str = "ikit_console";
+
+/// A random token: 32 hex characters from the OS.
+fn new_token() -> Result<String> {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// Compares in time that doesn't depend on where they differ.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+fn cookie_token(req: &Request) -> Option<String> {
+    req.headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|kv| {
+            let (k, v) = kv.trim().split_once('=')?;
+            (k == COOKIE).then(|| v.to_string())
+        })
+}
+
+const LOCKED: &str = r#"<!doctype html><meta charset=utf-8><title>ikit console</title><style>body{font:15px system-ui;display:grid;place-items:center;height:100vh;margin:0;background:#f4f4f5;color:#18181b}main{max-width:420px;padding:32px;background:#fff;border:1px solid #e4e4e7;border-radius:12px}code{background:#f4f4f5;padding:2px 6px;border-radius:4px}</style><main><h2>Sign in to ikit console</h2><p>Open the link the console printed in its terminal when it started (it ends in <code>?token=…</code>). It signs this browser in.</p></main>"#;
+
+type Shared = Arc<App>;
+
+/// Requests must name this console as their host (no DNS rebinding) and, when they change
+/// something, come from its own pages (no cross-site posts).
+async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response {
+    let ok_host = |h: &str| {
+        let h = h.trim();
+        [
+            format!("127.0.0.1:{}", app.port),
+            format!("localhost:{}", app.port),
+            format!("[::1]:{}", app.port),
+        ]
+        .iter()
+        .any(|x| x == h)
+    };
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    if !ok_host(host) {
+        return (
+            StatusCode::FORBIDDEN,
+            "ikit-console answers on 127.0.0.1 / localhost only",
+        )
+            .into_response();
+    }
+    // Login: the token in the link once, then the cookie.
+    if let Some(token) = &app.token {
+        let from_query = req.uri().query().and_then(|q| {
+            q.split('&')
+                .find_map(|kv| kv.strip_prefix("token="))
+                .map(String::from)
+        });
+        if let Some(t) = from_query
+            && same(&t, token)
+        {
+            let path = req.uri().path().to_string();
+            let cookie =
+                format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000");
+            return (
+                [(header::SET_COOKIE, cookie), (header::LOCATION, path)],
+                StatusCode::SEE_OTHER,
+            )
+                .into_response();
+        }
+        if !cookie_token(&req).is_some_and(|c| same(&c, token)) {
+            if req.uri().path().starts_with("/api/") {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    AxJson(json!({ "error": "signed out: open the link the console printed" })),
+                )
+                    .into_response();
+            }
+            return (StatusCode::UNAUTHORIZED, Html(LOCKED)).into_response();
+        }
+    }
+    if req.method() != axum::http::Method::GET {
+        if app.jobs.draining() {
+            return (StatusCode::SERVICE_UNAVAILABLE, AxJson(json!({ "error": "the console is shutting down: it finishes the running jobs and starts no new ones" }))).into_response();
+        }
+        let origin = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|h| h.to_str().ok());
+        let same = origin.is_none_or(|o| ok_host(o.trim_start_matches("http://")));
+        let json = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|c| c.starts_with("application/json"));
+        if !same || !json {
+            return (
+                StatusCode::FORBIDDEN,
+                "cross-site or non-JSON request refused",
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
+}
+
+fn bad(msg: impl std::fmt::Display) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        AxJson(json!({ "error": msg.to_string() })),
+    )
+        .into_response()
+}
+
+fn started(id: u64) -> Response {
+    AxJson(json!({ "id": id, "url": format!("/jobs/{id}") })).into_response()
+}
+
+/// The same request gives the same key, so a double click is recognised (`Jobs::start`).
+/// A hash: request bodies carry secrets, which the job list must not keep.
+fn request_key(request: &impl serde::Serialize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(request)
+        .unwrap_or_default()
+        .hash(&mut h);
+    h.finish()
+}
+
+fn name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+fn s(v: &Json, k: &str) -> String {
+    match &v[k] {
+        Json::String(x) => x.trim().to_string(),
+        Json::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+// ───────────────────────────── pages
+
+async fn page(app: &App, screen: &str, nav: &str, title: &str, data: Result<Json>) -> Response {
+    let mut data = data.unwrap_or_else(|e| json!({ "loadError": format!("{e:#}") }));
+    app.watch.looked();
+    if let Json::Object(d) = &mut data {
+        d.insert("sys".into(), app.watch.status());
+        d.insert(
+            "today".into(),
+            json!(
+                chrono::Local::now()
+                    .format("%a, %b %-d, %Y · %-I:%M %p")
+                    .to_string()
+            ),
+        );
+        let envs = app.watch.workloads();
+        d.insert("envCount".into(), json!(envs.len()));
+    }
+    if let (Json::Object(d), Json::Object(c)) = (&mut data, pages::chrome(&app.jobs).await) {
+        for (k, v) in c {
+            d.entry(k).or_insert(v);
+        }
+        let current = d.get("currentOrg").cloned().unwrap_or(Json::Null);
+        d.entry("org").or_insert(current);
+    }
+    app.ui.page(screen, nav, title, data).await
+}
+
+async fn dashboard(State(app): State<Shared>) -> Response {
+    let d = json!({ "o": app.watch.overview(&app.jobs) });
+    page(&app, "overview", "overview", "Overview", Ok(d)).await
+}
+
+async fn orgs(State(app): State<Shared>) -> Response {
+    let d = pages::orgs().await;
+    page(&app, "orgs", "orgs", "Orgs", d).await
+}
+
+async fn targets(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let d = pages::targets(q.get("org").map(String::as_str)).await;
+    page(&app, "targets", "targets", "Targets", d).await
+}
+
+async fn registry(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let d = pages::registry(q.get("org").map(String::as_str)).await;
+    page(&app, "registry", "registry", "Services", d).await
+}
+
+async fn workloads(State(app): State<Shared>) -> Response {
+    let d = pages::workloads().await;
+    page(&app, "workloads", "workloads", "Environments", d).await
+}
+
+async fn workload(
+    State(app): State<Shared>,
+    AxPath(name): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !name_ok(&name) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let d = pages::workload(&name, q.get("org").map(String::as_str), &app.jobs).await;
+    if d.as_ref()
+        .is_err_and(|e| format!("{e}").contains("not found"))
+    {
+        return lost(&app, &format!("There is no environment called {name}.")).await;
+    }
+    let problem = app
+        .watch
+        .problems()
+        .into_iter()
+        .find(|p| p["wl"] == name.as_str() && d.as_ref().is_ok_and(|d| d["org"] == p["org"]))
+        .unwrap_or(Json::Null);
+    let d = d.map(|mut d| {
+        d["pageProblem"] = problem;
+        d
+    });
+    page(&app, "workload", "workloads", &name, d).await
+}
+
+async fn org_new(State(app): State<Shared>) -> Response {
+    let d = pages::org_new().await;
+    page(&app, "org-new", "orgs", "Create org", d).await
+}
+
+async fn target_new(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = pages::targets(q.get("org").map(String::as_str)).await;
+    page(&app, "target-new", "targets", "Attach target", d).await
+}
+
+async fn registry_import_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = pages::registry(q.get("org").map(String::as_str)).await;
+    page(&app, "registry-import", "registry", "Import registry", d).await
+}
+
+async fn overview_api(State(app): State<Shared>) -> Response {
+    app.watch.looked();
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        AxJson(app.watch.overview(&app.jobs)),
+    )
+        .into_response()
+}
+
+async fn ask_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    AxJson(
+        app.watch
+            .ask(&s(&b, "q").chars().take(300).collect::<String>(), &app.jobs),
+    )
+    .into_response()
+}
+
+async fn new_page(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let d = environment::page(&app.watch, q.get("org").map(String::as_str), &app.jobs).await;
+    page(&app, "new", "new", "New environment", d).await
+}
+
+/// What Create would use and what stops it. A GET: the page sends "x" for secrets it has.
+async fn ready_api(State(app): State<Shared>, Query(n): Query<environment::New>) -> Response {
+    app.watch.looked();
+    AxJson(environment::ready(&n, &app.watch).await).into_response()
+}
+
+fn start_new(app: &App, key: u64, n: environment::New, undo: Vec<(String, String)>) -> u64 {
+    let title = format!("Launch {}", n.name.trim());
+    let steps = environment::steps(&n);
+    let (jobs, n2) = (app.jobs.clone(), n.clone());
+    let id = app.jobs.start(key, &title, "launch", &steps, move |ctx| {
+        environment::run(ctx, n2, jobs, undo)
+    });
+    app.news.lock().unwrap().insert(id, n);
+    id
+}
+
+async fn environment_create(
+    State(app): State<Shared>,
+    AxJson(n): AxJson<environment::New>,
+) -> Response {
+    let check = environment::ready(&n, &app.watch).await;
+    if check["ok"] != true {
+        return bad(check["stop"].as_str().unwrap_or("not ready"));
+    }
+    let key = request_key(&("new", &n));
+    started(start_new(&app, key, n, vec![]))
+}
+
+/// Attaches a server and tests it at once; one that doesn't answer isn't kept.
+async fn server_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, ssh, identity) = (s(&b, "org"), s(&b, "ssh"), s(&b, "identity"));
+    if !name_ok(&org) {
+        return bad("create the org first (or run the first environment on this laptop)");
+    }
+    if ssh.is_empty() || ssh.contains(char::is_whitespace) || ssh.starts_with('-') {
+        return bad("enter the server: a name from ~/.ssh/config, or user@host");
+    }
+    let host = ssh
+        .rsplit('@')
+        .next()
+        .unwrap_or(&ssh)
+        .split(':')
+        .next()
+        .unwrap_or("");
+    let name: String = host
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    if !name_ok(&name) {
+        return bad("that isn't a server address");
+    }
+    let run = |args: Vec<String>| async move { ikit::stream(&args, &[], |_, _| {}).await };
+    let mut a: Vec<String> = [
+        "--org",
+        &org,
+        "target",
+        "attach",
+        "vm",
+        &name,
+        "--ssh",
+        &ssh,
+        "--no-test",
+    ]
+    .map(String::from)
+    .to_vec();
+    if !identity.is_empty() {
+        a.extend(["--identity".into(), identity]);
+    }
+    match run(a).await {
+        Ok(o) if !o.ok => return bad(ikit::last_lines(&o.stderr, 2)),
+        Err(e) => return bad(e),
+        _ => {}
+    }
+    let test = ["--org", &org, "target", "test", &name]
+        .map(String::from)
+        .to_vec();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(45), run(test)).await;
+    let why = match result {
+        Ok(Ok(o)) if o.ok => None,
+        Ok(Ok(o)) => Some(ikit::last_lines(&format!("{}\n{}", o.stdout, o.stderr), 2)),
+        Ok(Err(e)) => Some(e.to_string()),
+        Err(_) => Some("no answer in 45 s".into()),
+    };
+    if let Some(why) = why {
+        let _ = run(["--org", &org, "target", "detach", &name, "-y"]
+            .map(String::from)
+            .to_vec())
+        .await;
+        return bad(format!("{ssh} didn't pass the test: {why}"));
+    }
+    app.watch.refresh();
+    let mut all = environment::page(&app.watch, Some(&org), &app.jobs)
+        .await
+        .map(|p| p["places"].clone())
+        .unwrap_or(Json::Null);
+    if let Some(p) = all[&org]
+        .as_array_mut()
+        .and_then(|a| a.iter_mut().find(|p| p["value"] == name.as_str()))
+    {
+        p["ready"] = json!(true);
+        p["sub"] = json!("Ready · just tested");
+    }
+    AxJson(json!({ "ok": true, "name": name, "all": all })).into_response()
+}
+
+/// Asks a launch to stop, then undoes what it made.
+async fn job_stop(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
+    let Some(job) = app.jobs.get(id) else {
+        return bad("no such job");
+    };
+    if job.kind != "launch" || job.status != jobs::Status::Running {
+        return bad("it isn't running any more");
+    }
+    if job.stopping {
+        return AxJson(json!({ "ok": true })).into_response();
+    }
+    app.jobs.stop(id);
+    let app2 = app.clone();
+    tokio::spawn(async move {
+        while app2
+            .jobs
+            .get(id)
+            .is_some_and(|j| j.status == jobs::Status::Running)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        let _ = clean_up(&app2, id);
+    });
+    AxJson(json!({ "ok": true })).into_response()
+}
+
+async fn job_retry(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
+    let Some(job) = app.jobs.get(id) else {
+        return bad("no such job");
+    };
+    if job.kind != "launch"
+        || job.status != jobs::Status::Failed
+        || job.meta.get("cleanedBy").is_some()
+    {
+        return bad("only a failed launch that hasn't been undone is tried again");
+    }
+    let made = environment::created(&job);
+    let key = request_key(&("retry", id));
+    if environment::configured(&job) && made.len() == 2 {
+        let facts = job.facts.clone().into_iter().collect();
+        let name = job.meta.get("environment").cloned();
+        let jobs = app.jobs.clone();
+        let new = app.jobs.start(
+            key,
+            &job.title,
+            "launch",
+            &["Deploy platform", "Deploy app", "Verify"],
+            move |ctx| async move {
+                if let Some(n) = name.and_then(|n| n[0].as_str().map(String::from)) {
+                    ctx.meta_push("environment", json!(n));
+                }
+                jobs.mark_cleaned(id, ctx.id());
+                environment::redeploy(ctx, made, facts).await
+            },
+        );
+        if let Some(n) = { app.news.lock().unwrap().get(&id).cloned() } {
+            app.news.lock().unwrap().insert(new, n);
+        }
+        return started(new);
+    }
+    let Some(n) = ({ app.news.lock().unwrap().get(&id).cloned() }) else {
+        return bad(
+            "the console was restarted since and doesn't keep secrets: start over (and undo this one if it made something)",
+        );
+    };
+    let new = start_new(&app, key, n, made);
+    app.jobs.mark_cleaned(id, new);
+    started(new)
+}
+
+async fn connect_page(
+    State(app): State<Shared>,
+    AxPath(wl): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    match environment::connect_page(&app.watch, &org, &wl) {
+        Ok(d) => {
+            page(
+                &app,
+                "connect",
+                "workloads",
+                &format!("Connect {wl}"),
+                Ok(d),
+            )
+            .await
+        }
+        Err(_) => lost(&app, &format!("There is no environment called {wl}.")).await,
+    }
+}
+
+async fn connect_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, pf) = (s(&b, "org"), s(&b, "wl"), s(&b, "platform"));
+    let all = app.watch.workloads();
+    let find = |n: &str| all.iter().find(|w| w.org == org && w.name == n);
+    let (Some(a), Some(p)) = (find(&wl), find(&pf)) else {
+        return bad("pick a platform");
+    };
+    if !a.is_app() || !p.is_platform() || a.target != p.target {
+        return bad("pick a platform on the same machine");
+    }
+    let key = request_key(&("connect", &b));
+    let id = app.jobs.start(
+        key,
+        &format!("Connect {} to {}", a.short(), p.short()),
+        "connect",
+        &[
+            "Open the platform's gateway",
+            "Make the app's key",
+            "Point the app at it",
+            "Deploy the platform",
+            "Deploy the app",
+        ],
+        move |ctx| environment::connect(ctx, org, wl, pf),
+    );
+    started(id)
+}
+
+async fn logs_page(
+    State(app): State<Shared>,
+    AxPath((wl, svc)): AxPath<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    if ![&wl, &svc, &org].iter().all(|x| name_ok(x)) {
+        return lost(&app, "That address isn't right.").await;
+    }
+    let short = app
+        .watch
+        .workloads()
+        .iter()
+        .find(|w| w.name == wl && w.org == org)
+        .map(|w| w.short())
+        .unwrap_or_else(|| wl.clone());
+    let d = json!({ "org": org, "wl": wl, "svc": svc, "short": short, "log": service_log(&app, &org, &wl, &svc).await });
+    page(&app, "logs", "workloads", &format!("{svc} log"), Ok(d)).await
+}
+
+async fn logs_api(
+    State(app): State<Shared>,
+    AxPath((wl, svc)): AxPath<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    if ![&wl, &svc, &org].iter().all(|x| name_ok(x)) {
+        return bad("no such log");
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        AxJson(service_log(&app, &org, &wl, &svc).await),
+    )
+        .into_response()
+}
+
+/// The last 200 lines of a service's containers on this machine.
+async fn service_log(app: &App, org: &str, wl: &str, svc: &str) -> Json {
+    let all = app.watch.workloads();
+    let local = all
+        .iter()
+        .find(|w| w.org == org && w.name == wl)
+        .is_some_and(|w| {
+            app.watch
+                .targets()
+                .iter()
+                .any(|t| t.org == org && t.name == w.target && t.local)
+        });
+    if !local {
+        return json!({ "lines": [], "note": "Logs are read for environments on this laptop only." });
+    }
+    let docker = |args: Vec<String>| async move {
+        tokio::process::Command::new("docker")
+            .args(args)
+            .output()
+            .await
+            .ok()
+    };
+    let ids = docker(vec![
+        "ps".into(),
+        "-aq".into(),
+        "--filter".into(),
+        format!("label=com.docker.compose.project={wl}"),
+        "--filter".into(),
+        format!("label=com.docker.compose.service={svc}"),
+    ])
+    .await;
+    let ids: Vec<String> = ids
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut lines: Vec<(String, String)> = Vec::new();
+    for id in ids.iter().take(6) {
+        if let Some(o) = docker(vec![
+            "logs".into(),
+            "--timestamps".into(),
+            "--tail".into(),
+            "200".into(),
+            id.clone(),
+        ])
+        .await
+        {
+            for text in [&o.stdout, &o.stderr] {
+                lines.extend(String::from_utf8_lossy(text).lines().filter_map(|l| {
+                    l.split_once(' ')
+                        .map(|(a, b)| (a.to_string(), b.to_string()))
+                }));
+            }
+        }
+    }
+    lines.sort();
+    let n = lines.len().saturating_sub(400);
+    let lines: Vec<Json> = lines[n..]
+        .iter()
+        .map(|(t, l)| {
+            let low = l.to_lowercase();
+            let level = if ["error", "exception", "fatal", "panic"]
+                .iter()
+                .any(|w| low.contains(w))
+            {
+                "error"
+            } else if low.contains("warn") {
+                "warn"
+            } else {
+                "info"
+            };
+            json!({ "time": t, "level": level, "text": l })
+        })
+        .collect();
+    json!({ "lines": lines, "note": if ids.is_empty() { "It has no container." } else { "" } })
+}
+
+/// A page that isn't there, in the console's own frame.
+async fn lost(app: &App, text: &str) -> Response {
+    let mut r = page(app, "lost", "", "Not found", Ok(json!({ "text": text }))).await;
+    *r.status_mut() = StatusCode::NOT_FOUND;
+    r
+}
+
+async fn not_found(State(app): State<Shared>) -> Response {
+    lost(&app, "That page doesn't exist.").await
+}
+
+async fn launch_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = pages::launch(q.get("org").map(String::as_str)).await;
+    page(&app, "launch", "launch", "Launch environment", d).await
+}
+
+async fn jobs_page(State(app): State<Shared>) -> Response {
+    let d = Ok(
+        json!({ "jobs": app.jobs.list().iter().map(pages::job_row).collect::<Vec<_>>(), "org": pages::current_org().await }),
+    );
+    page(&app, "jobs", "jobs", "Jobs", d).await
+}
+
+async fn job_page(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
+    match app.jobs.get(id) {
+        Some(job) if job.kind == "launch" => {
+            let can = app.news.lock().unwrap().contains_key(&id);
+            let v = environment::view(&job, can).await;
+            page(&app, "build", "new", &job.title, Ok(json!({ "job": v }))).await
+        }
+        Some(job) => {
+            let org = pages::current_org().await;
+            let crumbs =
+                json!([{ "label": "Jobs", "href": "/jobs" }, { "label": format!("#{}", job.id) }]);
+            page(
+                &app,
+                "job",
+                "jobs",
+                &job.title.clone(),
+                Ok(json!({ "job": job.view(), "org": org, "crumbs": crumbs })),
+            )
+            .await
+        }
+        None => lost(&app, "That activity isn't kept any more.").await,
+    }
+}
+
+async fn job_api(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
+    match app.jobs.get(id) {
+        Some(job) if job.kind == "launch" => {
+            let can = app.news.lock().unwrap().contains_key(&id);
+            (
+                [(header::CACHE_CONTROL, "no-store")],
+                AxJson(environment::view(&job, can).await),
+            )
+                .into_response()
+        }
+        Some(job) => ([(header::CACHE_CONTROL, "no-store")], AxJson(job.view())).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+// ───────────────────────────── actions
+
+async fn org_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (name, prefix, envs, display) = (
+        s(&b, "name"),
+        s(&b, "prefix"),
+        s(&b, "envs"),
+        s(&b, "displayName"),
+    );
+    if !name_ok(&name) {
+        return bad("name the org: letters, digits, - and _");
+    }
+    let envs = if envs.is_empty() {
+        "dev,qa,stg,prod".to_string()
+    } else {
+        envs.replace(' ', "")
+    };
+    let id = app.jobs.start(
+        request_key(&("org", &b)),
+        &format!("Create org {name}"),
+        "org",
+        &["Create org", "Select it"],
+        move |ctx| async move {
+            ctx.step("Create org");
+            let mut a = vec!["org", "create", name.as_str(), "--envs", envs.as_str()];
+            if !prefix.is_empty() {
+                a.extend(["--prefix", prefix.as_str()]);
+            }
+            if !display.is_empty() {
+                a.extend(["--display-name", display.as_str()]);
+            }
+            ctx.ikit(&a).await?;
+            ctx.step("Select it");
+            ctx.ikit(&["org", "use", &name]).await?;
+            ctx.link("Targets", format!("/targets?org={name}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn org_use(AxJson(b): AxJson<Json>) -> Response {
+    let name = s(&b, "name");
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    match ikit::stream(&["org".into(), "use".into(), name.clone()], &[], |_, _| {}).await {
+        Ok(o) if o.ok => AxJson(json!({ "ok": true, "org": name })).into_response(),
+        Ok(o) => bad(ikit::last_lines(&o.stderr, 2)),
+        Err(e) => bad(e),
+    }
+}
+
+async fn target_attach(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name, mode, ssh, identity) = (
+        s(&b, "org"),
+        s(&b, "name"),
+        s(&b, "mode"),
+        s(&b, "ssh"),
+        s(&b, "identity"),
+    );
+    if !name_ok(&name) || !name_ok(&org) {
+        return bad("name the target: letters, digits, - and _");
+    }
+    if mode == "ssh"
+        && (ssh.is_empty() || ssh.contains(char::is_whitespace) || ssh.starts_with('-'))
+    {
+        return bad("enter the SSH destination: an alias from ~/.ssh/config, or user@host[:port]");
+    }
+    let id = app.jobs.start(
+        request_key(&("attach", &b)),
+        &format!("Attach target {name}"),
+        "target",
+        &["Attach", "Test"],
+        move |ctx| async move {
+            ctx.step("Attach");
+            let mut a = vec![
+                "--org",
+                org.as_str(),
+                "target",
+                "attach",
+                "vm",
+                name.as_str(),
+            ];
+            if mode == "ssh" {
+                a.extend(["--ssh", ssh.as_str(), "--no-test"]);
+                if !identity.is_empty() {
+                    a.extend(["--identity", identity.as_str()]);
+                }
+            } else {
+                a.extend(["--local", "--no-test"]);
+            }
+            ctx.ikit(&a).await?;
+            ctx.step("Test");
+            ctx.ikit(&["--org", &org, "target", "test", &name]).await?;
+            ctx.link("Targets", format!("/targets?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn target_test(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name) = (s(&b, "org"), s(&b, "name"));
+    if !name_ok(&name) || !name_ok(&org) {
+        return bad("no such target");
+    }
+    let id = app.jobs.start(
+        request_key(&("test", &b)),
+        &format!("Test target {name}"),
+        "target",
+        &["Test"],
+        move |ctx| async move {
+            ctx.step("Test");
+            ctx.ikit(&["--org", &org, "target", "test", &name]).await?;
+            ctx.ikit(&["--org", &org, "target", "ports", &name]).await?;
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn target_edge(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name, email) = (s(&b, "org"), s(&b, "name"), s(&b, "email"));
+    if !name_ok(&name) || !name_ok(&org) || !email.contains('@') {
+        return bad("pick a target and enter the certificates' email");
+    }
+    let id = app.jobs.start(
+        request_key(&("edge", &b)),
+        &format!("Install Caddy on {name}"),
+        "target",
+        &["Install", "Status"],
+        move |ctx| async move {
+            ctx.step("Install");
+            ctx.ikit(&[
+                "--org",
+                &org,
+                "target",
+                "edge",
+                "install",
+                &name,
+                "caddy",
+                "--email",
+                &email,
+                "--open-firewall",
+                "--yes",
+            ])
+            .await?;
+            ctx.step("Status");
+            ctx.ikit(&["--org", &org, "target", "edge", "status", &name])
+                .await?;
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn registry_import(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, file, scripts) = (s(&b, "org"), s(&b, "file"), s(&b, "scripts"));
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    if !std::path::Path::new(&file).is_file() {
+        return bad(format!("file not found: {file}"));
+    }
+    let id = app.jobs.start(
+        request_key(&("import", &b)),
+        &format!("Import registry into {org}"),
+        "registry",
+        &["Import registry", "Add scripts"],
+        move |ctx| async move {
+            ctx.step("Import registry");
+            ctx.ikit(&["--org", &org, "registry", "import", &file])
+                .await?;
+            ctx.step("Add scripts");
+            let dir = std::path::Path::new(&scripts);
+            if scripts.is_empty() || !dir.is_dir() {
+                ctx.skip("Add scripts", "no scripts folder");
+            } else {
+                let mut files: Vec<_> = std::fs::read_dir(dir)?
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|x| x == "sh"))
+                    .collect();
+                files.sort();
+                for f in files {
+                    ctx.ikit(&["--org", &org, "script", "add", &f.to_string_lossy()])
+                        .await?;
+                }
+            }
+            ctx.link("Registry", format!("/registry?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct WlAction {
+    org: String,
+    wl: String,
+    action: String,
+    #[serde(default)]
+    volumes: bool,
+    #[serde(default)]
+    confirm: String,
+    #[serde(default)]
+    resources: bool,
+}
+
+async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>) -> Response {
+    if !name_ok(&b.org) || !name_ok(&b.wl) {
+        return bad("no such workload");
+    }
+    let (title, steps): (String, Vec<&str>) = match b.action.as_str() {
+        "plan" => (format!("Plan {}", b.wl), vec!["Plan"]),
+        "apply" => (format!("Deploy {}", b.wl), vec!["Plan", "Apply", "Status"]),
+        "redeploy" => (
+            format!("Redeploy {}", b.wl),
+            vec!["Apply (force)", "Status"],
+        ),
+        "status" => (format!("Status of {}", b.wl), vec!["Status", "Drift"]),
+        "hooks" => (format!("Run hooks of {}", b.wl), vec!["Run hooks"]),
+        "destroy" => {
+            if b.confirm != b.wl {
+                return bad(format!("type the workload's name ({}) to confirm", b.wl));
+            }
+            (format!("Destroy {}", b.wl), vec!["Destroy"])
+        }
+        "remove" => {
+            if b.confirm != b.wl {
+                return bad(format!("type the workload's name ({}) to confirm", b.wl));
+            }
+            (format!("Remove {}", b.wl), vec!["Destroy", "Remove"])
+        }
+        _ => return bad("unknown action"),
+    };
+    let id = app.jobs.start(
+        request_key(&("workload", &b)),
+        &title,
+        "workload",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&b.org, &b.wl);
+            let w = ["--org", b.org.as_str(), "--wl", b.wl.as_str()];
+            let run = |extra: &'static [&'static str]| {
+                let ctx = ctx.clone();
+                let args: Vec<String> = w
+                    .iter()
+                    .map(|s| s.to_string())
+                    .chain(extra.iter().map(|s| s.to_string()))
+                    .collect();
+                async move {
+                    ctx.ikit(&args.iter().map(String::as_str).collect::<Vec<_>>())
+                        .await
+                }
+            };
+            match b.action.as_str() {
+                "plan" => {
+                    ctx.step("Plan");
+                    run(&["plan"]).await?;
+                }
+                "apply" => {
+                    ctx.step("Plan");
+                    run(&["plan"]).await?;
+                    ctx.step("Apply");
+                    run(&["apply", "-y"]).await?;
+                    ctx.step("Status");
+                    run(&["status"]).await?;
+                }
+                "redeploy" => {
+                    ctx.step("Apply (force)");
+                    run(&["apply", "--force", "-y"]).await?;
+                    ctx.step("Status");
+                    run(&["status"]).await?;
+                }
+                "status" => {
+                    ctx.step("Status");
+                    run(&["status"]).await?;
+                    ctx.step("Drift");
+                    // Exit 2 means drift: shown in the log, not a failure of the job.
+                    if let Err(e) = run(&["status", "--drift"]).await {
+                        ctx.warn(format!("{e}"));
+                    }
+                }
+                "hooks" => {
+                    ctx.step("Run hooks");
+                    run(&["hook", "run"]).await?;
+                }
+                "destroy" => {
+                    ctx.step("Destroy");
+                    if b.volumes {
+                        run(&["destroy", "--volumes", "-y"]).await?;
+                    } else {
+                        run(&["destroy", "-y"]).await?;
+                    }
+                }
+                "remove" => {
+                    ctx.step("Destroy");
+                    // If this fails, removing the workload would orphan its containers.
+                    run(&["destroy", "--volumes", "-y"]).await?;
+                    ctx.step("Remove");
+                    let mut a = vec!["--org", b.org.as_str(), "wl", "rm", b.wl.as_str(), "-y"];
+                    a.push(if b.resources {
+                        "--delete-resources"
+                    } else {
+                        "--keep-resources"
+                    });
+                    ctx.ikit(&a).await?;
+                    ctx.link("Workloads", "/workloads");
+                }
+                _ => bail!("unknown action"),
+            }
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+/// Undoes a failed launch: destroys the workloads it created (with their volumes) and
+/// removes them with the buckets and queues ikit made for them.
+async fn job_cleanup(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
+    match clean_up(&app, id) {
+        Ok(new) => started(new),
+        Err(e) => bad(e),
+    }
+}
+
+fn clean_up(app: &App, id: u64) -> Result<u64> {
+    let Some(job) = app.jobs.get(id) else {
+        bail!("no such job")
+    };
+    if job.status != jobs::Status::Failed {
+        bail!("only a failed job is cleaned up");
+    }
+    if job.meta.get("cleanedBy").is_some() {
+        bail!("already cleaned up");
+    }
+    let created = environment::created(&job);
+    if created.is_empty() {
+        bail!("this job created no workloads");
+    }
+    let jobs = app.jobs.clone();
+    let steps: Vec<String> = created
+        .iter()
+        .rev()
+        .map(|(_, w)| format!("Remove {w}"))
+        .collect();
+    let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    Ok(app.jobs.start(
+        request_key(&("cleanup", id)),
+        &format!("Undo {}", job.title),
+        "cleanup",
+        &step_refs,
+        move |ctx| async move {
+            jobs.mark_cleaned(id, ctx.id());
+            for (org, wl) in created.iter().rev() {
+                ctx.step(&format!("Remove {wl}"));
+                if let Err(e) = environment::remove(&ctx, org, wl).await {
+                    jobs.unmark_cleaned(id);
+                    return Err(e);
+                }
+            }
+            ctx.link("Environments", "/workloads");
+            Ok(())
+        },
+    ))
+}
+
+async fn secret_reveal(Query(q): Query<HashMap<String, String>>) -> Response {
+    let get = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, wl, svc, key) = (get("org"), get("wl"), get("svc"), get("key"));
+    if ![&org, &wl, &svc].iter().all(|x| name_ok(x))
+        || key.is_empty()
+        || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return bad("no such secret");
+    }
+    let args: Vec<String> = [
+        "--org", &org, "--wl", &wl, "svc", "secret", "show", &svc, &key, "--yes",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    match ikit::stream(&args, &[], |_, _| {}).await {
+        Ok(o) if o.ok => (
+            [(header::CACHE_CONTROL, "no-store")],
+            AxJson(json!({ "value": o.stdout.trim() })),
+        )
+            .into_response(),
+        Ok(o) => bad(ikit::last_lines(&o.stderr, 2)),
+        Err(e) => bad(e),
+    }
+}
+
+async fn launch_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let key = request_key(&("launch", &b));
+    let req: launch::Launch = match serde_json::from_value(b) {
+        Ok(r) => r,
+        Err(e) => return bad(format!("bad request: {e}")),
+    };
+    if let Err(e) = req.validate() {
+        return bad(e);
+    }
+    let steps = req.steps();
+    let title = format!(
+        "Launch {} in {}",
+        req.env.trim(),
+        if req.org_mode == "new" {
+            req.new_org.trim()
+        } else {
+            req.org.trim()
+        }
+    );
+    let id = app.jobs.start(key, &title, "launch", &steps, move |ctx| {
+        launch::run(ctx, req)
+    });
+    started(id)
+}
+
+async fn css() -> impl IntoResponse {
+    let css = render::Files::from_env()
+        .read("console.css")
+        .unwrap_or_default();
+    (
+        [
+            (header::CONTENT_TYPE, "text/css"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        css,
+    )
+}
+
+async fn favicon() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#051827"/><path d="m16 7 9 5-9 5-9-5zM7 17l9 5 9-5" fill="none" stroke="#1ea0ff" stroke-width="2.5" stroke-linecap="round"/></svg>"##,
+    )
+}
+
+fn router(app: Shared) -> Router {
+    Router::new()
+        .route("/", get(dashboard))
+        .route("/orgs", get(orgs))
+        .route("/targets", get(targets))
+        .route("/registry", get(registry))
+        .route("/workloads", get(workloads))
+        .route("/workloads/{name}", get(workload))
+        .route("/new", get(new_page))
+        .route("/connect/{wl}", get(connect_page))
+        .route("/logs/{wl}/{svc}", get(logs_page))
+        .route("/api/overview", get(overview_api))
+        .route("/api/ask", post(ask_api))
+        .route("/api/ready", get(ready_api))
+        .route("/api/environments", post(environment_create))
+        .route("/api/servers", post(server_add))
+        .route("/api/connect", post(connect_api))
+        .route("/api/logs/{wl}/{svc}", get(logs_api))
+        .route("/api/jobs/{id}/stop", post(job_stop))
+        .route("/api/jobs/{id}/retry", post(job_retry))
+        .route("/console.css", get(css))
+        .route("/launch", get(launch_page))
+        .route("/jobs", get(jobs_page))
+        .route("/jobs/{id}", get(job_page))
+        .route("/favicon.svg", get(favicon))
+        .route("/api/jobs/{id}", get(job_api))
+        .route("/api/secret", get(secret_reveal))
+        .route("/api/orgs", post(org_create))
+        .route("/api/orgs/use", post(org_use))
+        .route("/api/targets", post(target_attach))
+        .route("/api/targets/test", post(target_test))
+        .route("/api/targets/edge", post(target_edge))
+        .route("/api/registry/import", post(registry_import))
+        .route("/api/workloads/action", post(workload_action))
+        .route("/api/launch", post(launch_api))
+        .route("/api/jobs/{id}/cleanup", post(job_cleanup))
+        .route("/orgs/new", get(org_new))
+        .route("/targets/new", get(target_new))
+        .route("/registry/import", get(registry_import_page))
+        .route("/activity", get(jobs_page))
+        .fallback(not_found)
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+/// The token: IKIT_CONSOLE_TOKEN, else the one kept in `~/.ikit-console/token` (made on
+/// first start, owner-only), so a signed-in browser stays signed in across restarts.
+fn load_token() -> Result<Option<String>> {
+    if std::env::var("IKIT_CONSOLE_AUTH").is_ok_and(|v| v == "off") {
+        return Ok(None);
+    }
+    if let Ok(t) = std::env::var("IKIT_CONSOLE_TOKEN") {
+        if t.len() < 16 {
+            bail!("IKIT_CONSOLE_TOKEN must be at least 16 characters");
+        }
+        return Ok(Some(t));
+    }
+    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+        .join(".ikit-console");
+    let file = dir.join("token");
+    if let Ok(t) = std::fs::read_to_string(&file) {
+        let t = t.trim().to_string();
+        if t.len() >= 16 {
+            return Ok(Some(t));
+        }
+    }
+    std::fs::create_dir_all(&dir)?;
+    let t = new_token()?;
+    std::fs::write(&file, &t)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(Some(t))
+}
+
+/// First Ctrl-C (or SIGTERM): stop starting jobs, let the running ones finish, then stop.
+/// A second one stops at once (a running ikit call is then cut off).
+async fn shutdown(jobs: Jobs) {
+    let signal = || async {
+        let ctrl_c = tokio::signal::ctrl_c();
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler");
+        tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
+    };
+    signal().await;
+    jobs.drain();
+    let running = jobs.running();
+    if running == 0 {
+        return;
+    }
+    tracing::warn!(
+        "stopping: waiting for {running} running job(s) to finish (Ctrl-C again to stop now)"
+    );
+    let wait = async {
+        while jobs.running() > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    };
+    tokio::select! {
+        _ = wait => tracing::info!("jobs finished"),
+        _ = signal() => tracing::warn!("stopping now; running jobs are cut off"),
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "ikit_console=info".into()),
+        )
+        .init();
+    let ui = render::Ui::load()?;
+    if std::env::args().nth(1).as_deref() == Some("check") {
+        let ok = ui.check();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+    let addr: std::net::SocketAddr = std::env::var("IKIT_CONSOLE_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:7700".into())
+        .parse()?;
+    if !addr.ip().is_loopback() {
+        bail!(
+            "IKIT_CONSOLE_ADDR must be a loopback address: the console runs ikit with your credentials"
+        );
+    }
+    let token = load_token()?;
+    let jobs = Jobs::load();
+    let watch = watch::Watch::load();
+    watch.spawn();
+    {
+        // A job that ended changed something: look again.
+        let (jobs, watch) = (jobs.clone(), watch.clone());
+        tokio::spawn(async move {
+            loop {
+                jobs.ended.notified().await;
+                watch.refresh();
+            }
+        });
+    }
+    let app = Arc::new(App {
+        jobs: jobs.clone(),
+        ui,
+        port: addr.port(),
+        token: token.clone(),
+        watch,
+        news: Default::default(),
+    });
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!(
+        "ikit: {}, home: {}",
+        ikit::bin(),
+        ikit::home().unwrap_or_else(|| "~/.ikit".into())
+    );
+    match &token {
+        Some(t) => println!(
+            "\n  ikit console: http://{addr}/?token={t}\n  (open this link once; it signs the browser in)\n"
+        ),
+        None => {
+            println!("\n  ikit console: http://{addr}/  (sign-in off: IKIT_CONSOLE_AUTH=off)\n")
+        }
+    }
+    axum::serve(listener, router(app))
+        .with_graceful_shutdown(shutdown(jobs))
+        .await?;
+    Ok(())
+}

@@ -1,0 +1,1512 @@
+# Overview: what runs, what is wrong and what to do about it. Polls /api/overview.
+# Data: o (src/watch.rs Watch::overview).
+version: 1
+state:
+  o: '{{ o }}'
+  q: ''
+  ans: null
+root:
+  type: element
+  props:
+    tag: div
+  attrs:
+    class: k-g
+  children:
+  - type: ui-live-data
+    props:
+      url: /api/overview
+      into: o
+      every: 5000
+  - type: if
+    props:
+      when: '{{ !o.ready }}'
+    children:
+    - type: element
+      props:
+        tag: section
+      attrs:
+        class: k-card
+      children:
+      - type: element
+        props:
+          tag: div
+        attrs:
+          class: k-empty
+        children:
+        - type: text
+          props:
+            value: Looking at your environments…
+          attrs:
+            class: mut k-pulse
+  - type: if
+    props:
+      when: '{{ o.empty }}'
+    children:
+    - type: element
+      props:
+        tag: section
+      attrs:
+        class: k-card
+      children:
+      - type: element
+        props:
+          tag: div
+        attrs:
+          class: k-empty
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '44'
+            height: '44'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''rocket''] }}'
+        - type: element
+          props:
+            tag: h1
+          children:
+          - type: text
+            props:
+              value: Nothing here yet
+        - type: text
+          props:
+            value: Three answers and your first environment is running.
+          attrs:
+            class: mut
+        - type: element
+          props:
+            tag: a
+          attrs:
+            href: /new
+            class: k-btn big
+          children:
+          - type: element
+            props:
+              tag: svg
+            attrs:
+              width: '16'
+              height: '16'
+              viewBox: 0 0 24 24
+              fill: none
+              stroke: currentColor
+              stroke-width: '1.8'
+              stroke-linecap: round
+              stroke-linejoin: round
+              aria-hidden: 'true'
+            children:
+            - type: element
+              props:
+                tag: path
+              attrs:
+                d: '{{ I[''rocket''] }}'
+          - type: text
+            props:
+              value: New environment
+  - type: if
+    props:
+      when: '{{ o.ready && !o.empty }}'
+    children:
+    - type: element
+      props:
+        tag: div
+      attrs:
+        class: k-g
+      children:
+      - type: if
+        props:
+          when: '{{ o.problem }}'
+        children:
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-banner
+          children:
+          - type: element
+            props:
+              tag: svg
+            attrs:
+              width: '22'
+              height: '22'
+              viewBox: 0 0 24 24
+              fill: none
+              stroke: currentColor
+              stroke-width: '1.8'
+              stroke-linecap: round
+              stroke-linejoin: round
+              aria-hidden: 'true'
+            children:
+            - type: element
+              props:
+                tag: path
+              attrs:
+                d: '{{ I[''bell''] }}'
+          - type: element
+            props:
+              tag: div
+            attrs:
+              style: min-width:0;overflow-wrap:anywhere
+            children:
+            - type: text
+              props:
+                value: '{{ o.problem.title }} '
+                tag: b
+            - type: text
+              props:
+                value: '{{ o.problem.detail }}'
+              attrs:
+                class: mut
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: end
+            children:
+            - type: if
+              props:
+                when: '{{ o.problem.show != '''' }}'
+              children:
+              - type: element
+                props:
+                  tag: a
+                attrs:
+                  href: '{{ o.problem.show }}'
+                  class: k-btn o
+                children:
+                - type: text
+                  props:
+                    value: Show me
+            - type: element
+              props:
+                tag: div
+              attrs:
+                style: display:contents
+              children:
+              - type: if
+                props:
+                  when: '{{ o.problem.fixHref != '''' }}'
+                children:
+                - type: element
+                  props:
+                    tag: a
+                  attrs:
+                    href: '{{ o.problem.fixHref }}'
+                    class: k-btn
+                  children:
+                  - type: text
+                    props:
+                      value: '{{ o.problem.fix }}'
+              - type: if
+                props:
+                  when: '{{ o.problem.action == ''apply'' || o.problem.action == ''redeploy'' }}'
+                children:
+                - type: element
+                  props:
+                    tag: button
+                  attrs:
+                    type: button
+                    class: k-btn
+                  'on':
+                    click:
+                    - action: submit
+                      endpoint: /api/workloads/action
+                      body:
+                        org: '{{ o.problem.org }}'
+                        wl: '{{ o.problem.wl }}'
+                        action: '{{ o.problem.action }}'
+                      into: resp
+                    - action: navigate
+                      url: '{{ resp.id ? resp.url : ''#notice'' }}'
+                  children:
+                  - type: text
+                    props:
+                      value: '{{ o.problem.fix }}'
+              - type: if
+                props:
+                  when: '{{ o.problem.action == ''test'' }}'
+                children:
+                - type: element
+                  props:
+                    tag: button
+                  attrs:
+                    type: button
+                    class: k-btn
+                  'on':
+                    click:
+                    - action: submit
+                      endpoint: /api/targets/test
+                      body:
+                        org: '{{ o.problem.org }}'
+                        name: '{{ o.problem.target }}'
+                      into: resp
+                    - action: navigate
+                      url: '{{ resp.id ? resp.url : ''#notice'' }}'
+                  children:
+                  - type: text
+                    props:
+                      value: '{{ o.problem.fix }}'
+        - type: if
+          props:
+            when: '{{ o.more > 0 }}'
+          children:
+          - type: element
+            props:
+              tag: details
+            attrs:
+              class: k-more
+            children:
+            - type: text
+              props:
+                value: '{{ o.more }} more'
+                tag: summary
+            - type: element
+              props:
+                tag: div
+              attrs:
+                class: k-g
+                style: margin-top:8px
+              children:
+              - type: list
+                props:
+                  items: '{{ o.problems }}'
+                  as: p
+                children:
+                - type: element
+                  props:
+                    tag: div
+                  attrs:
+                    class: k-g
+                  children:
+                  - type: element
+                    props:
+                      tag: div
+                    attrs:
+                      class: k-banner
+                    children:
+                    - type: element
+                      props:
+                        tag: svg
+                      attrs:
+                        width: '22'
+                        height: '22'
+                        viewBox: 0 0 24 24
+                        fill: none
+                        stroke: currentColor
+                        stroke-width: '1.8'
+                        stroke-linecap: round
+                        stroke-linejoin: round
+                        aria-hidden: 'true'
+                      children:
+                      - type: element
+                        props:
+                          tag: path
+                        attrs:
+                          d: '{{ I[''bell''] }}'
+                    - type: element
+                      props:
+                        tag: div
+                      attrs:
+                        style: min-width:0;overflow-wrap:anywhere
+                      children:
+                      - type: text
+                        props:
+                          value: '{{ p.title }} '
+                          tag: b
+                      - type: text
+                        props:
+                          value: '{{ p.detail }}'
+                        attrs:
+                          class: mut
+                    - type: element
+                      props:
+                        tag: div
+                      attrs:
+                        class: end
+                      children:
+                      - type: if
+                        props:
+                          when: '{{ p.show != '''' }}'
+                        children:
+                        - type: element
+                          props:
+                            tag: a
+                          attrs:
+                            href: '{{ p.show }}'
+                            class: k-btn o
+                          children:
+                          - type: text
+                            props:
+                              value: Show me
+                      - type: element
+                        props:
+                          tag: div
+                        attrs:
+                          style: display:contents
+                        children:
+                        - type: if
+                          props:
+                            when: '{{ p.fixHref != '''' }}'
+                          children:
+                          - type: element
+                            props:
+                              tag: a
+                            attrs:
+                              href: '{{ p.fixHref }}'
+                              class: k-btn
+                            children:
+                            - type: text
+                              props:
+                                value: '{{ p.fix }}'
+                        - type: if
+                          props:
+                            when: '{{ p.action == ''apply'' || p.action == ''redeploy'' }}'
+                          children:
+                          - type: element
+                            props:
+                              tag: button
+                            attrs:
+                              type: button
+                              class: k-btn
+                            'on':
+                              click:
+                              - action: submit
+                                endpoint: /api/workloads/action
+                                body:
+                                  org: '{{ p.org }}'
+                                  wl: '{{ p.wl }}'
+                                  action: '{{ p.action }}'
+                                into: resp
+                              - action: navigate
+                                url: '{{ resp.id ? resp.url : ''#notice'' }}'
+                            children:
+                            - type: text
+                              props:
+                                value: '{{ p.fix }}'
+                        - type: if
+                          props:
+                            when: '{{ p.action == ''test'' }}'
+                          children:
+                          - type: element
+                            props:
+                              tag: button
+                            attrs:
+                              type: button
+                              class: k-btn
+                            'on':
+                              click:
+                              - action: submit
+                                endpoint: /api/targets/test
+                                body:
+                                  org: '{{ p.org }}'
+                                  name: '{{ p.target }}'
+                                into: resp
+                              - action: navigate
+                                url: '{{ resp.id ? resp.url : ''#notice'' }}'
+                            children:
+                            - type: text
+                              props:
+                                value: '{{ p.fix }}'
+                attrs:
+                  class: k-g
+      - type: element
+        props:
+          tag: div
+        attrs:
+          class: k-g top
+        children:
+        - type: element
+          props:
+            tag: section
+          attrs:
+            class: k-card
+          children:
+          - type: element
+            props:
+              tag: h3
+            attrs:
+              class: k-h
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '18'
+                height: '18'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''org''] }}'
+            - type: text
+              props:
+                value: How it connects
+            - type: text
+              props:
+                value: click a box to open it {{ o.topo.hidden }}
+              attrs:
+                class: r
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-scroll
+            children:
+            - type: element
+              props:
+                tag: div
+              attrs:
+                class: k-topo
+              children:
+              - type: element
+                props:
+                  tag: svg
+                attrs:
+                  viewBox: 0 0 800 232
+                  preserveAspectRatio: none
+                  aria-hidden: 'true'
+                  class: l
+                children:
+                - type: element
+                  props:
+                    tag: path
+                  attrs:
+                    d: '{{ o.topo.lines.off }}'
+                    class: 'off'
+                - type: element
+                  props:
+                    tag: path
+                  attrs:
+                    d: '{{ o.topo.lines.ok }}'
+                    class: ok
+                - type: element
+                  props:
+                    tag: path
+                  attrs:
+                    d: '{{ o.topo.lines.warn }}'
+                    class: warn
+                - type: element
+                  props:
+                    tag: path
+                  attrs:
+                    d: '{{ o.topo.lines.bad }}'
+                    class: bad
+                - type: element
+                  props:
+                    tag: path
+                  attrs:
+                    d: '{{ o.topo.base }}'
+                    class: ok
+              - type: element
+                props:
+                  tag: div
+                attrs:
+                  class: k-node
+                  style: left:6.25%;top:54%
+                children:
+                - type: element
+                  props:
+                    tag: svg
+                  attrs:
+                    width: '30'
+                    height: '30'
+                    viewBox: 0 0 24 24
+                    fill: none
+                    stroke: currentColor
+                    stroke-width: '1.8'
+                    stroke-linecap: round
+                    stroke-linejoin: round
+                    aria-hidden: 'true'
+                  children:
+                  - type: element
+                    props:
+                      tag: path
+                    attrs:
+                      d: '{{ I[''globe''] }}'
+                - type: text
+                  props:
+                    value: Browser
+                - type: text
+                  props:
+                    value: this laptop
+                    tag: small
+              - type: element
+                props:
+                  tag: div
+                attrs:
+                  class: k-node
+                  style: left:24%;top:54%
+                children:
+                - type: element
+                  props:
+                    tag: svg
+                  attrs:
+                    width: '30'
+                    height: '30'
+                    viewBox: 0 0 24 24
+                    fill: none
+                    stroke: currentColor
+                    stroke-width: '1.8'
+                    stroke-linecap: round
+                    stroke-linejoin: round
+                    aria-hidden: 'true'
+                  children:
+                  - type: element
+                    props:
+                      tag: path
+                    attrs:
+                      d: '{{ I[''lock''] }}'
+                - type: text
+                  props:
+                    value: Ports
+                - type: text
+                  props:
+                    value: loopback / domain
+                    tag: small
+              - type: if
+                props:
+                  when: '{{ o.topo.gw }}'
+                children:
+                - type: element
+                  props:
+                    tag: div
+                  attrs:
+                    class: k-node
+                    style: left:70.25%;top:54%
+                  children:
+                  - type: element
+                    props:
+                      tag: svg
+                    attrs:
+                      width: '30'
+                      height: '30'
+                      viewBox: 0 0 24 24
+                      fill: none
+                      stroke: currentColor
+                      stroke-width: '1.8'
+                      stroke-linecap: round
+                      stroke-linejoin: round
+                      aria-hidden: 'true'
+                    children:
+                    - type: element
+                      props:
+                        tag: path
+                      attrs:
+                        d: '{{ I[''shield''] }}'
+                  - type: text
+                    props:
+                      value: platform-gw
+                  - type: text
+                    props:
+                      value: keys checked
+                      tag: small
+              - type: list
+                props:
+                  items: '{{ o.topo.boxes }}'
+                  as: b
+                children:
+                - type: element
+                  props:
+                    tag: a
+                  attrs:
+                    href: '{{ b.href }}'
+                    title: '{{ b.title }}: {{ b.sub }}'
+                    class: k-box {{ b.k }}
+                    style: left:{{ b.x }};top:{{ b.y }};width:{{ b.w }}
+                  children:
+                  - type: text
+                    props:
+                      value: '{{ b.title }}'
+                  - type: text
+                    props:
+                      value: '{{ b.sub }}'
+                      tag: small
+                attrs:
+                  class: k-contents
+        - type: element
+          props:
+            tag: section
+          attrs:
+            class: k-card
+          children:
+          - type: element
+            props:
+              tag: h3
+            attrs:
+              class: k-h
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '18'
+                height: '18'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''pulse''] }}'
+            - type: text
+              props:
+                value: Environment status
+          - type: list
+            props:
+              items: '{{ o.stats }}'
+              as: s
+            children:
+            - type: element
+              props:
+                tag: div
+              attrs:
+                class: k-row
+                style: padding:8px 0
+              children:
+              - type: element
+                props:
+                  tag: span
+                attrs:
+                  class: k-ic {{ s.icon }}
+                children:
+                - type: element
+                  props:
+                    tag: svg
+                  attrs:
+                    width: '20'
+                    height: '20'
+                    viewBox: 0 0 24 24
+                    fill: none
+                    stroke: currentColor
+                    stroke-width: '1.8'
+                    stroke-linecap: round
+                    stroke-linejoin: round
+                    aria-hidden: 'true'
+                  children:
+                  - type: element
+                    props:
+                      tag: path
+                    attrs:
+                      d: '{{ I[s.icon] }}'
+              - type: text
+                props:
+                  value: '{{ s.label }}'
+              - type: text
+                props:
+                  value: '{{ s.value }}'
+                  tag: b
+                attrs:
+                  class: r {{ s.tone }}
+            attrs:
+              class: k-list
+      - type: element
+        props:
+          tag: div
+        attrs:
+          class: k-g three
+        children:
+        - type: element
+          props:
+            tag: section
+          attrs:
+            class: k-card
+          children:
+          - type: element
+            props:
+              tag: h3
+            attrs:
+              class: k-h
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '18'
+                height: '18'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''server''] }}'
+            - type: text
+              props:
+                value: Laptop health
+          - type: list
+            props:
+              items: '{{ o.rings }}'
+              as: r
+            children:
+            - type: element
+              props:
+                tag: div
+              children:
+              - type: element
+                props:
+                  tag: svg
+                attrs:
+                  width: '92'
+                  height: '92'
+                  viewBox: 0 0 92 92
+                  role: img
+                  aria-label: '{{ r.label }} {{ r.text }}'
+                children:
+                - type: element
+                  props:
+                    tag: circle
+                  attrs:
+                    cx: '46'
+                    cy: '46'
+                    r: '34'
+                    fill: none
+                    stroke: '{{ r.track }}'
+                    stroke-width: '8'
+                - type: element
+                  props:
+                    tag: circle
+                  attrs:
+                    cx: '46'
+                    cy: '46'
+                    r: '34'
+                    fill: none
+                    stroke: '{{ r.color }}'
+                    stroke-width: '8'
+                    stroke-dasharray: '{{ r.dash }}'
+                    transform: rotate(-90 46 46)
+                    stroke-linecap: round
+                - type: element
+                  props:
+                    tag: text
+                  attrs:
+                    x: '46'
+                    y: '52'
+                    fill: '#fff'
+                    font-size: '17'
+                    font-weight: '600'
+                    text-anchor: middle
+                  children:
+                  - type: text
+                    props:
+                      value: '{{ r.text }}'
+                      tag: tspan
+              - type: text
+                props:
+                  value: '{{ r.label }}'
+                  tag: div
+            attrs:
+              class: k-rings
+        - type: element
+          props:
+            tag: section
+          attrs:
+            class: k-card
+          children:
+          - type: element
+            props:
+              tag: h3
+            attrs:
+              class: k-h
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '18'
+                height: '18'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''box''] }}'
+            - type: text
+              props:
+                value: Services
+          - type: list
+            props:
+              items: '{{ o.services }}'
+              as: s
+            children:
+            - type: element
+              props:
+                tag: div
+              attrs:
+                class: k-row
+              children:
+              - type: element
+                props:
+                  tag: span
+                attrs:
+                  class: k-dot {{ s.dot }}
+              - type: text
+                props:
+                  value: '{{ s.name }}'
+              - type: element
+                props:
+                  tag: span
+                attrs:
+                  class: r
+                children:
+                - type: text
+                  props:
+                    value: '{{ s.word }}'
+                  attrs:
+                    class: '{{ s.tone }}'
+                - type: text
+                  props:
+                    value: '{{ s.count }}'
+                  attrs:
+                    class: k-cnt
+            attrs:
+              class: k-list
+        - type: element
+          props:
+            tag: section
+          attrs:
+            class: k-card
+          children:
+          - type: element
+            props:
+              tag: h3
+            attrs:
+              class: k-h
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '18'
+                height: '18'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''bell''] }}'
+            - type: text
+              props:
+                value: Recent events
+            - type: element
+              props:
+                tag: a
+              attrs:
+                href: /activity
+                class: r
+              children:
+              - type: text
+                props:
+                  value: all
+          - type: list
+            props:
+              items: '{{ o.events }}'
+              as: e
+            children:
+            - type: element
+              props:
+                tag: a
+              attrs:
+                href: '{{ e.href }}'
+                class: k-row
+              children:
+              - type: element
+                props:
+                  tag: span
+                attrs:
+                  class: k-dot {{ e.dot }}
+              - type: text
+                props:
+                  value: '{{ e.text }}'
+                attrs:
+                  class: t
+              - type: text
+                props:
+                  value: '{{ e.when }}'
+                attrs:
+                  class: r lab
+            attrs:
+              class: k-list
+      - type: element
+        props:
+          tag: div
+        attrs:
+          class: k-g three
+        children:
+        - type: element
+          props:
+            tag: section
+          attrs:
+            class: k-card
+          children:
+          - type: element
+            props:
+              tag: h3
+            attrs:
+              class: k-h
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '18'
+                height: '18'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''layers''] }}'
+            - type: text
+              props:
+                value: Environments
+            - type: element
+              props:
+                tag: a
+              attrs:
+                href: /workloads
+                class: r
+              children:
+              - type: text
+                props:
+                  value: all
+          - type: list
+            props:
+              items: '{{ o.envs }}'
+              as: e
+            children:
+            - type: element
+              props:
+                tag: a
+              attrs:
+                href: '{{ e.href }}'
+                class: k-row
+              children:
+              - type: element
+                props:
+                  tag: span
+                attrs:
+                  class: k-dot {{ e.dot }}
+              - type: text
+                props:
+                  value: '{{ e.name }}'
+              - type: text
+                props:
+                  value: '{{ e.word }}'
+                attrs:
+                  class: r {{ e.tone }}
+            attrs:
+              class: k-list
+          - type: element
+            props:
+              tag: a
+            attrs:
+              href: /new
+              class: lab
+              style: display:block;margin-top:8px
+            children:
+            - type: text
+              props:
+                value: + New environment
+        - type: element
+          props:
+            tag: section
+          attrs:
+            class: k-card
+          children:
+          - type: element
+            props:
+              tag: h3
+            attrs:
+              class: k-h
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '18'
+                height: '18'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''chart''] }}'
+            - type: text
+              props:
+                value: Last 24 h
+            - type: text
+              props:
+                value: '{{ o.trend.note }}'
+              attrs:
+                class: r mut
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: lab
+              style: display:flex;gap:16px;justify-content:center
+            children:
+            - type: text
+              props:
+                value: ● CPU
+              attrs:
+                class: ok
+            - type: text
+              props:
+                value: ● Memory
+              attrs:
+                class: blue
+            - type: element
+              props:
+                tag: span
+              attrs:
+                style: color:#8b5cf6
+              children:
+              - type: text
+                props:
+                  value: ● Disk
+          - type: element
+            props:
+              tag: svg
+            attrs:
+              width: 100%
+              viewBox: 0 0 400 150
+              role: img
+              aria-label: CPU, memory and disk over the last 24 hours
+            children:
+            - type: element
+              props:
+                tag: line
+              attrs:
+                x1: '30'
+                x2: '395'
+                y1: '15'
+                y2: '15'
+                stroke: '#0f2a40'
+            - type: element
+              props:
+                tag: text
+              attrs:
+                x: '0'
+                y: '19'
+                fill: '#8aa0b5'
+                font-size: '10'
+              children:
+              - type: text
+                props:
+                  value: 100%
+                  tag: tspan
+            - type: element
+              props:
+                tag: line
+              attrs:
+                x1: '30'
+                x2: '395'
+                y1: '70'
+                y2: '70'
+                stroke: '#0f2a40'
+            - type: element
+              props:
+                tag: text
+              attrs:
+                x: '0'
+                y: '74'
+                fill: '#8aa0b5'
+                font-size: '10'
+              children:
+              - type: text
+                props:
+                  value: 50%
+                  tag: tspan
+            - type: element
+              props:
+                tag: line
+              attrs:
+                x1: '30'
+                x2: '395'
+                y1: '125'
+                y2: '125'
+                stroke: '#0f2a40'
+            - type: element
+              props:
+                tag: text
+              attrs:
+                x: '0'
+                y: '129'
+                fill: '#8aa0b5'
+                font-size: '10'
+              children:
+              - type: text
+                props:
+                  value: 0%
+                  tag: tspan
+            - type: element
+              props:
+                tag: path
+              attrs:
+                d: '{{ o.trend.cpu }}'
+                fill: none
+                stroke: '#22e06a'
+                stroke-width: '1.6'
+                stroke-linejoin: round
+            - type: element
+              props:
+                tag: path
+              attrs:
+                d: '{{ o.trend.mem }}'
+                fill: none
+                stroke: '#1ea0ff'
+                stroke-width: '1.6'
+                stroke-linejoin: round
+            - type: element
+              props:
+                tag: path
+              attrs:
+                d: '{{ o.trend.disk }}'
+                fill: none
+                stroke: '#8b5cf6'
+                stroke-width: '1.6'
+                stroke-linejoin: round
+            - type: element
+              props:
+                tag: text
+              attrs:
+                x: '30'
+                y: '146'
+                fill: '#8aa0b5'
+                font-size: '10'
+              children:
+              - type: text
+                props:
+                  value: '{{ o.trend.labels[0] }}'
+                  tag: tspan
+            - type: element
+              props:
+                tag: text
+              attrs:
+                x: '88'
+                y: '146'
+                fill: '#8aa0b5'
+                font-size: '10'
+              children:
+              - type: text
+                props:
+                  value: '{{ o.trend.labels[1] }}'
+                  tag: tspan
+            - type: element
+              props:
+                tag: text
+              attrs:
+                x: '146'
+                y: '146'
+                fill: '#8aa0b5'
+                font-size: '10'
+              children:
+              - type: text
+                props:
+                  value: '{{ o.trend.labels[2] }}'
+                  tag: tspan
+            - type: element
+              props:
+                tag: text
+              attrs:
+                x: '204'
+                y: '146'
+                fill: '#8aa0b5'
+                font-size: '10'
+              children:
+              - type: text
+                props:
+                  value: '{{ o.trend.labels[3] }}'
+                  tag: tspan
+            - type: element
+              props:
+                tag: text
+              attrs:
+                x: '262'
+                y: '146'
+                fill: '#8aa0b5'
+                font-size: '10'
+              children:
+              - type: text
+                props:
+                  value: '{{ o.trend.labels[4] }}'
+                  tag: tspan
+            - type: element
+              props:
+                tag: text
+              attrs:
+                x: '320'
+                y: '146'
+                fill: '#8aa0b5'
+                font-size: '10'
+              children:
+              - type: text
+                props:
+                  value: '{{ o.trend.labels[5] }}'
+                  tag: tspan
+            - type: element
+              props:
+                tag: text
+              attrs:
+                x: '378'
+                y: '146'
+                fill: '#8aa0b5'
+                font-size: '10'
+              children:
+              - type: text
+                props:
+                  value: '{{ o.trend.labels[6] }}'
+                  tag: tspan
+        - type: element
+          props:
+            tag: section
+          attrs:
+            class: k-card
+          children:
+          - type: element
+            props:
+              tag: h3
+            attrs:
+              class: k-h
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '18'
+                height: '18'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''chat''] }}'
+            - type: text
+              props:
+                value: Ask ikit
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-in
+              style: height:36px
+            children:
+            - type: input
+              props:
+                bind: q
+                placeholder: Ask about your environments…
+              attrs:
+                aria-label: Ask about your environments
+              'on':
+                change:
+                - &id001
+                  action: submit
+                  endpoint: /api/ask
+                  body:
+                    q: '{{ q }}'
+                  into: ans
+          - type: if
+            props:
+              when: '{{ ans }}'
+            children:
+            - type: element
+              props:
+                tag: div
+              attrs:
+                class: k-ans
+              children:
+              - type: text
+                props:
+                  value: '{{ ans.title }}'
+                  tag: b
+              - type: list
+                props:
+                  items: '{{ ans.lines }}'
+                  as: l
+                children:
+                - type: element
+                  props:
+                    tag: a
+                  attrs:
+                    href: '{{ l.href }}'
+                  children:
+                  - type: text
+                    props:
+                      value: '{{ l.text }}'
+                attrs:
+                  class: k-contents
+          - type: if
+            props:
+              when: '{{ !ans }}'
+            children:
+            - type: element
+              props:
+                tag: div
+              attrs:
+                style: display:flex;flex-direction:column;gap:6px;align-items:flex-start;margin:8px 0
+              children:
+              - type: element
+                props:
+                  tag: button
+                attrs:
+                  type: button
+                  class: k-chip
+                'on':
+                  click:
+                  - action: set_state
+                    key: q
+                    value: What is broken right now?
+                  - action: submit
+                    endpoint: /api/ask
+                    body:
+                      q: What is broken right now?
+                    into: ans
+                children:
+                - type: text
+                  props:
+                    value: What is broken right now?
+              - type: element
+                props:
+                  tag: button
+                attrs:
+                  type: button
+                  class: k-chip
+                'on':
+                  click:
+                  - action: set_state
+                    key: q
+                    value: How do I open them?
+                  - action: submit
+                    endpoint: /api/ask
+                    body:
+                      q: How do I open them?
+                    into: ans
+                children:
+                - type: text
+                  props:
+                    value: How do I open them?
+              - type: element
+                props:
+                  tag: button
+                attrs:
+                  type: button
+                  class: k-chip
+                'on':
+                  click:
+                  - action: set_state
+                    key: q
+                    value: What changed recently?
+                  - action: submit
+                    endpoint: /api/ask
+                    body:
+                      q: What changed recently?
+                    into: ans
+                children:
+                - type: text
+                  props:
+                    value: What changed recently?
+          - type: element
+            props:
+              tag: div
+            attrs:
+              style: display:grid;grid-auto-flow:column;gap:8px;margin-top:8px
+            children:
+            - type: element
+              props:
+                tag: button
+              attrs:
+                type: button
+                class: k-btn
+              'on':
+                click:
+                - *id001
+              children:
+              - type: text
+                props:
+                  value: Ask
+            - type: if
+              props:
+                when: '{{ ans }}'
+              children:
+              - type: element
+                props:
+                  tag: button
+                attrs:
+                  type: button
+                  class: k-btn o
+                'on':
+                  click:
+                    action: set_state
+                    key: ans
+                    value: null
+                children:
+                - type: text
+                  props:
+                    value: Clear

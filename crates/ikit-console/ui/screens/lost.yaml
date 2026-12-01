@@ -1,0 +1,56 @@
+# A page that does not exist.
+version: 1
+root:
+  type: element
+  props:
+    tag: section
+  attrs:
+    class: k-card
+  children:
+  - type: element
+    props:
+      tag: div
+    attrs:
+      class: k-empty
+    children:
+    - type: element
+      props:
+        tag: h1
+      children:
+      - type: text
+        props:
+          value: Not here
+    - type: text
+      props:
+        value: '{{ text }}'
+      attrs:
+        class: mut
+    - type: element
+      props:
+        tag: a
+      attrs:
+        href: /
+        class: k-btn
+      children:
+      - type: element
+        props:
+          tag: svg
+        attrs:
+          width: '16'
+          height: '16'
+          viewBox: 0 0 24 24
+          fill: none
+          stroke: currentColor
+          stroke-width: '1.8'
+          stroke-linecap: round
+          stroke-linejoin: round
+          aria-hidden: 'true'
+        children:
+        - type: element
+          props:
+            tag: path
+          attrs:
+            d: '{{ I[''home''] }}'
+      - type: text
+        props:
+          value: Back to the overview
