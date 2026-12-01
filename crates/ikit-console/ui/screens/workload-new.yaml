@@ -1,0 +1,230 @@
+# Create a workload: where it runs, what runs in it, the values those services need, then
+# create (and deploy). Two parts, because what is asked for depends on what was picked:
+#  1. Where and What, in the browser; Continue posts the picks to /api/workloads/values,
+#     which answers with this page's address for them.
+#  2. (`chosen` set) Values and Review, asked for only the services picked and what they
+#     depend on; Create posts to /api/workloads.
+# Values go in fixed state keys v0…v15 (state keys are top-level only); `needs[i]` says
+# which service and variable slot i is for, and the server reads them in the same order.
+# Data: org, orgOptions, envOptions, targetOptions, firstEnv, firstTarget, services
+# [{ name, label, category, description, version, needs }], and in part 2 chosen
+# [{ name, label, category, added }], needs [{ service, key, secret, description }],
+# env, target, servicesCsv, depsAdded.
+version: 1
+state:
+  step: where
+  furthest: null
+  env: '{{ firstEnv }}'
+  target: '{{ firstTarget }}'
+  picked: []
+  step2: values
+  furthest2: null
+  deploy: true
+  v0: ''
+  v1: ''
+  v2: ''
+  v3: ''
+  v4: ''
+  v5: ''
+  v6: ''
+  v7: ''
+  v8: ''
+  v9: ''
+  v10: ''
+  v11: ''
+  v12: ''
+  v13: ''
+  v14: ''
+  v15: ''
+fragments:
+  # A service to pick: a card that toggles it in `picked`.
+  pick-card:
+    type: element
+    props: { tag: button }
+    attrs:
+      type: button
+      class: "{{ includes(picked, s.name) ? 'k-opt on' : 'k-opt' }}"
+      aria-pressed: "{{ includes(picked, s.name) }}"
+    on:
+      click:
+        - { action: set_state, key: picked, value: "{{ toggle(picked, s.name) }}" }
+    children:
+      - { type: text, props: { value: "{{ s.label }}", tag: b } }
+      - { type: text, props: { value: "{{ s.description == '' ? s.name : s.description }}", tag: small } }
+      - { type: text, props: { value: "{{ s.version + (s.needs.length > 0 ? ' · asks for ' + s.needs.length + ' value' + (s.needs.length == 1 ? '' : 's') : '') }}", tag: small } }
+  pick-group:
+    type: stack
+    props: { gap: 0 }
+    children:
+      - { type: text, props: { value: "{{ heading }}", tag: div }, attrs: { class: k-cat } }
+      - type: element
+        attrs: { class: k-pick }
+        children:
+          - type: list
+            props: { items: "{{ services }}", as: s }
+            style: { display: contents }
+            children:
+              - type: if
+                props: { when: "{{ s.category == cat }}" }
+                children: [ { type: include, props: { name: pick-card } } ]
+  # One value a picked service needs, in state key `slot`.
+  need-slot:
+    type: if
+    props: { when: "{{ needs.length > i }}" }
+    children:
+      - type: ui-field
+        props:
+          label: "{{ needs[i].service + ' · ' + needs[i].key + (needs[i].secret ? ' (secret)' : '') }}"
+          description: "{{ needs[i].description == '' ? (needs[i].secret ? 'Kept in the keychain, never shown again.' : 'Required by the service.') : needs[i].description }}"
+        children:
+          - type: ui-input
+            props: { bind: "{{ slot }}", type: "{{ needs[i].secret ? 'password' : 'text' }}", placeholder: "{{ needs[i].secret ? '••••••••' : needs[i].key }}" }
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: [ { label: Environments, href: /workloads }, { label: Create a workload } ] } }
+    - type: element
+      style: { display: flex, gap: 16, align-items: flex-end, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: head-text, with: { title: Create a workload, text: "Choose where it runs and which services it has. You'll only be asked for the values those services need." } } }
+
+    # ── Nothing to make it of yet.
+    - type: if
+      props: { when: "{{ targetOptions.length == 0 }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: ui-empty
+              props: { illustration: no-data, title: "No target in {{ org }} yet", description: "A workload runs on a target: this machine, or a server over SSH. Attach one first." }
+              children:
+                - { type: ui-button, props: { label: Attach a target, href: "{{ '/targets/new?org=' + org }}" } }
+
+    # ── Part 1: where and what.
+    - type: if
+      props: { when: "{{ targetOptions.length > 0 && !chosen }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: ui-stepper
+              props: { bind: step, bindFurthest: furthest, finishLabel: "Continue to values", label: Create a workload }
+              on:
+                finish:
+                  - { action: submit, endpoint: /api/workloads/values, body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", services: "{{ picked }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.url ? resp.url : '#notice' }}" }
+              children:
+                - type: ui-step
+                  props: { value: where, label: Where, description: Environment and target, valid: "{{ env != '' && env != null && target != '' && target != null }}" }
+                  children:
+                    - type: element
+                      style: { display: grid, gap: 16, grid-template-columns: "1fr 1fr", padding-top: 16, "@media (max-width: 700px)": { grid-template-columns: "1fr" } }
+                      children:
+                        - type: ui-field
+                          props: { label: Environment, description: "Named <prefix>-<env>-<nnn>. The org's environments are in its settings." }
+                          children: [ { type: ui-select, props: { options: "{{ envOptions }}", bind: env } } ]
+                        - type: ui-field
+                          props: { label: Target, description: The machine it runs on }
+                          children: [ { type: ui-select, props: { options: "{{ targetOptions }}", bind: target } } ]
+                - type: ui-step
+                  props: { value: what, label: What, description: "{{ picked.length == 0 ? 'Services' : picked.length + ' picked' }}", valid: "{{ picked.length > 0 }}" }
+                  children:
+                    - type: stack
+                      props: { gap: 4 }
+                      style: { padding-top: 8 }
+                      children:
+                        - { type: text, props: { value: "Pick what runs in it. What they depend on (postgres, redis, …) is added for you." }, attrs: { class: mut } }
+                        - type: if
+                          props: { when: "{{ services.length == 0 }}" }
+                          children:
+                            - type: ui-empty
+                              props: { illustration: no-results, title: The registry is empty, description: "Import the services you deploy first." }
+                              children: [ { type: ui-button, props: { label: Import a registry, href: "{{ '/registry/import?org=' + org }}" } } ]
+                        - { type: include, props: { name: pick-group, with: { heading: Apps, cat: app } } }
+                        - { type: include, props: { name: pick-group, with: { heading: Platform, cat: platform } } }
+                        - { type: include, props: { name: pick-group, with: { heading: Data, cat: data } } }
+
+    # ── Part 2: values and review.
+    - type: if
+      props: { when: "{{ chosen }}" }
+      children:
+        - type: element
+          style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+          children:
+            - type: ui-card
+              children:
+                - type: ui-stepper
+                  props: { bind: step2, bindFurthest: furthest2, finishLabel: "{{ deploy ? 'Create and deploy' : 'Create' }}", label: Create a workload }
+                  on:
+                    finish:
+                      - action: submit
+                        endpoint: /api/workloads
+                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}" }
+                        into: resp
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                  children:
+                    - type: ui-step
+                      props: { value: values, label: Values, description: "{{ needs.length == 0 ? 'Nothing to ask' : needs.length + ' to fill in' }}" }
+                      children:
+                        - type: stack
+                          props: { gap: 14 }
+                          style: { padding-top: 12 }
+                          children:
+                            - type: if
+                              props: { when: "{{ needs.length == 0 }}" }
+                              children:
+                                - type: ui-empty
+                                  props: { illustration: all-done, title: Nothing to fill in, description: "These services have defaults for everything, and their passwords are generated. Change any value later with Set a secret or value." }
+                            - type: if
+                              props: { when: "{{ needs.length > 0 }}" }
+                              children:
+                                - { type: text, props: { value: "Secrets go straight to the keychain; they aren't kept by the console or shown in the log." }, attrs: { class: mut } }
+                            - { type: include, props: { name: need-slot, with: { i: 0, slot: v0 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 1, slot: v1 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 2, slot: v2 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 3, slot: v3 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 4, slot: v4 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 5, slot: v5 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 6, slot: v6 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 7, slot: v7 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 8, slot: v8 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 9, slot: v9 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 10, slot: v10 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 11, slot: v11 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 12, slot: v12 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 13, slot: v13 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 14, slot: v14 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 15, slot: v15 } } }
+                    - type: ui-step
+                      props: { value: review, label: Review }
+                      children:
+                        - type: stack
+                          props: { gap: 14 }
+                          style: { padding-top: 12 }
+                          children:
+                            - type: ui-description-list
+                              props: { divided: true }
+                              children:
+                                - { type: ui-description-item, props: { label: Org, value: "{{ org }}" } }
+                                - { type: ui-description-item, props: { label: Environment, value: "{{ env }}" } }
+                                - { type: ui-description-item, props: { label: Target, value: "{{ target }}" } }
+                                - { type: ui-description-item, props: { label: Services, value: "{{ chosen.length + ' (' + depsAdded + ' added as dependencies)' }}" } }
+                            - { type: ui-switch, props: { label: "Deploy when it's created (plan, then apply)", bind: deploy } }
+                            - { type: text, props: { value: "{{ deploy ? 'It starts the containers on ' + target + ' right away.' : 'It is kept as a draft: deploy it from its page when you are ready.' }}" }, attrs: { class: mut } }
+            - type: ui-card
+              props: { title: What runs in it }
+              children:
+                - type: element
+                  attrs: { class: k-list }
+                  children:
+                    - type: list
+                      props: { items: "{{ chosen }}", as: p }
+                      style: { display: contents }
+                      children:
+                        - type: element
+                          attrs: { class: k-row }
+                          children:
+                            - { type: text, props: { value: "{{ p.label }}" }, attrs: { class: t } }
+                            - { type: text, props: { value: "{{ p.added ? 'dependency' : p.category }}" }, attrs: { class: "r mut" } }
+                - type: ui-button
+                  props: { label: Change, variant: outline, href: "{{ '/workloads/new?org=' + org }}" }
+                  style: { margin-top: 12, width: 100% }

@@ -184,9 +184,12 @@ fn request_key(request: &impl serde::Serialize) -> u64 {
     h.finish()
 }
 
+/// A name ikit can be given as an argument: never one that starts with `-`, which it would
+/// read as an option.
 fn name_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
+        && !s.starts_with('-')
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
@@ -228,7 +231,8 @@ async fn page(app: &App, screen: &str, nav: &str, title: &str, data: Result<Json
 }
 
 async fn dashboard(State(app): State<Shared>) -> Response {
-    let d = json!({ "o": app.watch.overview(&app.jobs) });
+    let org = pages::current_org().await;
+    let d = json!({ "o": app.watch.overview(&app.jobs), "gs": pages::getting_started(&org).await });
     page(&app, "overview", "overview", "Overview", Ok(d)).await
 }
 
@@ -1053,6 +1057,683 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
     started(id)
 }
 
+// ───────────────────────────── create a workload, set a value
+
+/// `IKIT_SECRET_<SERVICE>_<KEY>`: how ikit reads a secret it would otherwise prompt for.
+fn secret_var(service: &str, key: &str) -> String {
+    format!("IKIT_SECRET_{}_{}", service.replace('-', "_"), key).to_ascii_uppercase()
+}
+
+fn key_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+async fn workload_new(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let picks = match (q.get("env"), q.get("target"), q.get("services")) {
+        (Some(e), Some(t), Some(s)) if name_ok(e) && name_ok(t) => {
+            Some((e.as_str(), t.as_str(), s.as_str()))
+        }
+        _ => None,
+    };
+    let d = pages::workload_new(q.get("org").map(String::as_str), picks).await;
+    page(&app, "workload-new", "workloads", "Create a workload", d).await
+}
+
+/// Part one of Create workload: checks the picks and answers with the address of part two,
+/// which asks for the values they need.
+async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
+    let (org, env, target) = (s(&b, "org"), s(&b, "env"), s(&b, "target"));
+    let names: Vec<String> = b["services"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !name_ok(&org) || !name_ok(&env) || !name_ok(&target) {
+        return bad("pick an environment and a target");
+    }
+    if names.is_empty() || !names.iter().all(|n| name_ok(n)) {
+        return bad("pick at least one service");
+    }
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    match pages::resolve_picks(&registry, &names) {
+        Ok((_, needs)) if needs.len() > pages::MAX_NEEDS => bad(format!(
+            "these services need {} values, more than this form takes ({}): create it with `ikit wl create` and `ikit svc add`",
+            needs.len(),
+            pages::MAX_NEEDS
+        )),
+        Ok(_) => AxJson(json!({
+            "url": format!("/workloads/new?org={org}&env={env}&target={target}&services={}", names.join(","))
+        }))
+        .into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+/// Creates a workload, adds the picked services group by group (data, platform, app) with
+/// the values asked for, then deploys it if asked.
+async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, env, target, csv) = (
+        s(&b, "org"),
+        s(&b, "env"),
+        s(&b, "target"),
+        s(&b, "services"),
+    );
+    let deploy = b["deploy"] == true;
+    let names: Vec<String> = csv
+        .split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect();
+    if !name_ok(&org)
+        || !name_ok(&env)
+        || !name_ok(&target)
+        || names.is_empty()
+        || !names.iter().all(|n| name_ok(n))
+    {
+        return bad("pick an environment, a target and at least one service");
+    }
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    let (chosen, needs) = match pages::resolve_picks(&registry, &names) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    // Slot i holds the value of needs[i].
+    let mut values: Vec<(String, String, String, bool)> = Vec::new();
+    for (i, n) in needs.iter().enumerate() {
+        let v = s(&b, &format!("v{i}"));
+        let (svc, key) = (pages::st(&n["service"]), pages::st(&n["key"]));
+        if v.is_empty() {
+            return bad(format!("fill in {svc} · {key}"));
+        }
+        values.push((svc, key, v, n["secret"] == true));
+    }
+    let groups: Vec<(&'static str, Vec<String>)> = ["data", "platform", "app"]
+        .into_iter()
+        .map(|g| {
+            (
+                g,
+                chosen
+                    .iter()
+                    .filter(|c| c["category"] == g)
+                    .map(|c| pages::st(&c["name"]))
+                    .collect(),
+            )
+        })
+        .filter(|(_, v): &(&str, Vec<String>)| !v.is_empty())
+        .collect();
+    let mut steps: Vec<String> = vec!["Create workload".into()];
+    steps.extend(groups.iter().map(|(g, _)| format!("Add {g} services")));
+    if deploy {
+        steps.extend(["Plan".into(), "Apply".into(), "Status".into()]);
+    }
+    let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let key = request_key(&("wl-create", &b));
+    let id = app.jobs.start(
+        key,
+        &format!("Create a {env} workload in {org}"),
+        "workload",
+        &step_refs,
+        move |ctx| async move {
+            for (_, _, v, secret) in &values {
+                if *secret {
+                    ctx.secret(v);
+                }
+            }
+            ctx.step("Create workload");
+            let made = ctx
+                .ikit_json(&[
+                    "--org", &org, "wl", "create", "--env", &env, "--target", &target,
+                ])
+                .await?;
+            let wl = made["name"]
+                .as_str()
+                .map(String::from)
+                .ok_or_else(|| anyhow::anyhow!("wl create gave no name"))?;
+            ctx.info(format!("created {wl}"));
+            ctx.meta_push("created", json!({ "org": org, "wl": wl }));
+            ctx.about(&org, &wl);
+            for (g, svcs) in &groups {
+                ctx.step(&format!("Add {g} services"));
+                let mut args: Vec<String> = [
+                    "--org",
+                    org.as_str(),
+                    "--wl",
+                    wl.as_str(),
+                    "sg",
+                    "add",
+                    g,
+                    "--services",
+                ]
+                .iter()
+                .map(|x| x.to_string())
+                .collect();
+                args.push(svcs.join(","));
+                args.push("--with-deps".into());
+                let mut envs = Vec::new();
+                for (svc, key, v, secret) in &values {
+                    if !svcs.contains(svc) {
+                        continue;
+                    }
+                    if *secret {
+                        envs.push((secret_var(svc, key), v.clone()));
+                    } else {
+                        args.push("--set".into());
+                        args.push(format!("{svc}.{key}={v}"));
+                    }
+                }
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit_env(&refs, &envs).await?;
+            }
+            if deploy {
+                let w = ["--org", org.as_str(), "--wl", wl.as_str()];
+                ctx.step("Plan");
+                ctx.ikit(&[&w[..], &["plan"]].concat()).await?;
+                ctx.step("Apply");
+                ctx.ikit(&[&w[..], &["apply", "-y"]].concat()).await?;
+                ctx.step("Status");
+                ctx.ikit(&[&w[..], &["status"]].concat()).await?;
+            }
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn secret_new(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = pages::secret_new(
+        q.get("org").map(String::as_str),
+        q.get("wl").map(String::as_str),
+    )
+    .await;
+    page(&app, "secret-new", "workloads", "Set a secret or value", d).await
+}
+
+/// Sets, generates or unsets one env value of a workload's service (`ikit svc set`).
+/// It takes effect on the next deploy, which can follow at once (`apply`).
+async fn secret_set(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, pick, key, value, mode) = (
+        s(&b, "org"),
+        s(&b, "pick"),
+        s(&b, "key"),
+        s(&b, "value"),
+        s(&b, "mode"),
+    );
+    let apply = b["apply"] == true;
+    let Some((wl, svc)) = pick
+        .split_once('/')
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+    else {
+        return bad("pick a service");
+    };
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&svc) || !key_ok(&key) {
+        return bad("pick a service and a variable");
+    }
+    let secret = b["secret"] == true;
+    if mode == "set" && value.is_empty() {
+        return bad("enter the value, or choose Unset");
+    }
+    let what = match mode.as_str() {
+        "generate" => format!("Generate {svc} {key}"),
+        "unset" => format!("Unset {svc} {key}"),
+        _ => format!("Set {svc} {key}"),
+    };
+    let mut steps = vec!["Set"];
+    if apply {
+        steps.extend(["Apply", "Status"]);
+    }
+    let id = app.jobs.start(
+        request_key(&("secret", &b)),
+        &what,
+        "workload",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            let w = [
+                "--org",
+                org.as_str(),
+                "--wl",
+                wl.as_str(),
+                "svc",
+                "set",
+                svc.as_str(),
+            ];
+            ctx.step("Set");
+            match mode.as_str() {
+                "generate" => ctx.ikit(&[&w[..], &["--generate", &key]].concat()).await?,
+                "unset" => ctx.ikit(&[&w[..], &["--unset", &key]].concat()).await?,
+                _ if secret => {
+                    ctx.secret(&value);
+                    ctx.ikit_env(
+                        &[&w[..], &["--secret", &key]].concat(),
+                        &[(secret_var(&svc, &key), value.clone())],
+                    )
+                    .await?
+                }
+                _ => {
+                    ctx.ikit(&[&w[..], &[format!("{key}={value}").as_str()]].concat())
+                        .await?
+                }
+            };
+            if apply {
+                let w = ["--org", org.as_str(), "--wl", wl.as_str()];
+                ctx.step("Apply");
+                ctx.ikit(&[&w[..], &["apply", "-y"]].concat()).await?;
+                ctx.step("Status");
+                ctx.ikit(&[&w[..], &["status"]].concat()).await?;
+            }
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+// ───────────────────────────── add and edit services
+
+/// "" (keep the default) or a group.
+fn group_ok(g: &str) -> bool {
+    ["", "app", "platform", "data"].contains(&g)
+}
+
+/// A version constraint as ikit takes them: `latest`, `16`, `^1.4`, `~1.4`, `1.4.2`, …
+fn constraint_ok(c: &str) -> bool {
+    !c.is_empty()
+        && c.len() <= 64
+        && !c.starts_with('-')
+        && c.chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ".^~*<>=, -+".contains(ch))
+}
+
+fn names_of(b: &Json) -> Vec<String> {
+    match &b["services"] {
+        Json::Array(a) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect(),
+        Json::String(csv) => csv
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+            .collect(),
+        _ => vec![],
+    }
+}
+
+async fn service_new(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let picks = match (q.get("services"), q.get("group")) {
+        (Some(s), g) if group_ok(g.map(String::as_str).unwrap_or("")) => {
+            Some((s.as_str(), g.map(String::as_str).unwrap_or("")))
+        }
+        _ => None,
+    };
+    let d = pages::service_new(
+        q.get("org").map(String::as_str),
+        q.get("wl").map(String::as_str),
+        picks,
+    )
+    .await;
+    page(&app, "service-new", "workloads", "Add services", d).await
+}
+
+/// Part one of Add services: checks the picks and answers with the address of part two,
+/// which asks for the values they need.
+async fn service_values(AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, group) = (s(&b, "org"), s(&b, "wl"), s(&b, "group"));
+    let names = names_of(&b);
+    if !name_ok(&org) || !name_ok(&wl) {
+        return bad("pick a workload");
+    }
+    if !group_ok(&group) {
+        return bad("pick app, platform or data");
+    }
+    if names.is_empty() || !names.iter().all(|n| name_ok(n)) {
+        return bad("pick at least one service");
+    }
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    let present = pages::present_services(&org, &wl).await;
+    match pages::resolve_new(&registry, &names, &present, &wl) {
+        Ok((_, needs)) if needs.len() > pages::MAX_NEEDS => bad(format!(
+            "these services need {} values, more than this form takes ({}): add them with `ikit svc add`",
+            needs.len(),
+            pages::MAX_NEEDS
+        )),
+        Ok(_) => AxJson(json!({
+            "url": format!("/services/new?org={org}&wl={wl}&services={}&group={group}", names.join(","))
+        }))
+        .into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+/// Adds the picked services (`ikit svc add … --with-deps`) with the values asked for, then
+/// deploys if asked.
+async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, group) = (s(&b, "org"), s(&b, "wl"), s(&b, "group"));
+    let deploy = b["deploy"] == true;
+    let names = names_of(&b);
+    if !name_ok(&org)
+        || !name_ok(&wl)
+        || !group_ok(&group)
+        || names.is_empty()
+        || !names.iter().all(|n| name_ok(n))
+    {
+        return bad("pick a workload and at least one service");
+    }
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    let present = pages::present_services(&org, &wl).await;
+    let (_, needs) = match pages::resolve_new(&registry, &names, &present, &wl) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    // Slot i holds the value of needs[i].
+    let mut args: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "add"]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    args.extend(names.iter().cloned());
+    if !group.is_empty() {
+        args.extend(["--group".into(), group.clone()]);
+    }
+    args.push("--with-deps".into());
+    let mut envs: Vec<(String, String)> = Vec::new();
+    for (i, n) in needs.iter().enumerate() {
+        let v = s(&b, &format!("v{i}"));
+        let (svc, key) = (pages::st(&n["service"]), pages::st(&n["key"]));
+        if v.is_empty() {
+            return bad(format!("fill in {svc} · {key}"));
+        }
+        if n["secret"] == true {
+            envs.push((secret_var(&svc, &key), v));
+        } else {
+            args.extend(["--set".into(), format!("{svc}.{key}={v}")]);
+        }
+    }
+    let mut steps = vec!["Add services"];
+    if deploy {
+        steps.extend(["Plan", "Apply", "Status"]);
+    }
+    let id = app.jobs.start(
+        request_key(&("svc-add", &b)),
+        &format!("Add {} to {wl}", names.join(", ")),
+        "workload",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            for (_, v) in &envs {
+                ctx.secret(v);
+            }
+            ctx.step("Add services");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit_env(&refs, &envs).await?;
+            if deploy {
+                let w = ["--org", org.as_str(), "--wl", wl.as_str()];
+                ctx.step("Plan");
+                ctx.ikit(&[&w[..], &["plan"]].concat()).await?;
+                ctx.step("Apply");
+                ctx.ikit(&[&w[..], &["apply", "-y"]].concat()).await?;
+                ctx.step("Status");
+                ctx.ikit(&[&w[..], &["status"]].concat()).await?;
+            }
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn service_edit_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    let (org, wl, name) = (g("org"), g("wl"), g("name"));
+    if !name_ok(org) || !name_ok(wl) || !name_ok(name) {
+        return lost(&app, "There's no such service to edit.").await;
+    }
+    let d = pages::service_edit(org, wl, name).await;
+    page(
+        &app,
+        "service-edit",
+        "workloads",
+        &format!("Edit {name}"),
+        d,
+    )
+    .await
+}
+
+/// Moves a service to another group and/or switches its version constraint
+/// (`ikit svc edit`), then deploys if asked.
+async fn service_edit(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, name, group, to) = (
+        s(&b, "org"),
+        s(&b, "wl"),
+        s(&b, "name"),
+        s(&b, "group"),
+        s(&b, "to"),
+    );
+    let deploy = b["deploy"] == true;
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&name) {
+        return bad("no such service");
+    }
+    if !group_ok(&group) {
+        return bad("pick app, platform or data");
+    }
+    if !to.is_empty() && !constraint_ok(&to) {
+        return bad("that isn't a version constraint (e.g. ^17, 17.2.0 or latest)");
+    }
+    let mut args: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "edit", &name]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    if !group.is_empty() {
+        args.extend(["--group".into(), group.clone()]);
+    }
+    if !to.is_empty() {
+        args.extend(["--to".into(), to.clone()]);
+    }
+    if group.is_empty() && to.is_empty() {
+        return bad("change the group or the version");
+    }
+    let mut steps = vec!["Edit"];
+    if deploy {
+        steps.extend(["Apply", "Status"]);
+    }
+    let id = app.jobs.start(
+        request_key(&("svc-edit", &b)),
+        &format!("Edit {name} in {wl}"),
+        "workload",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            ctx.step("Edit");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            if deploy {
+                let w = ["--org", org.as_str(), "--wl", wl.as_str()];
+                ctx.step("Apply");
+                ctx.ikit(&[&w[..], &["apply", "-y"]].concat()).await?;
+                ctx.step("Status");
+                ctx.ikit(&[&w[..], &["status"]].concat()).await?;
+            }
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+// ───────────────────────────── delete
+
+/// A route is `host` or `host/path`.
+fn route_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 255
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+}
+
+fn delete_args(kind: &str, org: &str, wl: &str, name: &str, version: &str) -> Option<Vec<String>> {
+    let v = |x: &[&str]| Some(x.iter().map(|s| s.to_string()).collect());
+    match kind {
+        "org" => v(&["org", "rm", name, "-y"]),
+        "target" => v(&["--org", org, "target", "detach", name, "-y"]),
+        "registry" => v(&["--org", org, "registry", "rm", name, "-y"]),
+        "version" => v(&[
+            "--org", org, "registry", "version", "rm", name, version, "-y",
+        ]),
+        "service" => v(&["--org", org, "--wl", wl, "svc", "rm", name, "-y"]),
+        "group" => v(&["--org", org, "--wl", wl, "sg", "rm", name, "-y"]),
+        "route" => v(&["--org", org, "--wl", wl, "route", "rm", name]),
+        "hook" => v(&["--org", org, "--wl", wl, "hook", "rm", name, "-y"]),
+        "script" => v(&["--org", org, "script", "rm", name, "-y"]),
+        _ => None,
+    }
+}
+
+/// Checks what a delete names; the error says what's wrong.
+fn delete_ok(
+    kind: &str,
+    org: &str,
+    wl: &str,
+    name: &str,
+    version: &str,
+) -> Result<(), &'static str> {
+    if !pages::DELETE_KINDS.contains(&kind) {
+        return Err("nothing to delete");
+    }
+    if !name_ok(org) && kind != "org" {
+        return Err("no such org");
+    }
+    if ["service", "group", "route", "hook"].contains(&kind) && !name_ok(wl) {
+        return Err("no such workload");
+    }
+    let named = if kind == "route" {
+        route_ok(name)
+    } else {
+        name_ok(name)
+    };
+    if !named {
+        return Err("no such thing to delete");
+    }
+    if kind == "version" && !name_ok(version) {
+        return Err("no such version");
+    }
+    if kind == "group" && !["app", "platform", "data"].contains(&name) {
+        return Err("no such group");
+    }
+    Ok(())
+}
+
+async fn delete_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    let (kind, org, wl, name, version) = (g("kind"), g("org"), g("wl"), g("name"), g("version"));
+    let org = if kind == "org" { name } else { org };
+    if delete_ok(kind, org, wl, name, version).is_err() {
+        return lost(&app, "There's nothing like that to delete.").await;
+    }
+    let d = pages::delete(kind, org, wl, name, version).await;
+    let title = d
+        .as_ref()
+        .map(|d| pages::st(&d["heading"]))
+        .unwrap_or_else(|_| "Delete".into());
+    page(&app, "delete", "", &title, d).await
+}
+
+/// Deletes one thing (see `delete_args`) once its name is typed back.
+async fn delete_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (kind, wl, name, version, confirm) = (
+        s(&b, "kind"),
+        s(&b, "wl"),
+        s(&b, "name"),
+        s(&b, "version"),
+        s(&b, "confirm"),
+    );
+    let org = if kind == "org" {
+        name.clone()
+    } else {
+        s(&b, "org")
+    };
+    if let Err(e) = delete_ok(&kind, &org, &wl, &name, &version) {
+        return bad(e);
+    }
+    let word = if kind == "version" {
+        format!("{name}@{version}")
+    } else {
+        name.clone()
+    };
+    if confirm != word {
+        return bad(format!("type {word} to confirm"));
+    }
+    let Some(args) = delete_args(&kind, &org, &wl, &name, &version) else {
+        return bad("nothing to delete");
+    };
+    let back = match kind.as_str() {
+        "org" => "/orgs".to_string(),
+        "target" => format!("/targets?org={org}"),
+        "registry" | "version" => format!("/registry?org={org}"),
+        "script" => "/".to_string(),
+        _ => format!("/workloads/{wl}?org={org}"),
+    };
+    let title = match kind.as_str() {
+        "target" => format!("Detach target {name}"),
+        "version" => format!("Delete {name} {version}"),
+        "service" | "group" | "route" | "hook" => format!("Remove {kind} {name} from {wl}"),
+        k => format!("Delete {k} {name}"),
+    };
+    let id = app.jobs.start(
+        request_key(&("delete", &b)),
+        &title,
+        if wl.is_empty() {
+            kind.as_str()
+        } else {
+            "workload"
+        },
+        &["Delete"],
+        move |ctx| async move {
+            if !wl.is_empty() {
+                ctx.about(&org, &wl);
+            }
+            ctx.step("Delete");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            ctx.link("Back", back);
+            Ok(())
+        },
+    );
+    started(id)
+}
+
 /// Undoes a failed launch: destroys the workloads it created (with their volumes) and
 /// removes them with the buckets and queues ikit made for them.
 async fn job_cleanup(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
@@ -1177,6 +1858,10 @@ async fn favicon() -> impl IntoResponse {
     )
 }
 
+async fn irender_asset(State(app): State<Shared>, AxPath(file): AxPath<String>) -> Response {
+    app.ui.asset(&file)
+}
+
 fn router(app: Shared) -> Router {
     Router::new()
         .route("/", get(dashboard))
@@ -1184,7 +1869,19 @@ fn router(app: Shared) -> Router {
         .route("/targets", get(targets))
         .route("/registry", get(registry))
         .route("/workloads", get(workloads))
+        .route("/workloads/new", get(workload_new))
         .route("/workloads/{name}", get(workload))
+        .route("/secrets/new", get(secret_new))
+        .route("/services/new", get(service_new))
+        .route("/services/edit", get(service_edit_page))
+        .route("/api/services", post(service_add))
+        .route("/api/services/values", post(service_values))
+        .route("/api/services/edit", post(service_edit))
+        .route("/delete", get(delete_page))
+        .route("/api/delete", post(delete_api))
+        .route("/api/workloads", post(workload_create))
+        .route("/api/workloads/values", post(workload_values))
+        .route("/api/secrets", post(secret_set))
         .route("/new", get(new_page))
         .route("/connect/{wl}", get(connect_page))
         .route("/logs/{wl}/{svc}", get(logs_page))
@@ -1202,6 +1899,7 @@ fn router(app: Shared) -> Router {
         .route("/jobs", get(jobs_page))
         .route("/jobs/{id}", get(job_page))
         .route("/favicon.svg", get(favicon))
+        .route("/irender/{file}", get(irender_asset))
         .route("/api/jobs/{id}", get(job_api))
         .route("/api/secret", get(secret_reveal))
         .route("/api/orgs", post(org_create))

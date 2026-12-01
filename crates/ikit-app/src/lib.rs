@@ -94,7 +94,9 @@ pub use scripts::{
     ScriptReport, ScriptRunRequest,
 };
 pub use secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
-pub use services::{AddServicesReport, ServiceRequest, UnmetDependency};
+pub use services::{
+    AddServicesReport, ServiceEdit, ServiceEdited, ServiceRequest, UnmetDependency,
+};
 pub use storage::{NewStorageRequest, ObjectEntry};
 pub use targets::ZtSsh;
 pub use up::{UpAnswers, UpHost, UpQuestion, UpQuestionKind, UpRun, UpSaved, load_recipe};

@@ -54,17 +54,22 @@ pub async fn run(ctx: &Ctx, cmd: GroupCmd) -> anyhow::Result<()> {
             all_categories,
             set,
         } => {
-            add(
-                ctx,
-                &app,
-                &wl,
-                kind,
-                services,
-                with_deps,
-                all_categories,
-                set,
-            )
-            .await
+            let picked = if !services.is_empty() {
+                services
+            } else if ctx.interactive {
+                pick_services(&app, (!all_categories).then_some(kind)).await?
+            } else {
+                bail!("--services is required when prompts are disabled");
+            };
+            let wanted = picked
+                .into_iter()
+                .map(|dep| Wanted {
+                    dep,
+                    name: None,
+                    group: Some(kind),
+                })
+                .collect();
+            add(ctx, &app, &wl, wanted, with_deps, set).await
         }
         GroupCmd::List => {
             let services = app.services_list(&wl).await?;
@@ -119,31 +124,31 @@ struct Pending {
     version: RegistryVersion,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn add(
+/// A registry service to add: under `name` (default: the registry name), in `group`
+/// (default: the registry service's category).
+pub struct Wanted {
+    pub dep: Dependency,
+    pub name: Option<String>,
+    pub group: Option<Category>,
+}
+
+/// Adds services to the workload: resolves them, offers (or adds) missing dependencies,
+/// collects env values from `--set`, `IKIT_SECRET_*` and prompts, then writes them all at
+/// once. Shared by `ikit sg add` and `ikit svc add`.
+pub async fn add(
     ctx: &Ctx,
     app: &App,
     wl: &str,
-    kind: Category,
-    services: Vec<Dependency>,
+    wanted: Vec<Wanted>,
     with_deps: bool,
-    all_categories: bool,
     set: Vec<String>,
 ) -> anyhow::Result<()> {
-    let picked = if !services.is_empty() {
-        services
-    } else if ctx.interactive {
-        pick_services(app, kind, all_categories).await?
-    } else {
-        bail!("--services is required when prompts are disabled");
-    };
-
     let mut pending = Vec::new();
-    for dep in picked {
+    for Wanted { dep, name, group } in wanted {
         let (entry, version) = app.registry_resolve(&dep.name, &dep.constraint).await?;
         pending.push(Pending {
-            name: dep.name,
-            group: kind,
+            name: name.unwrap_or(dep.name),
+            group: group.unwrap_or(entry.service.category),
             constraint: dep.constraint,
             entry,
             version,
@@ -180,12 +185,12 @@ async fn add(
     Ok(())
 }
 
-async fn pick_services(
+/// Asks which registry services to add (only those of `category`, when given) and a
+/// version constraint for each.
+pub async fn pick_services(
     app: &App,
-    kind: Category,
-    all_categories: bool,
+    category: Option<Category>,
 ) -> anyhow::Result<Vec<Dependency>> {
-    let category = (!all_categories).then_some(kind);
     let entries = app
         .registry_list(&RegistryFilter {
             category,
@@ -197,9 +202,12 @@ async fn pick_services(
         .filter(|e| e.latest().is_some())
         .collect();
     if entries.is_empty() {
-        bail!(
-            "the registry has no {kind} services; add one with `ikit registry add` or pass --all-categories"
-        );
+        match category {
+            Some(kind) => bail!(
+                "the registry has no {kind} services; add one with `ikit registry add` or pass --all-categories"
+            ),
+            None => bail!("the registry has no services; add one with `ikit registry add`"),
+        }
     }
 
     struct ServiceChoice(RegistryEntry);
@@ -220,7 +228,10 @@ async fn pick_services(
         }
     }
     let chosen = MultiSelect::new(
-        &format!("Services for the {kind} group:"),
+        &match category {
+            Some(kind) => format!("Services for the {kind} group:"),
+            None => "Services to add:".to_owned(),
+        },
         entries.into_iter().map(ServiceChoice).collect(),
     )
     .with_help_message("space to select, enter to confirm, type to filter")

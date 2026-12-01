@@ -96,6 +96,70 @@ fn workload_definition_round_trip() {
 }
 
 #[test]
+fn services_add_edit_and_remove_one_by_one_or_in_bulk() {
+    let ikit = Ikit::new("svc");
+    ikit.ok(&["target", "attach", "vm", "laptop", "--local"]);
+    ikit.ok(&["wl", "create", "--env", "dev", "--target", "laptop"]);
+    let groups = |ikit: &Ikit| -> Vec<(String, String)> {
+        ikit.json(&["svc", "list"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["name"].as_str().unwrap().to_owned(),
+                    s["group"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+
+    // One at a time, in the group of its registry category.
+    ikit.ok(&["svc", "add", "redis@7"]);
+    // Several at once, and a second redis under its own name.
+    ikit.ok(&["svc", "add", "nginx", "traefik", "--group", "app"]);
+    ikit.ok(&["svc", "add", "redis@7", "--name", "cache"]);
+    assert_eq!(
+        groups(&ikit),
+        [
+            ("nginx".into(), "app".into()),
+            ("traefik".into(), "app".into()),
+            ("cache".into(), "data".into()),
+            ("redis".into(), "data".into()),
+        ]
+    );
+    let dup = ikit.run(&["svc", "add", "redis@7"]);
+    assert!(!dup.status.success());
+    let both = ikit.run(&["svc", "add", "redis", "nginx", "--name", "x"]);
+    assert!(!both.status.success());
+
+    // Edit: move groups; a failing edit changes nothing.
+    ikit.ok(&["svc", "edit", "cache", "--group", "platform"]);
+    let bad = ikit.run(&["svc", "edit", "traefik", "--group", "data", "NOPE=1"]);
+    assert!(!bad.status.success());
+    assert_eq!(
+        groups(&ikit),
+        [
+            ("nginx".into(), "app".into()),
+            ("traefik".into(), "app".into()),
+            ("cache".into(), "platform".into()),
+            ("redis".into(), "data".into()),
+        ]
+    );
+    assert!(!ikit.run(&["svc", "edit", "cache"]).status.success());
+
+    // Remove several at once.
+    ikit.ok(&["svc", "rm", "nginx", "traefik", "--yes"]);
+    assert_eq!(
+        groups(&ikit),
+        [
+            ("cache".into(), "platform".into()),
+            ("redis".into(), "data".into()),
+        ]
+    );
+}
+
+#[test]
 fn outdated_exits_2_and_lists_services() {
     let ikit = Ikit::new("old");
     ikit.ok(&["target", "attach", "vm", "laptop", "--local"]);

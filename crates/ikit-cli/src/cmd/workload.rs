@@ -116,7 +116,7 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
                     "target {target} is {target_status}; run `ikit target test {target}`"
                 ));
             }
-            println!("Next: add services with `ikit sg add <app|platform|data>`.");
+            println!("Next: add services with `ikit svc add <service>...`.");
         }
         WorkloadCmd::List { env, .. } => {
             let workloads = app.workload_list(env.as_deref()).await?;
@@ -326,7 +326,7 @@ pub fn render(ctx: &Ctx, d: &WorkloadDetail) -> anyhow::Result<()> {
     t.add_row(vec!["spec".to_owned(), d.spec_file.display().to_string()]);
     println!("{t}");
     if d.services.is_empty() {
-        println!("No services yet. Add some with `ikit sg add <app|platform|data>`.");
+        println!("No services yet. Add some with `ikit svc add <service>...`.");
         return Ok(());
     }
     super::service::print_table(&d.services);

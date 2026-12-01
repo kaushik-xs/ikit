@@ -137,6 +137,10 @@ root:
         - type: ui-tab-panel
           props: { value: services, label: Services }
           children:
+            - type: element
+              style: { display: flex, justify-content: flex-end, margin-bottom: 12 }
+              children:
+                - { type: ui-button, props: { label: Add services, icon: add, size: sm, href: "/services/new?org={{ org }}&wl={{ wl.name }}" } }
             - type: ui-data-table
               props: { rows: "{{ services }}", rowKey: name, pageSize: 0, pageSizes: [], groupBy: group, title: Services }
               children:
@@ -150,6 +154,17 @@ root:
                 - type: ui-data-table-column
                   props: { field: image, label: Image }
                   children: [ { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - { type: ui-menu-item, props: { label: "Edit {{ row.name }}…", href: "/services/edit?org={{ org }}&wl={{ wl.name }}&name={{ row.name }}" } }
+                        - { type: ui-menu-item, props: { label: "Change env values…", href: "/secrets/new?org={{ org }}&wl={{ wl.name }}" } }
+                        - { type: ui-menu-separator }
+                        - { type: ui-menu-item, props: { label: "Remove {{ row.name }}…", variant: destructive, href: "/delete?kind=service&org={{ org }}&wl={{ wl.name }}&name={{ row.name }}" } }
+                        - { type: ui-menu-item, props: { label: "Remove the {{ row.group }} group…", variant: destructive, href: "/delete?kind=group&org={{ org }}&wl={{ wl.name }}&name={{ row.group }}" } }
         # ── Network
         - type: ui-tab-panel
           props: { value: network, label: Network }
@@ -182,6 +197,13 @@ root:
                           children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.url }}", target: _blank, rel: noopener }, style: { color: $color.primary }, children: [ { type: text, props: { value: "{{ row.url }}" } } ] } ]
                         - { type: ui-data-table-column, props: { field: to, label: Service } }
                         - { type: ui-data-table-column, props: { field: tls, label: TLS } }
+                        - type: ui-data-table-column
+                          props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                          children:
+                            - type: ui-dropdown-menu
+                              props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                              children:
+                                - { type: ui-menu-item, props: { label: "Remove route…", variant: destructive, href: "/delete?kind=route&org={{ org }}&wl={{ wl.name }}&name={{ row.spec }}" } }
         # ── Secrets
         - type: ui-tab-panel
           props: { value: secrets, label: Secrets }
@@ -223,6 +245,13 @@ root:
                 - { type: ui-data-table-column, props: { field: kind, label: Kind } }
                 - { type: ui-data-table-column, props: { field: what, label: Runs } }
                 - { type: ui-data-table-column, props: { field: params, label: Params } }
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - { type: ui-menu-item, props: { label: "Remove hook…", variant: destructive, href: "/delete?kind=hook&org={{ org }}&wl={{ wl.name }}&name={{ row.name }}" } }
         # ── Activity
         - type: ui-tab-panel
           props: { value: activity, label: Activity }

@@ -22,25 +22,43 @@ root:
 
     - type: ui-card
       children:
-        - type: ui-data-table
-          props: { rows: "{{ services }}", rowKey: name, search: Search services, pageSize: 25, title: Services, emptyText: "No services: import a registry." }
+        - type: if
+          props: { when: "{{ !services || services.length == 0 }}" }
           children:
-            - type: ui-data-table-column
-              props: { field: name, label: Service }
+            - type: ui-empty
+              props: { illustration: no-results, title: No services in the registry, description: "Import a registry file to say which services you deploy, with their images and settings." }
               children:
-                - type: stack
-                  props: { gap: 0 }
+                - { type: ui-button, props: { label: Import a registry, href: "{{ '/registry/import?org=' + org }}" } }
+        - type: if
+          props: { when: "{{ services.length > 0 }}" }
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ services }}", rowKey: name, search: Search services, pageSize: 25, title: Services, emptyText: "No services: import a registry." }
+              children:
+                - type: ui-data-table-column
+                  props: { field: name, label: Service }
                   children:
-                    - { type: text, props: { value: "{{ row.name }}" }, style: { font-weight: 500 } }
-                    - { type: text, props: { value: "{{ row.description }}" }, style: { font-size: 12, color: $color.muted } }
-            - type: ui-data-table-column
-              props: { field: category, label: Category, filter: select }
-              children: [ { type: ui-badge, props: { text: "{{ row.category }}", variant: secondary } } ]
-            - { type: ui-data-table-column, props: { field: version, label: Latest } }
-            - type: ui-data-table-column
-              props: { field: image, label: Image }
-              children: [ { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
-            - type: ui-data-table-column
-              props: { field: pinned, label: Image tag, filter: select }
-              children: [ { type: ui-status-badge, props: { status: "{{ row.pinned }}", tones: { Pinned: success, "Moving tag": warning } } } ]
-            - { type: ui-data-table-column, props: { field: versions, label: Versions, align: right, hidden: true } }
+                    - type: stack
+                      props: { gap: 0 }
+                      children:
+                        - { type: text, props: { value: "{{ row.name }}" }, style: { font-weight: 500 } }
+                        - { type: text, props: { value: "{{ row.description }}" }, style: { font-size: 12, color: $color.muted } }
+                - type: ui-data-table-column
+                  props: { field: category, label: Category, filter: select }
+                  children: [ { type: ui-badge, props: { text: "{{ row.category }}", variant: secondary } } ]
+                - { type: ui-data-table-column, props: { field: version, label: Latest } }
+                - type: ui-data-table-column
+                  props: { field: image, label: Image }
+                  children: [ { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
+                - type: ui-data-table-column
+                  props: { field: pinned, label: Image tag, filter: select }
+                  children: [ { type: ui-status-badge, props: { status: "{{ row.pinned }}", tones: { Pinned: success, "Moving tag": warning } } } ]
+                - { type: ui-data-table-column, props: { field: versions, label: Versions, align: right, hidden: true } }
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - { type: ui-menu-item, props: { label: "Delete version {{ row.version }}…", variant: destructive, href: "/delete?kind=version&org={{ org }}&name={{ row.name }}&version={{ row.version }}" } }
+                        - { type: ui-menu-item, props: { label: Delete service…, variant: destructive, href: "/delete?kind=registry&org={{ org }}&name={{ row.name }}" } }

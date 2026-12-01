@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE services SET group_id = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "3c31c891f79bdd07a3edde538d2f23459ad2781db03c73241ee76980c9ecd04b"
+}

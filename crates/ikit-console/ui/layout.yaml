@@ -4,6 +4,8 @@
 # Forms navigate to `#notice` when the server refuses: navigating to '' would reload the page
 # and lose everything typed.
 # Data on every page: nav, title, sys, today, I, org, loadError, search, runningJobs, envCount.
+# The sidebar is grouped by what people do (Home; Build; Run; Settings); every create
+# action is in the top bar's + Create menu and in the search palette.
 version: 1
 theme:
   tokens:
@@ -243,35 +245,47 @@ root:
         - type: text
           props:
             value: '{{ runningJobs }} running'
-    - type: element
+    - type: ui-dropdown-menu
       props:
-        tag: a
+        trigger: + Create
+        triggerVariant: default
+        align: end
       attrs:
-        href: /new
-        class: k-btn
+        class: k-quick
       children:
-      - type: element
+      - type: ui-menu-label
         props:
-          tag: svg
-        attrs:
-          width: '16'
-          height: '16'
-          viewBox: 0 0 24 24
-          fill: none
-          stroke: currentColor
-          stroke-width: '1.8'
-          stroke-linecap: round
-          stroke-linejoin: round
-          aria-hidden: 'true'
-        children:
-        - type: element
-          props:
-            tag: path
-          attrs:
-            d: '{{ I[''plus''] }}'
-      - type: text
+          text: Quick actions
+      - type: ui-menu-item
         props:
-          value: New environment
+          label: New environment (guided)
+          href: /new
+      - type: ui-menu-item
+        props:
+          label: Create a workload
+          href: /workloads/new
+      - type: ui-menu-item
+        props:
+          label: Set a secret or value
+          href: /secrets/new
+      - type: ui-menu-separator
+      - type: ui-menu-item
+        props:
+          label: Attach a target
+          href: /targets/new
+      - type: ui-menu-item
+        props:
+          label: Import a registry
+          href: /registry/import
+      - type: ui-menu-item
+        props:
+          label: Create an org
+          href: /orgs/new
+      - type: ui-menu-separator
+      - type: ui-menu-item
+        props:
+          label: Getting started
+          href: /#start
   - type: element
     props:
       tag: div
@@ -290,7 +304,7 @@ root:
           tag: a
         attrs:
           href: /
-          title: Overview
+          title: Home
           aria-current: '{{ nav == ''overview'' ? ''page'' : ''false'' }}'
           class: '{{ nav == ''overview'' ? ''on'' : '''' }}'
         children:
@@ -315,38 +329,13 @@ root:
               d: '{{ I[''home''] }}'
         - type: text
           props:
-            value: Overview
-      - type: element
+            value: Home
+      - type: text
         props:
-          tag: a
+          value: Build
+          tag: div
         attrs:
-          href: /new
-          title: New environment
-          aria-current: '{{ nav == ''new'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''new'' ? ''on'' : '''' }}'
-        children:
-        - type: element
-          props:
-            tag: svg
-          attrs:
-            width: '18'
-            height: '18'
-            viewBox: 0 0 24 24
-            fill: none
-            stroke: currentColor
-            stroke-width: '1.8'
-            stroke-linecap: round
-            stroke-linejoin: round
-            aria-hidden: 'true'
-          children:
-          - type: element
-            props:
-              tag: path
-            attrs:
-              d: '{{ I[''rocket''] }}'
-        - type: text
-          props:
-            value: New environment
+          class: k-sec
       - type: element
         props:
           tag: a
@@ -386,41 +375,6 @@ root:
         props:
           tag: a
         attrs:
-          href: /targets
-          title: Targets
-          aria-current: '{{ nav == ''targets'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''targets'' ? ''on'' : '''' }}'
-        children:
-        - type: element
-          props:
-            tag: svg
-          attrs:
-            width: '18'
-            height: '18'
-            viewBox: 0 0 24 24
-            fill: none
-            stroke: currentColor
-            stroke-width: '1.8'
-            stroke-linecap: round
-            stroke-linejoin: round
-            aria-hidden: 'true'
-          children:
-          - type: element
-            props:
-              tag: path
-            attrs:
-              d: '{{ I[''server''] }}'
-        - type: text
-          props:
-            value: Targets
-        - type: text
-          props:
-            value: '{{ search.targets.length }}'
-            tag: i
-      - type: element
-        props:
-          tag: a
-        attrs:
           href: /registry
           title: Services
           aria-current: '{{ nav == ''registry'' ? ''page'' : ''false'' }}'
@@ -452,6 +406,47 @@ root:
         props:
           tag: a
         attrs:
+          href: /targets
+          title: Targets
+          aria-current: '{{ nav == ''targets'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''targets'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''server''] }}'
+        - type: text
+          props:
+            value: Targets
+        - type: text
+          props:
+            value: '{{ search.targets.length }}'
+            tag: i
+      - type: text
+        props:
+          value: Run
+          tag: div
+        attrs:
+          class: k-sec
+      - type: element
+        props:
+          tag: a
+        attrs:
           href: /activity
           title: Activity
           aria-current: '{{ nav == ''jobs'' ? ''page'' : ''false'' }}'
@@ -479,6 +474,12 @@ root:
         - type: text
           props:
             value: Activity
+      - type: text
+        props:
+          value: Settings
+          tag: div
+        attrs:
+          class: k-sec
       - type: element
         props:
           tag: a
@@ -752,10 +753,10 @@ root:
       children:
       - type: ui-command-item
         props:
-          label: Overview
+          label: Home
           href: /
           icon: grid
-          keywords: ''
+          keywords: overview dashboard getting started
       - type: ui-command-item
         props:
           label: New environment
@@ -796,6 +797,18 @@ root:
       props:
         heading: Create
       children:
+      - type: ui-command-item
+        props:
+          label: Create a workload
+          href: /workloads/new
+          icon: add
+          keywords: new workload services
+      - type: ui-command-item
+        props:
+          label: Set a secret or value
+          href: /secrets/new
+          icon: add
+          keywords: env secret password key
       - type: ui-command-item
         props:
           label: Attach a target

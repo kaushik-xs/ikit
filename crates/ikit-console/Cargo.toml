@@ -13,11 +13,12 @@ anyhow.workspace = true
 axum = { workspace = true, features = ["json", "query", "form", "tokio", "http1", "macros", "original-uri", "matched-path", "tower-log", "tracing"] }
 chrono.workspace = true
 include_dir = "0.7"
-irender-chart-kit = "0.10"
-irender-core = "0.10"
-irender-html = "0.10"
-irender-icon-kit = "0.10"
-irender-ui-kit = "0.10"
+irender-chart-kit = "0.14"
+irender-core = "0.14"
+irender-html = "0.14"
+irender-icon-kit = "0.14"
+irender-ui-kit = "0.14"
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true

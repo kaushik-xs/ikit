@@ -20,28 +20,42 @@ root:
         - { type: ui-button, props: { label: New environment, icon: "space:rocket", href: /new } }
     - type: ui-card
       children:
-        - type: ui-data-table
-          props: { rows: "{{ workloads }}", rowKey: name, search: "Filter by name, org, env or target", pageSize: 25, title: Environments, emptyText: "Nothing here yet: create an environment." }
+        - type: if
+          props: { when: "{{ !workloads || workloads.length == 0 }}" }
           children:
-            - type: ui-data-table-column
-              props: { field: status, label: Status, filter: select, width: 130 }
-              children: [ { type: ui-status-badge, props: { status: "{{ row.status }}", tones: { Applied: success, Draft: neutral, Failed: danger, Destroyed: warning } } } ]
-            - type: ui-data-table-column
-              props: { field: name, label: Name }
-              children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.href }}" }, style: { font-weight: 500, color: $color.primary }, children: [ { type: text, props: { value: "{{ row.name }}" } } ] } ]
-            - { type: ui-data-table-column, props: { field: org, label: Org, filter: select } }
-            - { type: ui-data-table-column, props: { field: env, label: Env, filter: select } }
-            - { type: ui-data-table-column, props: { field: target, label: Target, filter: select } }
-            - { type: ui-data-table-column, props: { field: updated, label: Last change } }
-            - type: ui-data-table-column
-              props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+            - type: ui-empty
+              props: { illustration: no-data, title: No environments yet, description: "Create a workload and pick its services, or bring a whole environment up in one go." }
               children:
-                - type: ui-dropdown-menu
-                  props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                - type: element
+                  style: { display: flex, gap: 10, flex-wrap: wrap, justify-content: center }
                   children:
-                    - { type: ui-menu-item, props: { label: Open, href: "{{ row.href }}" } }
-                    - { type: ui-menu-separator }
-                    - { type: include, props: { name: act-item, with: { label: Plan, action: plan } } }
-                    - { type: include, props: { name: act-item, with: { label: Deploy, action: apply } } }
-                    - { type: include, props: { name: act-item, with: { label: Check status, action: status } } }
-                    - { type: include, props: { name: act-item, with: { label: Redeploy (force), action: redeploy } } }
+                    - { type: ui-button, props: { label: Create a workload, href: /workloads/new } }
+                    - { type: ui-button, props: { label: New environment (guided), variant: outline, href: /new } }
+        - type: if
+          props: { when: "{{ workloads.length > 0 }}" }
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ workloads }}", rowKey: name, search: "Filter by name, org, env or target", pageSize: 25, title: Environments, emptyText: "Nothing here yet: create an environment." }
+              children:
+                - type: ui-data-table-column
+                  props: { field: status, label: Status, filter: select, width: 130 }
+                  children: [ { type: ui-status-badge, props: { status: "{{ row.status }}", tones: { Applied: success, Draft: neutral, Failed: danger, Destroyed: warning } } } ]
+                - type: ui-data-table-column
+                  props: { field: name, label: Name }
+                  children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.href }}" }, style: { font-weight: 500, color: $color.primary }, children: [ { type: text, props: { value: "{{ row.name }}" } } ] } ]
+                - { type: ui-data-table-column, props: { field: org, label: Org, filter: select } }
+                - { type: ui-data-table-column, props: { field: env, label: Env, filter: select } }
+                - { type: ui-data-table-column, props: { field: target, label: Target, filter: select } }
+                - { type: ui-data-table-column, props: { field: updated, label: Last change } }
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - { type: ui-menu-item, props: { label: Open, href: "{{ row.href }}" } }
+                        - { type: ui-menu-separator }
+                        - { type: include, props: { name: act-item, with: { label: Plan, action: plan } } }
+                        - { type: include, props: { name: act-item, with: { label: Deploy, action: apply } } }
+                        - { type: include, props: { name: act-item, with: { label: Check status, action: status } } }
+                        - { type: include, props: { name: act-item, with: { label: Redeploy (force), action: redeploy } } }

@@ -243,7 +243,7 @@ async fn pick_service(ctx: &Ctx, app: &App, wl: &str) -> anyhow::Result<String> 
         .map(|s| s.name)
         .collect();
     if names.is_empty() {
-        bail!("{wl} has no services; add some with `ikit sg add`");
+        bail!("{wl} has no services; add some with `ikit svc add`");
     }
     if !ctx.interactive {
         bail!("pass the service to route: `ikit route add <service> --host <domain>`");

@@ -36,16 +36,25 @@ problem.
 
 ## What's in it
 
+The sidebar is grouped by what you do: **Home**; **Build** (Environments, Services, Targets);
+**Run** (Activity); **Settings** (Orgs). Everything that creates something is in the top bar's
+**+ Create** menu and in search.
+
 | Page | Does |
 |---|---|
-| **Top bar** | Org switcher, search (Ctrl+K), one line saying whether anything needs you, running jobs, **New environment** |
-| **Overview** | What's wrong first, in a sentence, with a button that fixes it. A live map of how things connect, status, this machine's CPU / memory / disk (24 h trend, only while the console runs), services, events, environments, and **Ask**: answers from what ikit knows (no AI, nothing leaves the machine) |
+| **Top bar** | Org switcher, search (Ctrl+K), one line saying whether anything needs you, running jobs, **+ Create** (quick actions: New environment, Create a workload, Set a secret or value, Attach a target, Import a registry, Create an org) |
+| **Home** | **Getting started** until the org has something deployed: create an org → attach a target → import the registry → create a workload → add services and their secrets → deploy, the next step highlighted with its button. Then what's wrong first, in a sentence, with a button that fixes it. A live map of how things connect, status, this machine's CPU / memory / disk (24 h trend, only while the console runs), services, events, environments, and **Ask**: answers from what ikit knows (no AI, nothing leaves the machine) |
 | **New environment** | Three answers (name, where, who opens it) beside a ready check; the rest is worked out (below) |
 | **Building** | A launch, live: the map lights up as parts start. At the end: link, login, password. On failure: one sentence, **Retry from here** or **Undo** |
-| **Environments** | Every org's workloads. One's page: Summary, Services, Network, Secrets, Hooks, Activity, Settings (Destroy, Remove; both need the name typed) |
+| **Environments** | Every org's workloads. One's page: Summary, Services (Add services; per service Edit, Change env values, Remove), Network, Secrets, Hooks, Activity, Settings (Destroy, Remove; both need the name typed) |
 | **Connect** | Points an app at a platform on the same machine (gateway, key, seed) and deploys |
 | **Logs** | A service's log, live (environments on this machine) |
-| **Targets**, **Services**, **Orgs**, **Activity** | Machines, the registry, orgs, every job with its log |
+| **Create a workload** (`/workloads/new`) | Where (env, target) and what (services, by group), then only the values those services and what they depend on need (secrets go to ikit as `IKIT_SECRET_*`), then review: create, and deploy if asked. Runs `wl create`, `sg add` per group (data, platform, app), and `plan` / `apply` |
+| **Add services** (`/services/new`) | Pick a workload and one or more registry services (the ones it already runs are marked), optionally one group for all of them, then only the values they and their missing dependencies need, then review: add, and deploy if asked. Runs `svc add … --with-deps` and `plan` / `apply` |
+| **Edit a service** (`/services/edit`) | Move a service to another group and/or switch its version constraint (its range, `latest`, `^N` per major, or a pinned version), and deploy if asked. Runs `svc edit` and `apply`. Reached from the ⋯ menu of a service on the workload page |
+| **Set a secret or value** (`/secrets/new`) | Every setting of a workload's services with whether it's set; set, generate or unset one (`svc set`), and deploy so it takes effect |
+| **Targets**, **Services**, **Orgs**, **Activity** | Machines, the registry, orgs, every job with its log. Empty ones say what to do first |
+| **Delete** (`/delete`) | Every row's ⋯ menu has one: an org, a target (detached, the machine isn't touched), a registry service or version, a workload's service, group, route or hook. Says what goes and what stays, lists what still uses it (and then can't be confirmed), warns when other services depend on one, and asks for the name typed back |
 
 ### New environment
 
@@ -88,6 +97,14 @@ groups are removed first, as `env-up.sh --reset` does.
 Secrets you type (SMTP password, S3 secret, ghcr token) go to ikit as `IKIT_SECRET_*` /
 `IKIT_REGISTRY_PASSWORD` environment variables, never as arguments, and are masked in the
 log, as are the gateway key and the VAPID private key.
+
+## Speed
+
+- iRender's runtime, the kits' scripts and CSS and the theme are linked files under `/irender/`
+  (named by their content, cached for good), so a page is its markup and state: 3–5× smaller.
+- Reads from ikit are kept for 8 seconds (an org with remote state can take most of a second
+  per read). Anything the console runs clears them, so a change shows at once.
+- A bar runs across the top while the next page is built.
 
 ## Safety
 

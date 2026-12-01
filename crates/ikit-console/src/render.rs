@@ -18,6 +18,15 @@ use std::sync::Arc;
 
 static EMBEDDED: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui");
 
+/// A bar across the top while the next page loads: every page is built from ikit calls on
+/// the server, so a click can take a moment. It starts when the page is being left (a link,
+/// a form's navigate action, the org switch) and goes when a page is shown again (also
+/// from the back-forward cache).
+const LOADER: &str = r#"<div id="k-load" aria-hidden="true"></div><script>(()=>{const b=document.getElementById('k-load');const go=()=>b.classList.add('on');const stop=()=>b.classList.remove('on');addEventListener('beforeunload',go);addEventListener('pagehide',stop);addEventListener('pageshow',stop);document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href]');if(!a||e.defaultPrevented||e.button||e.metaKey||e.ctrlKey||e.shiftKey||a.target==='_blank'||a.hasAttribute('download'))return;const u=new URL(a.href,location.href);if(u.origin!==location.origin||(u.pathname===location.pathname&&u.search===location.search&&u.hash))return;go()},true)})()</script>"#;
+
+/// Where pages link iRender's scripts, styles and theme (`Ui::asset`).
+pub const ASSETS: &str = "/irender/";
+
 /// The UI files: built in, or a folder.
 #[derive(Clone)]
 pub struct Files(Option<PathBuf>);
@@ -94,11 +103,22 @@ impl Ui {
         files
             .read("layout.yaml")
             .context("the UI folder has no layout.yaml (check IKIT_CONSOLE_UI)")?;
-        let mut engine = Engine::new();
+        // Pages link the runtime, the kits' scripts and CSS and the theme as files under
+        // /irender/ (`asset`), which the browser caches, instead of carrying them each time.
+        let mut engine = Engine {
+            assets: Some(ASSETS.into()),
+            ..Engine::new()
+        };
         irender_ui_kit::register(&mut engine.registry);
         irender_icon_kit::register(&mut engine.registry);
         // `ui-live-data` (the job page's polling) is in the chart kit.
         irender_chart_kit::register(&mut engine.registry);
+        // Every page has the layout's theme, so it can be a file too.
+        let mut layout = parse(&files, "layout.yaml")?;
+        irender_ui_kit::apply_theme(&mut layout);
+        let theme =
+            irender_core::Theme::resolve(&layout.theme, &mut irender_core::Diagnostics::default());
+        engine.registry.theme("theme", &theme);
         Ok(Ui {
             files,
             engine: Arc::new(engine),
@@ -148,7 +168,8 @@ impl Ui {
             .render(&ir, &data)
             .map_err(|e| anyhow!("rendering {screen}: {e}"))?;
         let html = page.document(&format!("{title} · ikit console"));
-        Ok(html.replacen("<head>", "<head><link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"/console.css\">", 1))
+        let html = html.replacen("<head>", "<head><link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"/console.css\">", 1);
+        Ok(html.replacen("<body>", &format!("<body>{LOADER}"), 1))
     }
 
     pub async fn page(&self, screen: &str, nav: &str, title: &str, data: Json) -> Response {
@@ -166,6 +187,25 @@ impl Ui {
             Ok(Ok(html)) => Html(html).into_response(),
             Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        }
+    }
+
+    /// A file pages link under [`ASSETS`]. Its name has a hash of its content, so it is
+    /// cached for good.
+    pub fn asset(&self, file: &str) -> Response {
+        match self.engine.asset(file) {
+            Some(a) => (
+                [
+                    (axum::http::header::CONTENT_TYPE, a.content_type()),
+                    (
+                        axum::http::header::CACHE_CONTROL,
+                        "public, max-age=31536000, immutable",
+                    ),
+                ],
+                a.text().to_string(),
+            )
+                .into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
         }
     }
 

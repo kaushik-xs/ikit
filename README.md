@@ -54,8 +54,13 @@ ikit target test laptop
 ikit wl create --env dev --target laptop           # creates and selects wl-acme-dev-001
 ikit wl list --all-orgs
 ikit wl use gx-uat-001                             # also switches to org globex
-ikit sg add data                                   # interactive picker
+ikit svc add postgres@16                           # one service, in its registry category's group
+ikit svc add orders-api@^1 redis --with-deps       # several at once; --group app puts them all in one group
+ikit svc add postgres@16 --name reports-db         # a second postgres under its own name
+ikit sg add data                                   # interactive picker for one group
 ikit sg add app --services 'orders-api@^1' --with-deps --set orders-api.LOG_LEVEL=debug
+ikit svc edit postgres --group platform --to '^17' POSTGRES_DB=orders  # all checked first, then saved
+ikit svc rm redis worker                           # one or several; `ikit sg rm <group>` for a whole group
 ikit svc upgrade postgres --to '^17'
 ikit svc publish orders-api 8080:8080             # host:container, on every interface
 ikit svc publish postgres 127.0.0.1:5432:5432      # bind:host:container, this host only
@@ -338,7 +343,7 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   path routes is wrapped in an `if_not` guard, so its directives and snippet only apply to
   requests that no path route takes.
 - `route auto on` keeps a route for every service in the chosen groups that has a registry port
-  named `http` (or `--port-name`); routes follow `sg add`, `svc rm` and `svc upgrade`, and one
+  named `http` (or `--port-name`); routes follow `svc add`, `sg add`, `svc edit`, `svc rm` and `svc upgrade`, and one
   removed by hand is not added back. `edge.auto_routes` in `config.yaml` turns this on for new
   workloads. Manual routes always win.
 - `plan` shows site changes next to the Compose changes, and warns about domains that do not
@@ -483,8 +488,9 @@ See [docs/scripts.md](docs/scripts.md) for the full design and examples.
 `target_list`, `registry_list`, `registry_show`, `registry_outdated`, `hook_list`, `deploy_plan`,
 `deploy_status`, `deploy_drift`, `workload_runs`, `route_list`. Prompts: `diagnose_workload`,
 `plan_upgrades` and `review_plan`. Definition tools (`workload_create`, `service_add`,
-`service_set_env`, `service_publish`, `hook_add_sql`, `route_add`, `route_remove`) and deploy tools (`deploy_apply`, `deploy_destroy`) only work
-where `orgs/<org>/mcp.yaml` allows them:
+`service_edit`, `service_remove`, `service_set_env`, `service_publish`, `hook_add_sql`, `route_add`, `route_remove`) and deploy tools (`deploy_apply`, `deploy_destroy`) only work
+where `orgs/<org>/mcp.yaml` allows them. `service_remove` and `deploy_destroy` return a
+confirmation token first, which the user must approve:
 
 ```yaml
 mutate: true

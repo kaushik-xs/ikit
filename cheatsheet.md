@@ -70,15 +70,17 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 
 | Cmd | Use | When |
 |---|---|---|
-| `sg add <group> [--services 'x@^1' --with-deps --set]` | Adds services to the app, platform or data group | Building the workload |
+| `svc add <svc[@c]>... [--group --name --with-deps --set]` | Adds one or many services, each in its registry category's group unless `--group`; `--name` runs a second copy | Building the workload |
+| `sg add <group> [--services 'x@^1' --with-deps --set]` | Adds services to the app, platform or data group | Building one group, or picking interactively |
 | `sg list` / `rm` | Inspect or drop a group | |
 | `svc list` / `show [--resolved]` | Services and env schema; `--resolved` shows final values of references | Checking what a container actually gets |
+| `svc edit <svc> [--group --to K=V --secret --unset --generate]` | Moves group, switches version and changes env in one checked step | Any change to a service |
 | `svc set <svc> K=V [--generate VAR]` | Env values; generate or rotate a secret | Config change |
 | `svc upgrade <svc> [--to '^17']` | Bump the version | After `registry sync` |
 | `svc deploy <svc> --version 1.4.0 [--image --digest]` | Register, pin, apply one exact version; rolls back on failure | UAT and prod releases (see `docs/deploy-triggers.md`) |
 | `svc publish <svc> 8080:8080 \| --auto` | Expose ports on the host | Direct access without the proxy |
 | `svc secret show <svc> <KEY>` | Print one secret value in clear text | Debugging creds |
-| `svc rm` | Remove a service | Then run `res rm` for any orphaned resources |
+| `svc rm <svc>...` | Remove one or several services | Then run `res rm` for any orphaned resources |
 
 ## 7. Resources (buckets and queues), optional
 

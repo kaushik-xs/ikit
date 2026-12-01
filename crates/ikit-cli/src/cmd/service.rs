@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, bail};
 use clap::Subcommand;
-use ikit_core::{PortRequest, ServiceInstance, VersionConstraint};
+use ikit_app::ServiceEdit;
+use ikit_core::{
+    Category, Dependency, PortRequest, ServiceInstance, ServiceSpec, VersionConstraint,
+};
 use inquire::{Password, PasswordDisplayMode};
 
 use crate::output::{Output, print_json, table};
@@ -13,6 +16,60 @@ pub enum ServiceCmd {
     /// List the workload's services.
     #[command(alias = "ls")]
     List,
+    /// Add registry services to the workload, one or many at once. Each goes into the group
+    /// of its registry category unless --group says otherwise; without services, pick them
+    /// interactively. Takes effect on the next `ikit apply`.
+    ///
+    /// e.g. `ikit svc add postgres@16`, `ikit svc add orders-api@^1.4 redis --group app`,
+    /// `ikit svc add postgres@16 --name reports-db`.
+    Add {
+        /// SERVICE[@CONSTRAINT], space or comma separated, e.g. postgres@16 redis. Constraints:
+        /// latest, 1.4.2, 16, ^1.4.
+        #[arg(value_delimiter = ',')]
+        services: Vec<Dependency>,
+        /// Group for all of them: app, platform or data (default: each one's registry
+        /// category).
+        #[arg(long, short)]
+        group: Option<Category>,
+        /// Instance name, to run a registry service under another name or twice (e.g. a
+        /// second postgres). Only with a single service.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Add missing dependencies without asking.
+        #[arg(long)]
+        with_deps: bool,
+        /// Env value: SERVICE.KEY=VALUE (repeatable), SERVICE being the instance name.
+        /// Secrets come from prompts or IKIT_SECRET_<SERVICE>_<KEY>.
+        #[arg(long = "set", value_name = "SERVICE.KEY=VALUE")]
+        set: Vec<String>,
+    },
+    /// Change a service: move it to another group, switch its version constraint, and set,
+    /// unset or generate env values, all in one step. Everything is checked against the
+    /// result first, so a failed edit changes nothing. Takes effect on the next
+    /// `ikit apply`.
+    ///
+    /// e.g. `ikit svc edit postgres --group platform --to ^17 POSTGRES_DB=orders`.
+    Edit {
+        name: String,
+        /// Move it to this group: app, platform or data. Its container joins that group's
+        /// network, so the next apply recreates it.
+        #[arg(long, short)]
+        group: Option<Category>,
+        /// New version constraint, e.g. ^17 or 17.2.0; the newest matching version is used.
+        #[arg(long, value_name = "CONSTRAINT")]
+        to: Option<VersionConstraint>,
+        /// KEY=VALUE for non-secret vars.
+        values: Vec<String>,
+        /// Secret var to set; prompts, or reads IKIT_SECRET_<SERVICE>_<KEY> (repeatable).
+        #[arg(long = "secret", value_name = "KEY")]
+        secrets: Vec<String>,
+        /// Var to unset (repeatable).
+        #[arg(long = "unset", value_name = "KEY")]
+        unset: Vec<String>,
+        /// Generate (or regenerate) a secret the registry marks `generate:` (repeatable).
+        #[arg(long = "generate", value_name = "KEY")]
+        generate: Vec<String>,
+    },
     /// Show one service with its env schema.
     Show {
         name: String,
@@ -92,7 +149,8 @@ pub enum ServiceCmd {
         #[arg(long = "remove", value_name = "HOST_PORT")]
         remove: Vec<u16>,
     },
-    /// Remove services and their keychain secrets.
+    /// Remove one or more services and their keychain secrets, e.g. `ikit svc rm redis
+    /// worker`. `ikit sg rm <group>` removes a whole group.
     #[command(alias = "remove")]
     Rm {
         #[arg(required = true)]
@@ -131,12 +189,96 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                 return print_json(&services);
             }
             if services.is_empty() {
-                println!(
-                    "{wl} has no services yet. Add some with `ikit sg add <app|platform|data>`."
-                );
+                println!("{wl} has no services yet. Add some with `ikit svc add <service>`.");
             } else {
                 print_table(&services);
             }
+        }
+        ServiceCmd::Add {
+            services,
+            group,
+            name,
+            with_deps,
+            set,
+        } => {
+            if name.is_some() && services.len() != 1 {
+                bail!("--name renames one service; add the others with their own `ikit svc add`");
+            }
+            let picked = if !services.is_empty() {
+                services
+            } else if ctx.interactive {
+                super::group::pick_services(&app, group).await?
+            } else {
+                bail!("name the services to add, e.g. `ikit svc add postgres@16 redis`");
+            };
+            let wanted = picked
+                .into_iter()
+                .map(|dep| super::group::Wanted {
+                    dep,
+                    name: name.clone(),
+                    group,
+                })
+                .collect();
+            super::group::add(ctx, &app, &wl, wanted, with_deps, set).await?;
+        }
+        ServiceCmd::Edit {
+            name,
+            group,
+            to,
+            values,
+            secrets,
+            unset,
+            generate,
+        } => {
+            // Secrets are told apart by the schema of the version the service ends up on.
+            let (service, current) = app.service_show(&wl, &name).await?;
+            let spec = match &to {
+                Some(c) => {
+                    app.registry_resolve(&service.registry_service, c)
+                        .await?
+                        .1
+                        .spec
+                }
+                None => current.spec,
+            };
+            let set = env_values(ctx, &name, &spec, &values, &secrets)?;
+            let edit = ServiceEdit {
+                group,
+                constraint: to,
+                set,
+                unset,
+                generate,
+            };
+            if edit.is_empty() {
+                bail!(
+                    "nothing to change: pass --group, --to, KEY=VALUE, --secret, --unset or --generate"
+                );
+            }
+            let edited = app.service_edit(&wl, &name, edit).await?;
+            if ctx.output == Output::Json {
+                return print_json(&edited);
+            }
+            let svc = &edited.service;
+            if svc.group != edited.previous_group {
+                println!(
+                    "Moved {name} from the {} group to {}; the next apply recreates its container on that group's network.",
+                    edited.previous_group, svc.group
+                );
+            }
+            if svc.version != edited.previous_version {
+                println!(
+                    "{name}: {} → {} ({}).",
+                    edited.previous_version, svc.version, svc.image
+                );
+            }
+            print_table(std::slice::from_ref(svc));
+            if svc.deprecated {
+                warn(format!(
+                    "{}@{} is deprecated",
+                    svc.registry_service, svc.version
+                ));
+            }
+            println!("Run `ikit apply` to make it take effect.");
         }
         ServiceCmd::Show { name, resolved } => {
             let (service, version) = app.service_show(&wl, &name).await?;
@@ -262,30 +404,8 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
             unset,
             generate,
         } => {
-            let mut set = BTreeMap::new();
-            for v in &values {
-                let (k, v) = parse_assignment(v)?;
-                set.insert(k, v);
-            }
             let (_, version) = app.service_show(&wl, &name).await?;
-            for k in set.keys() {
-                if version.spec.env_var(k).is_some_and(|e| e.secret) {
-                    bail!("{k} is a secret; use --secret {k}");
-                }
-            }
-            for k in &secrets {
-                if !version.spec.env_var(k).is_some_and(|e| e.secret) {
-                    bail!("{k} is not a secret env var of {name}; pass it as {k}=VALUE");
-                }
-                let value = match std::env::var(secret_env_name(&name, k)) {
-                    Ok(v) => v,
-                    Err(_) if ctx.interactive => Password::new(&format!("{name}.{k}:"))
-                        .with_display_mode(PasswordDisplayMode::Masked)
-                        .prompt()?,
-                    Err(_) => bail!("set {} or run interactively", secret_env_name(&name, k)),
-                };
-                set.insert(k.clone(), value);
-            }
+            let set = env_values(ctx, &name, &version.spec, &values, &secrets)?;
             let svc = app
                 .service_set_env_generating(&wl, &name, set, &unset, &generate)
                 .await?;
@@ -376,6 +496,40 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// `KEY=VALUE` arguments and `--secret KEY`s as one map, checked against `spec`: a secret
+/// must come through `--secret` (from `IKIT_SECRET_<SERVICE>_<KEY>` or a masked prompt), so
+/// its value never sits on a command line.
+fn env_values(
+    ctx: &Ctx,
+    name: &str,
+    spec: &ServiceSpec,
+    values: &[String],
+    secrets: &[String],
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut set = BTreeMap::new();
+    for v in values {
+        let (k, v) = parse_assignment(v)?;
+        if spec.env_var(&k).is_some_and(|e| e.secret) {
+            bail!("{k} is a secret; use --secret {k}");
+        }
+        set.insert(k, v);
+    }
+    for k in secrets {
+        if !spec.env_var(k).is_some_and(|e| e.secret) {
+            bail!("{k} is not a secret env var of {name}; pass it as {k}=VALUE");
+        }
+        let value = match std::env::var(secret_env_name(name, k)) {
+            Ok(v) => v,
+            Err(_) if ctx.interactive => Password::new(&format!("{name}.{k}:"))
+                .with_display_mode(PasswordDisplayMode::Masked)
+                .prompt()?,
+            Err(_) => bail!("set {} or run interactively", secret_env_name(name, k)),
+        };
+        set.insert(k.clone(), value);
+    }
+    Ok(set)
 }
 
 /// The service's environment as rendered into the compose file (references resolved).

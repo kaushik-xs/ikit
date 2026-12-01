@@ -1247,6 +1247,32 @@ Manage individual services in a workload
 
 List the workload's services
 
+### `ikit svc add`
+
+Add registry services to the workload, one or many at once. Each goes into the group of its registry category unless --group says otherwise; without services, pick them interactively. Takes effect on the next `ikit apply`.
+
+e.g. `ikit svc add postgres@16`, `ikit svc add orders-api@^1.4 redis --group app`, `ikit svc add postgres@16 --name reports-db`.
+
+- `<SERVICES>` SERVICE[@CONSTRAINT], space or comma separated, e.g. postgres@16 redis. Constraints: latest, 1.4.2, 16, ^1.4
+- `-g`, `--group` Group for all of them: app, platform or data (default: each one's registry category)
+- `--name` Instance name, to run a registry service under another name or twice (e.g. a second postgres). Only with a single service
+- `--with-deps` Add missing dependencies without asking
+- `--set` Env value: SERVICE.KEY=VALUE (repeatable), SERVICE being the instance name. Secrets come from prompts or IKIT_SECRET_<SERVICE>_<KEY>
+
+### `ikit svc edit`
+
+Change a service: move it to another group, switch its version constraint, and set, unset or generate env values, all in one step. Everything is checked against the result first, so a failed edit changes nothing. Takes effect on the next `ikit apply`.
+
+e.g. `ikit svc edit postgres --group platform --to ^17 POSTGRES_DB=orders`.
+
+- `<NAME>`
+- `-g`, `--group` Move it to this group: app, platform or data. Its container joins that group's network, so the next apply recreates it
+- `--to` New version constraint, e.g. ^17 or 17.2.0; the newest matching version is used
+- `<VALUES>` KEY=VALUE for non-secret vars
+- `--secret` Secret var to set; prompts, or reads IKIT_SECRET_<SERVICE>_<KEY> (repeatable)
+- `--unset` Var to unset (repeatable)
+- `--generate` Generate (or regenerate) a secret the registry marks `generate:` (repeatable)
+
 ### `ikit svc show`
 
 Show one service with its env schema
@@ -1297,7 +1323,7 @@ Give only the container port (`80`, or `127.0.0.1::5432` for one address) and ik
 
 ### `ikit svc rm`
 
-Remove services and their keychain secrets
+Remove one or more services and their keychain secrets, e.g. `ikit svc rm redis worker`. `ikit sg rm <group>` removes a whole group
 
 - `<NAMES>`
 - `-y`, `--yes`

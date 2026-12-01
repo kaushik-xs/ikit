@@ -124,7 +124,9 @@ impl Command {
             },
             Command::Service(c) => match c {
                 ServiceCmd::List | ServiceCmd::Show { .. } | ServiceCmd::Secret(_) => Read,
-                ServiceCmd::Upgrade { .. }
+                ServiceCmd::Add { .. }
+                | ServiceCmd::Edit { .. }
+                | ServiceCmd::Upgrade { .. }
                 | ServiceCmd::Deploy { .. }
                 | ServiceCmd::Set { .. }
                 | ServiceCmd::Publish { .. }

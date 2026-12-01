@@ -1,0 +1,236 @@
+# Add services to a workload (`ikit svc add … --with-deps`), one or many at once. Two parts,
+# like Create workload, because what is asked for depends on what was picked:
+#  1. Which workload, which services and (optionally) which group; Continue posts the picks
+#     to /api/services/values, which answers with this page's address for them.
+#  2. (`chosen` set) Values and Review, asked for only the services picked and the
+#     dependencies the workload lacks; Add posts to /api/services.
+# Values go in fixed state keys v0…v15 (state keys are top-level only); `needs[i]` says
+# which service and variable slot i is for, and the server reads them in the same order.
+# Data: org, orgOptions, wl, wlOptions, groupOptions, group, services [{ name, label,
+# category, description, version, needs, present }], and in part 2 chosen [{ name, label,
+# category, group, added }], needs [{ service, key, secret, description }], servicesCsv,
+# depsAdded.
+version: 1
+state:
+  pickWl: '{{ wl }}'
+  picked: []
+  pickGroup: '{{ group }}'
+  step: values
+  furthest: null
+  deploy: false
+  v0: ''
+  v1: ''
+  v2: ''
+  v3: ''
+  v4: ''
+  v5: ''
+  v6: ''
+  v7: ''
+  v8: ''
+  v9: ''
+  v10: ''
+  v11: ''
+  v12: ''
+  v13: ''
+  v14: ''
+  v15: ''
+fragments:
+  # A service to pick: a card that toggles it in `picked`. One the workload already runs
+  # shows, but can't be picked (a second one needs `ikit svc add <svc> --name <name>`).
+  pick-card:
+    type: stack
+    props: { gap: 0 }
+    style: { display: contents }
+    children:
+      - type: if
+        props: { when: "{{ !s.present }}" }
+        children:
+          - type: element
+            props: { tag: button }
+            attrs:
+              type: button
+              class: "{{ includes(picked, s.name) ? 'k-opt on' : 'k-opt' }}"
+              aria-pressed: "{{ includes(picked, s.name) }}"
+            on:
+              click:
+                - { action: set_state, key: picked, value: "{{ toggle(picked, s.name) }}" }
+            children:
+              - { type: text, props: { value: "{{ s.label }}", tag: b } }
+              - { type: text, props: { value: "{{ s.description == '' ? s.name : s.description }}", tag: small } }
+              - { type: text, props: { value: "{{ s.version + (s.needs.length > 0 ? ' · asks for ' + s.needs.length + ' value' + (s.needs.length == 1 ? '' : 's') : '') }}", tag: small } }
+      - type: if
+        props: { when: "{{ s.present }}" }
+        children:
+          - type: element
+            attrs: { class: k-opt, title: "Already in this workload" }
+            style: { opacity: 0.5, cursor: default }
+            children:
+              - { type: text, props: { value: "{{ s.label }}", tag: b } }
+              - { type: text, props: { value: "Already in {{ wl }}", tag: small } }
+  pick-group:
+    type: stack
+    props: { gap: 0 }
+    children:
+      - { type: text, props: { value: "{{ heading }}", tag: div }, attrs: { class: k-cat } }
+      - type: element
+        attrs: { class: k-pick }
+        children:
+          - type: list
+            props: { items: "{{ services }}", as: s }
+            style: { display: contents }
+            children:
+              - type: if
+                props: { when: "{{ s.category == cat }}" }
+                children: [ { type: include, props: { name: pick-card } } ]
+  # One value a picked service needs, in state key `slot`.
+  need-slot:
+    type: if
+    props: { when: "{{ needs.length > i }}" }
+    children:
+      - type: ui-field
+        props:
+          label: "{{ needs[i].service + ' · ' + needs[i].key + (needs[i].secret ? ' (secret)' : '') }}"
+          description: "{{ needs[i].description == '' ? (needs[i].secret ? 'Kept in the keychain, never shown again.' : 'Required by the service.') : needs[i].description }}"
+        children:
+          - type: ui-input
+            props: { bind: "{{ slot }}", type: "{{ needs[i].secret ? 'password' : 'text' }}", placeholder: "{{ needs[i].secret ? '••••••••' : needs[i].key }}" }
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - type: ui-breadcrumb
+      props: { items: [ { label: Environments, href: /workloads }, { label: "{{ wl ? wl : 'Workload' }}", href: "{{ wl ? '/workloads/' + wl + '?org=' + org : '/workloads' }}" }, { label: Add services } ] }
+    - { type: include, props: { name: head-text, with: { title: Add services, text: "Add one service or several to a workload. What they depend on is added with them; you'll only be asked for the values they need." } } }
+
+    # ── No workload to add to yet.
+    - type: if
+      props: { when: "{{ wlOptions.length == 0 }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: ui-empty
+              props: { illustration: empty-inbox, title: "No workloads in {{ org }} yet", description: "Services belong to a workload. Create one first." }
+              children:
+                - { type: ui-button, props: { label: Create a workload, href: "{{ '/workloads/new?org=' + org }}" } }
+
+    # ── Part 1: where and what.
+    - type: if
+      props: { when: "{{ wlOptions.length > 0 && !chosen }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: element
+                  style: { display: grid, gap: 16, grid-template-columns: "1fr 1fr", "@media (max-width: 700px)": { grid-template-columns: "1fr" } }
+                  children:
+                    - type: ui-field
+                      props: { label: Workload }
+                      children:
+                        - type: ui-select
+                          props: { options: "{{ wlOptions }}", bind: pickWl }
+                          on: { change: { action: navigate, url: "/services/new?org={{ org }}&wl={{ pickWl }}" } }
+                    - type: ui-field
+                      props: { label: Group, description: "Where the picked services go. Dependencies always go in their own category's group." }
+                      children: [ { type: ui-select, props: { options: "{{ groupOptions }}", bind: pickGroup } } ]
+                - type: if
+                  props: { when: "{{ services.length == 0 }}" }
+                  children:
+                    - type: ui-empty
+                      props: { illustration: no-results, title: The registry is empty, description: "Import the services you deploy first." }
+                      children: [ { type: ui-button, props: { label: Import a registry, href: "{{ '/registry/import?org=' + org }}" } } ]
+                - { type: include, props: { name: pick-group, with: { heading: Apps, cat: app } } }
+                - { type: include, props: { name: pick-group, with: { heading: Platform, cat: platform } } }
+                - { type: include, props: { name: pick-group, with: { heading: Data, cat: data } } }
+                - type: ui-button
+                  props: { label: "{{ picked.length == 0 ? 'Pick services' : 'Continue with ' + picked.length + ' service' + (picked.length == 1 ? '' : 's') }}", disabled: "{{ picked.length == 0 }}" }
+                  style: { align-self: flex-end }
+                  on:
+                    click:
+                      - { action: submit, endpoint: /api/services/values, body: { org: "{{ org }}", wl: "{{ pickWl }}", group: "{{ pickGroup }}", services: "{{ picked }}" }, into: resp }
+                      - { action: navigate, url: "{{ resp.url ? resp.url : '#notice' }}" }
+
+    # ── Part 2: values and review.
+    - type: if
+      props: { when: "{{ chosen }}" }
+      children:
+        - type: element
+          style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+          children:
+            - type: ui-card
+              children:
+                - type: ui-stepper
+                  props: { bind: step, bindFurthest: furthest, finishLabel: "{{ deploy ? 'Add and deploy' : 'Add' }}", label: Add services }
+                  on:
+                    finish:
+                      - action: submit
+                        endpoint: /api/services
+                        body: { org: "{{ org }}", wl: "{{ wl }}", group: "{{ group }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}" }
+                        into: resp
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                  children:
+                    - type: ui-step
+                      props: { value: values, label: Values, description: "{{ needs.length == 0 ? 'Nothing to ask' : needs.length + ' to fill in' }}" }
+                      children:
+                        - type: stack
+                          props: { gap: 14 }
+                          style: { padding-top: 12 }
+                          children:
+                            - type: if
+                              props: { when: "{{ needs.length == 0 }}" }
+                              children:
+                                - type: ui-empty
+                                  props: { illustration: all-done, title: Nothing to fill in, description: "These services have defaults for everything, and their passwords are generated. Change any value later with Set a secret or value." }
+                            - type: if
+                              props: { when: "{{ needs.length > 0 }}" }
+                              children:
+                                - { type: text, props: { value: "Secrets go straight to the keychain; they aren't kept by the console or shown in the log." }, attrs: { class: mut } }
+                            - { type: include, props: { name: need-slot, with: { i: 0, slot: v0 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 1, slot: v1 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 2, slot: v2 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 3, slot: v3 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 4, slot: v4 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 5, slot: v5 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 6, slot: v6 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 7, slot: v7 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 8, slot: v8 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 9, slot: v9 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 10, slot: v10 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 11, slot: v11 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 12, slot: v12 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 13, slot: v13 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 14, slot: v14 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 15, slot: v15 } } }
+                    - type: ui-step
+                      props: { value: review, label: Review }
+                      children:
+                        - type: stack
+                          props: { gap: 14 }
+                          style: { padding-top: 12 }
+                          children:
+                            - type: ui-description-list
+                              props: { divided: true }
+                              children:
+                                - { type: ui-description-item, props: { label: Workload, value: "{{ wl }}" } }
+                                - { type: ui-description-item, props: { label: Services, value: "{{ chosen.length + ' (' + depsAdded + ' added as dependencies)' }}" } }
+                            - { type: ui-switch, props: { label: "Deploy when they're added (plan, then apply)", bind: deploy } }
+                            - { type: text, props: { value: "{{ deploy ? 'It starts their containers right away.' : 'They are added to the definition: deploy the workload from its page when you are ready.' }}" }, attrs: { class: mut } }
+            - type: ui-card
+              props: { title: "What's added" }
+              children:
+                - type: element
+                  attrs: { class: k-list }
+                  children:
+                    - type: list
+                      props: { items: "{{ chosen }}", as: p }
+                      style: { display: contents }
+                      children:
+                        - type: element
+                          attrs: { class: k-row }
+                          children:
+                            - { type: text, props: { value: "{{ p.label }}" }, attrs: { class: t } }
+                            - { type: text, props: { value: "{{ p.added ? p.group + ' · dependency' : p.group }}" }, attrs: { class: "r mut" } }
+                - type: ui-button
+                  props: { label: Change, variant: outline, href: "{{ '/services/new?org=' + org + '&wl=' + wl }}" }
+                  style: { margin-top: 12, width: 100% }

@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ikit_core::workload::WorkloadName;
-use ikit_core::{PublishedPort, Run, RunResult, ServiceInstance, Workload, WorkloadStatus};
+use ikit_core::{
+    Category, PublishedPort, Run, RunResult, ServiceInstance, Workload, WorkloadStatus,
+};
 use semver::Version;
 use sqlx::types::Json;
 use sqlx::{SqliteConnection, SqlitePool};
@@ -301,6 +303,46 @@ impl WorkloadRepo for SqliteWorkloads {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn move_service(&self, workload_id: i64, name: &str, group: Category) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let now = Utc::now();
+        let kind = group.as_str();
+        let group_id = sqlx::query_scalar!(
+            r#"INSERT INTO service_groups (workload_id, kind, created_at) VALUES (?, ?, ?)
+               ON CONFLICT (workload_id, kind) DO UPDATE SET kind = excluded.kind
+               RETURNING id AS "id!""#,
+            workload_id,
+            kind,
+            now,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let moved = sqlx::query!(
+            "UPDATE services SET group_id = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
+            group_id,
+            now,
+            workload_id,
+            name,
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if moved == 0 {
+            // Nothing moved: drop the transaction, and with it a group created just now.
+            return Ok(false);
+        }
+        sqlx::query!(
+            "DELETE FROM service_groups
+             WHERE workload_id = ? AND NOT EXISTS (SELECT 1 FROM services WHERE group_id = service_groups.id)",
+            workload_id,
+        )
+        .execute(&mut *tx)
+        .await?;
+        touch(&mut tx, workload_id).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     async fn remove_services(&self, workload_id: i64, names: &[String]) -> Result<u64> {
         let mut tx = self.pool.begin().await?;
         let mut removed = 0;
@@ -580,6 +622,40 @@ mod tests {
             store.registry().usage("postgres").await.unwrap()[0].workload,
             "wl-dev-001"
         );
+
+        // Moving a service takes it to the new group and drops the group it left empty.
+        assert!(
+            store
+                .workloads()
+                .move_service(wl.id, "postgres", Category::Platform)
+                .await
+                .unwrap()
+        );
+        let services = store.workloads().services(wl.id).await.unwrap();
+        assert_eq!(services[0].group, Category::Platform);
+        assert_eq!(services[0].env, env);
+        let groups: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM service_groups WHERE workload_id = ?")
+                .bind(wl.id)
+                .fetch_one(&store.workloads.pool)
+                .await
+                .unwrap();
+        assert_eq!(groups, 1);
+        // An unknown name moves nothing and leaves no empty group behind.
+        assert!(
+            !store
+                .workloads()
+                .move_service(wl.id, "nope", Category::App)
+                .await
+                .unwrap()
+        );
+        let groups: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM service_groups WHERE workload_id = ?")
+                .bind(wl.id)
+                .fetch_one(&store.workloads.pool)
+                .await
+                .unwrap();
+        assert_eq!(groups, 1);
 
         assert_eq!(
             store

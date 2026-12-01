@@ -141,6 +141,9 @@ pub trait WorkloadRepo: Send + Sync {
         name: &str,
         update: ServiceUpdate<'_>,
     ) -> Result<bool>;
+    /// Moves a service to another group (created if needed) and drops groups left empty.
+    /// Returns false if the workload has no service by that name.
+    async fn move_service(&self, workload_id: i64, name: &str, group: Category) -> Result<bool>;
     /// Removes services by name and drops groups left empty. Returns how many were removed.
     async fn remove_services(&self, workload_id: i64, names: &[String]) -> Result<u64>;
     async fn set_status(&self, workload_id: i64, status: WorkloadStatus) -> Result<()>;

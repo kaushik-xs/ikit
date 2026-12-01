@@ -102,7 +102,7 @@ pub enum RenderError {
         var: String,
         message: String,
     },
-    #[error("workload `{0}` has no services to deploy (add some with `ikit sg add`)")]
+    #[error("workload `{0}` has no services to deploy (add some with `ikit svc add`)")]
     Empty(String),
     #[error("service name `{0}` is reserved for the ZeroTier sidecar; rename the service")]
     Reserved(String),

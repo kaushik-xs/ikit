@@ -375,7 +375,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
             let path = r["path"].as_str().unwrap_or("");
             let tls = st(&r["tls"]);
             let scheme = if tls == "off" { "http" } else { "https" };
-            json!({ "url": format!("{scheme}://{host}{path}"), "to": r["service"].as_str().or(r["to"].as_str()).unwrap_or("static"), "tls": tls })
+            json!({ "url": format!("{scheme}://{host}{path}"), "spec": format!("{host}{path}"), "to": r["service"].as_str().or(r["to"].as_str()).unwrap_or("static"), "tls": tls })
         })
         .collect();
     let runs: Vec<Json> = arr(&runs)
@@ -510,5 +510,711 @@ pub async fn launch(wanted: Option<&str>) -> Result<Json> {
         "registryFile": deploy.join("registry.yaml").to_string_lossy(),
         "scriptsDir": deploy.join("scripts").to_string_lossy(),
         "deployFound": deploy.join("registry.yaml").is_file(),
+    }))
+}
+
+// ───────────────────────────── getting started, create workload, set a value
+
+/// The env vars a service's newest registry version has, shaped for the forms.
+/// `needed`: the service can't be added without it (required, with no default, no
+/// `from` and nothing generated).
+fn spec_vars(version: &Json) -> Vec<Json> {
+    arr(&version["spec"]["env"])
+        .iter()
+        .map(|v| {
+            let needed = v["required"] == true
+                && v["default"].is_null()
+                && v["from"].is_null()
+                && v["generate"].is_null();
+            json!({
+                "key": v["name"],
+                "secret": v["secret"] == true,
+                "generate": !v["generate"].is_null(),
+                "computed": !v["from"].is_null(),
+                "needed": needed,
+                "default": v["default"].as_str().unwrap_or(""),
+                "description": v["description"].as_str().unwrap_or(""),
+                "choices": v["enum"].clone(),
+            })
+        })
+        .collect()
+}
+
+fn newest(service: &Json) -> Json {
+    arr(&service["versions"])
+        .into_iter()
+        .max_by_key(|v| v["id"].as_i64().unwrap_or(0))
+        .unwrap_or(Json::Null)
+}
+
+/// The services a workload can be made of: the org's registry, newest versions.
+fn catalog(registry: &Json) -> Vec<Json> {
+    let order = |c: &str| match c {
+        "data" => 0,
+        "platform" => 1,
+        _ => 2,
+    };
+    let mut rows: Vec<Json> = arr(registry)
+        .iter()
+        .map(|s| {
+            let v = newest(s);
+            let vars = spec_vars(&v);
+            let needs: Vec<Json> = vars
+                .iter()
+                .filter(|x| x["needed"] == true)
+                .map(|x| json!({ "service": s["name"], "key": x["key"], "secret": x["secret"], "description": x["description"], "id": format!("{}.{}", st(&s["name"]), st(&x["key"])) }))
+                .collect();
+            json!({
+                "name": s["name"],
+                "label": s["display_name"].as_str().filter(|x| !x.is_empty()).unwrap_or(st(&s["name"]).as_str()),
+                "category": s["category"],
+                "description": s["description"].as_str().unwrap_or(""),
+                "version": v["version"],
+                "needs": needs,
+            })
+        })
+        .collect();
+    rows.sort_by_key(|r| (order(&st(&r["category"])), st(&r["name"])));
+    rows
+}
+
+/// What an org still lacks before something runs, in order, for Home.
+pub async fn getting_started(org: &str) -> Json {
+    let has_org = !org.is_empty();
+    let (targets, registry, wls) = if has_org {
+        let (t, r, w) = (
+            ["--org", org, "target", "list"],
+            ["--org", org, "registry", "list"],
+            ["--org", org, "wl", "list"],
+        );
+        tokio::join!(
+            json_or(&t, json!([])),
+            json_or(&r, json!([])),
+            json_or(&w, json!([]))
+        )
+    } else {
+        (json!([]), json!([]), json!([]))
+    };
+    let wls = arr(&wls);
+    let has_target = !arr(&targets).is_empty();
+    // A new org's registry is seeded with data services and proxies; an imported one
+    // has apps.
+    let has_registry = arr(&registry).iter().any(|s| s["category"] == "app");
+    let has_wl = !wls.is_empty();
+    let mut has_services = false;
+    for w in &wls {
+        let a = [
+            "--org",
+            org,
+            "--wl",
+            w["name"].as_str().unwrap_or(""),
+            "wl",
+            "show",
+        ];
+        if !arr(&json_or(&a, Json::Null).await["services"]).is_empty() {
+            has_services = true;
+            break;
+        }
+    }
+    let deployed = wls.iter().any(|w| w["status"] == "applied");
+    let q = if has_org {
+        format!("?org={org}")
+    } else {
+        String::new()
+    };
+    let steps = [
+        (
+            has_org,
+            "Create an org",
+            "Its own registry, targets, workloads and secrets.",
+            "/orgs/new".to_string(),
+            "Create org",
+        ),
+        (
+            has_target,
+            "Attach a target",
+            "The machine workloads run on: this one, or a server over SSH.",
+            format!("/targets/new{q}"),
+            "Attach",
+        ),
+        (
+            has_registry,
+            "Import the registry",
+            "The services you can deploy, with their images and settings.",
+            format!("/registry/import{q}"),
+            "Import",
+        ),
+        (
+            has_wl,
+            "Create a workload",
+            "An environment (dev, qa, …) on a target.",
+            format!("/workloads/new{q}"),
+            "Create",
+        ),
+        (
+            has_services,
+            "Add services and their secrets",
+            "Pick what runs in it; you're asked for any value it needs.",
+            format!("/workloads/new{q}"),
+            "Add services",
+        ),
+        (
+            deployed,
+            "Deploy",
+            "Plan, then start the containers on the target.",
+            "/workloads".to_string(),
+            "Go to environments",
+        ),
+    ];
+    let next = steps.iter().position(|s| !s.0);
+    let done = steps.iter().filter(|s| s.0).count();
+    let rows: Vec<Json> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, (ok, title, text, href, cta))| {
+            json!({
+                "n": i + 1,
+                "title": title,
+                "text": text,
+                "href": href,
+                "cta": cta,
+                "done": ok,
+                "next": next == Some(i),
+                "cls": if *ok { "k-step done" } else if next == Some(i) { "k-step next" } else { "k-step" },
+            })
+        })
+        .collect();
+    json!({
+        "steps": rows,
+        "done": done,
+        "total": steps.len(),
+        "percent": done * 100 / steps.len(),
+        "complete": next.is_none(),
+    })
+}
+
+/// Most values Create workload asks for at once (state keys v0…v15 in its screen).
+pub const MAX_NEEDS: usize = 16;
+
+/// The services picked and everything they depend on (`depends_on`, followed through),
+/// data first, then platform, then app, and the values they need, in the order the
+/// Create workload screen numbers its slots. Unknown names are an error.
+pub fn resolve_picks(registry: &Json, picked: &[String]) -> Result<(Vec<Json>, Vec<Json>)> {
+    let all = catalog(registry);
+    let by_name = |n: &str| all.iter().find(|s| s["name"] == n);
+    let deps = |n: &str| -> Vec<String> {
+        arr(registry)
+            .iter()
+            .find(|s| s["name"] == n)
+            .map(|s| arr(&newest(s)["spec"]["depends_on"]))
+            .unwrap_or_default()
+            .iter()
+            .map(|d| st(d).split('@').next().unwrap_or("").to_string())
+            .collect()
+    };
+    let mut seen: Vec<String> = Vec::new();
+    let mut queue: Vec<String> = picked.to_vec();
+    while let Some(n) = queue.pop() {
+        if seen.contains(&n) {
+            continue;
+        }
+        if by_name(&n).is_none() {
+            return Err(anyhow!("the registry has no service {n}"));
+        }
+        queue.extend(deps(&n));
+        seen.push(n);
+    }
+    // `all` is already in group order (data, platform, app), then by name.
+    let chosen: Vec<Json> = all
+        .iter()
+        .filter(|s| seen.contains(&st(&s["name"])))
+        .map(|s| {
+            let mut s = s.clone();
+            s["added"] = json!(!picked.contains(&st(&s["name"])));
+            s
+        })
+        .collect();
+    let needs: Vec<Json> = chosen.iter().flat_map(|s| arr(&s["needs"])).collect();
+    Ok((chosen, needs))
+}
+
+/// Create workload: where (env, target), what (services by category) and, once services
+/// are picked (`picks`: env, target, services), the values they need.
+pub async fn workload_new(wanted: Option<&str>, picks: Option<(&str, &str, &str)>) -> Result<Json> {
+    let orgs = orgs_list().await?;
+    let org = pick_org(&orgs, wanted).ok_or_else(|| anyhow!("no org yet: create one first"))?;
+    let (t, r) = (
+        ["--org", org.as_str(), "target", "list"],
+        ["--org", org.as_str(), "registry", "list"],
+    );
+    let (targets, registry) = tokio::join!(json_or(&t, json!([])), json_or(&r, json!([])));
+    let envs: Vec<Json> = orgs
+        .iter()
+        .find(|o| o["name"] == org.as_str())
+        .map(|o| arr(&o["envs"]))
+        .unwrap_or_default()
+        .iter()
+        .map(|e| json!({ "value": e, "label": e }))
+        .collect();
+    let targets: Vec<Json> = arr(&targets)
+        .iter()
+        .map(|t| json!({ "value": t["name"], "label": format!("{} · {}", st(&t["name"]), connection(t)) }))
+        .collect();
+    let services = catalog(&registry);
+    let needs: Vec<Json> = services.iter().flat_map(|s| arr(&s["needs"])).collect();
+    let mut d = json!({
+        "org": org,
+        "orgOptions": org_options(&orgs),
+        "envOptions": envs,
+        "targetOptions": targets,
+        "services": services,
+        "needs": needs,
+        "chosen": Json::Null,
+        "firstEnv": envs.first().map(|e| e["value"].clone()).unwrap_or(Json::Null),
+        "firstTarget": targets.first().map(|e| e["value"].clone()).unwrap_or(Json::Null),
+    });
+    if let Some((env, target, csv)) = picks {
+        let names: Vec<String> = csv
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+            .collect();
+        let (chosen, needs) = resolve_picks(&registry, &names)?;
+        d["depsAdded"] = json!(chosen.iter().filter(|c| c["added"] == true).count());
+        d["chosen"] = json!(chosen);
+        d["needs"] = json!(needs);
+        d["servicesCsv"] = json!(names.join(","));
+        d["firstEnv"] = json!(env);
+        d["firstTarget"] = json!(target);
+    }
+    Ok(d)
+}
+
+/// Set a value: every env var of every service of the org's workloads, to pick from.
+pub async fn secret_new(wanted: Option<&str>, wl: Option<&str>) -> Result<Json> {
+    let orgs = orgs_list().await?;
+    let org = pick_org(&orgs, wanted).ok_or_else(|| anyhow!("no org yet: create one first"))?;
+    let (w, r) = (
+        ["--org", org.as_str(), "wl", "list"],
+        ["--org", org.as_str(), "registry", "list"],
+    );
+    let (wls, registry) = tokio::join!(json_or(&w, json!([])), json_or(&r, json!([])));
+    let registry = arr(&registry);
+    let mut vars = Vec::new();
+    let mut services = Vec::new();
+    for w in arr(&wls) {
+        let name = st(&w["name"]);
+        let a = ["--org", org.as_str(), "--wl", name.as_str(), "wl", "show"];
+        for s in arr(&json_or(&a, Json::Null).await["services"]) {
+            let svc = st(&s["name"]);
+            let reg = registry
+                .iter()
+                .find(|r| r["name"] == s["registry_service"])
+                .cloned()
+                .unwrap_or(Json::Null);
+            let version = arr(&reg["versions"])
+                .into_iter()
+                .find(|v| v["id"] == s["version_id"])
+                .unwrap_or_else(|| newest(&reg));
+            let set: Vec<String> = s["env"]
+                .as_object()
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+            let secrets: Vec<String> = arr(&s["secret_env"]).iter().map(st).collect();
+            services.push(json!({ "value": format!("{name}/{svc}"), "label": format!("{svc} · {name}"), "wl": name }));
+            for v in spec_vars(&version) {
+                if v["computed"] == true {
+                    continue;
+                }
+                let key = st(&v["key"]);
+                let is_set = set.contains(&key) || secrets.contains(&key);
+                vars.push(json!({
+                    "pick": format!("{name}/{svc}"),
+                    "wl": name,
+                    "service": svc,
+                    "key": key,
+                    "secret": v["secret"],
+                    "generate": v["generate"],
+                    "description": v["description"],
+                    "default": v["default"],
+                    "state": if is_set { "Set" } else if v["default"] != "" { "Default" } else { "Not set" },
+                    "value": if v["secret"] == true { Json::Null } else { s["env"].get(&key).cloned().unwrap_or(Json::Null) },
+                }));
+            }
+        }
+    }
+    let first = wl
+        .and_then(|w| services.iter().find(|s| s["wl"] == w))
+        .or(services.first())
+        .map(|s| s["value"].clone())
+        .unwrap_or(Json::Null);
+    Ok(json!({
+        "org": org,
+        "orgOptions": org_options(&orgs),
+        "serviceOptions": services,
+        "vars": vars,
+        "firstService": first,
+    }))
+}
+
+// ───────────────────────────── add and edit services
+
+/// The group choices of the service forms; "" keeps the registry's category (add) or the
+/// group it is in (edit).
+fn group_options(keep: &str) -> Json {
+    json!([
+        { "value": "", "label": keep },
+        { "value": "app", "label": "app" },
+        { "value": "platform", "label": "platform" },
+        { "value": "data", "label": "data" },
+    ])
+}
+
+fn csv_names(csv: &str) -> Vec<String> {
+    csv.split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Like [`resolve_picks`] for a workload that already runs `present` (registry service
+/// names): dependencies it has are not added again, and a picked service it has is an
+/// error (a second one needs a name of its own, which the CLI gives with `--name`).
+pub fn resolve_new(
+    registry: &Json,
+    picked: &[String],
+    present: &[String],
+    wl: &str,
+) -> Result<(Vec<Json>, Vec<Json>)> {
+    if let Some(n) = picked.iter().find(|n| present.contains(n)) {
+        return Err(anyhow!(
+            "{wl} already has {n}; run a second one under its own name with `ikit svc add {n} --name <name>`"
+        ));
+    }
+    let (chosen, _) = resolve_picks(registry, picked)?;
+    let chosen: Vec<Json> = chosen
+        .into_iter()
+        .filter(|c| !present.contains(&st(&c["name"])))
+        .collect();
+    let needs = chosen.iter().flat_map(|s| arr(&s["needs"])).collect();
+    Ok((chosen, needs))
+}
+
+/// The registry services a workload runs.
+pub async fn present_services(org: &str, wl: &str) -> Vec<String> {
+    let a = ["--org", org, "--wl", wl, "svc", "list"];
+    arr(&json_or(&a, json!([])).await)
+        .iter()
+        .map(|s| st(&s["registry_service"]))
+        .collect()
+}
+
+/// Add services: to which workload, which registry services (those it already runs are
+/// marked), and once picked (`picks`: services csv, group), the values they and the
+/// dependencies added with them need.
+pub async fn service_new(
+    wanted: Option<&str>,
+    wl: Option<&str>,
+    picks: Option<(&str, &str)>,
+) -> Result<Json> {
+    let orgs = orgs_list().await?;
+    let org = pick_org(&orgs, wanted).ok_or_else(|| anyhow!("no org yet: create one first"))?;
+    let (w, r) = (
+        ["--org", org.as_str(), "wl", "list"],
+        ["--org", org.as_str(), "registry", "list"],
+    );
+    let (wls, registry) = tokio::join!(json_or(&w, json!([])), json_or(&r, json!([])));
+    let names: Vec<String> = arr(&wls).iter().map(|w| st(&w["name"])).collect();
+    let wl = wl
+        .filter(|w| names.iter().any(|n| n == w))
+        .map(String::from)
+        .or_else(|| names.first().cloned());
+    let present = match &wl {
+        Some(wl) => present_services(&org, wl).await,
+        None => vec![],
+    };
+    let services: Vec<Json> = catalog(&registry)
+        .into_iter()
+        .map(|mut s| {
+            s["present"] = json!(present.contains(&st(&s["name"])));
+            s
+        })
+        .collect();
+    let mut d = json!({
+        "org": org,
+        "orgOptions": org_options(&orgs),
+        "wl": wl,
+        "wlOptions": names.iter().map(|n| json!({ "value": n, "label": n })).collect::<Vec<_>>(),
+        "services": services,
+        "groupOptions": group_options("Each one's registry category"),
+        "group": "",
+        "chosen": Json::Null,
+        "needs": [],
+    });
+    if let (Some((csv, group)), Some(wl)) = (picks, &wl) {
+        let names = csv_names(csv);
+        let (chosen, needs) = resolve_new(&registry, &names, &present, wl)?;
+        let chosen: Vec<Json> = chosen
+            .into_iter()
+            .map(|mut c| {
+                let picked = c["added"] != true;
+                c["group"] = json!(if picked && !group.is_empty() {
+                    group.to_string()
+                } else {
+                    st(&c["category"])
+                });
+                c
+            })
+            .collect();
+        d["depsAdded"] = json!(chosen.iter().filter(|c| c["added"] == true).count());
+        d["chosen"] = json!(chosen);
+        d["needs"] = json!(needs);
+        d["servicesCsv"] = json!(names.join(","));
+        d["group"] = json!(group);
+    }
+    Ok(d)
+}
+
+/// The version constraints to offer for a service: the one it has, `latest`, the newest
+/// of each major (`^N`), and every exact version, newest first.
+fn constraint_options(current: &str, versions: &[Json]) -> Vec<Json> {
+    let mut vs: Vec<semver::Version> = versions
+        .iter()
+        .filter_map(|v| v["version"].as_str()?.parse().ok())
+        .collect();
+    vs.sort();
+    vs.reverse();
+    let mut out: Vec<(String, String)> = vec![(current.to_string(), format!("{current} (now)"))];
+    let mut push = |value: String, label: String| {
+        if !out.iter().any(|(v, _)| *v == value) {
+            out.push((value, label));
+        }
+    };
+    push("latest".into(), "latest: always the newest stable".into());
+    let mut majors: Vec<u64> = vs.iter().map(|v| v.major).collect();
+    majors.dedup();
+    for m in majors {
+        push(format!("^{m}"), format!("^{m}: newest {m}.x"));
+    }
+    for v in &vs {
+        push(v.to_string(), format!("{v} (pinned)"));
+    }
+    out.into_iter()
+        .map(|(value, label)| json!({ "value": value, "label": label }))
+        .collect()
+}
+
+/// Edit a service: its group and version constraint, with the versions the registry has.
+pub async fn service_edit(org: &str, wl: &str, name: &str) -> Result<Json> {
+    let (a, r) = (
+        ["--org", org, "--wl", wl, "svc", "show", name],
+        ["--org", org, "registry", "list"],
+    );
+    let (show, registry) = tokio::join!(ik(&a), json_or(&r, json!([])));
+    let svc = show?["service"].clone();
+    let entry = arr(&registry)
+        .into_iter()
+        .find(|e| e["name"] == svc["registry_service"])
+        .unwrap_or(Json::Null);
+    let constraint = st(&svc["constraint"]);
+    Ok(json!({
+        "org": org,
+        "wl": wl,
+        "service": {
+            "name": svc["name"],
+            "group": svc["group"],
+            "registry": svc["registry_service"],
+            "constraint": constraint,
+            "version": svc["version"],
+            "image": svc["image"],
+        },
+        "groupOptions": group_options(&format!("Keep it in {}", st(&svc["group"]))),
+        "versionOptions": constraint_options(&constraint, &arr(&entry["versions"])),
+        "crumbs": [
+            { "label": "Environments", "href": "/workloads" },
+            { "label": wl, "href": format!("/workloads/{wl}?org={org}") },
+            { "label": format!("Edit {}", st(&svc["name"])) },
+        ],
+    }))
+}
+
+// ───────────────────────────── delete
+
+/// What can be deleted from the console, and the words for it.
+pub const DELETE_KINDS: &[&str] = &[
+    "org", "target", "registry", "version", "service", "group", "route", "hook", "script",
+];
+
+/// The Delete page: what goes, what it leaves alone, and what has to go first (a blocker
+/// keeps the Delete button off: ikit would refuse anyway, this says why and where).
+pub async fn delete(kind: &str, org: &str, wl: &str, name: &str, version: &str) -> Result<Json> {
+    let back_wl = format!("/workloads/{wl}?org={org}");
+    let mut blockers: Vec<Json> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let deployed = if wl.is_empty() {
+        false
+    } else {
+        let a = ["--org", org, "wl", "list"];
+        arr(&json_or(&a, json!([])).await)
+            .iter()
+            .any(|w| w["name"] == wl && w["status"] == "applied")
+    };
+    let (title, what, back) = match kind {
+        "org" => {
+            let a = ["--org", name, "wl", "list"];
+            let wls = arr(&json_or(&a, json!([])).await);
+            for w in &wls {
+                let n = st(&w["name"]);
+                blockers.push(json!({ "text": format!("Workload {n} is still in it"), "href": format!("/workloads/{n}?org={name}"), "cta": "Open" }));
+            }
+            notes.push(
+                "Its targets are forgotten, not touched: nothing on those machines is removed."
+                    .into(),
+            );
+            (
+                format!("Delete org {name}"),
+                "Deletes the org's folder: its state, registry, targets, scripts and profiles, and its secrets in the keychain.".to_string(),
+                "/orgs".to_string(),
+            )
+        }
+        "target" => {
+            let a = ["--org", org, "wl", "list"];
+            for w in arr(&json_or(&a, json!([])).await)
+                .iter()
+                .filter(|w| w["target"] == name)
+            {
+                let n = st(&w["name"]);
+                blockers.push(json!({ "text": format!("Workload {n} runs on it"), "href": format!("/workloads/{n}?org={org}"), "cta": "Open" }));
+            }
+            (
+                format!("Detach target {name}"),
+                format!(
+                    "Removes {name} from {org}. The machine itself isn't touched: nothing on it is stopped or deleted."
+                ),
+                format!("/targets?org={org}"),
+            )
+        }
+        "registry" | "version" => {
+            let a = ["--org", org, "registry", "usage", name];
+            for u in arr(&json_or(&a, json!([])).await)
+                .iter()
+                .filter(|u| version.is_empty() || u["version"] == version)
+            {
+                let w = st(&u["workload"]);
+                blockers.push(json!({ "text": format!("{w} uses it ({} {})", st(&u["service"]), st(&u["version"])), "href": format!("/workloads/{w}?org={org}"), "cta": "Open" }));
+            }
+            if kind == "version" {
+                (
+                    format!("Delete {name} {version}"),
+                    format!(
+                        "Removes version {version} of {name} from {org}'s registry. Other versions stay."
+                    ),
+                    format!("/registry?org={org}"),
+                )
+            } else {
+                (
+                    format!("Delete service {name}"),
+                    format!(
+                        "Removes {name} and all its versions from {org}'s registry. Images in image registries aren't touched."
+                    ),
+                    format!("/registry?org={org}"),
+                )
+            }
+        }
+        "service" => {
+            if deployed {
+                notes.push(
+                    "Its container keeps running until the workload is deployed again.".into(),
+                );
+            }
+            // ikit lets a service go while others depend on it; say which would lose it.
+            let (a, r) = (
+                ["--org", org, "--wl", wl, "wl", "show"],
+                ["--org", org, "registry", "list"],
+            );
+            let (show, registry) = tokio::join!(json_or(&a, Json::Null), json_or(&r, json!([])));
+            let svc = arr(&show["services"])
+                .into_iter()
+                .find(|s| s["name"] == name)
+                .map(|s| st(&s["registry_service"]))
+                .unwrap_or_else(|| name.to_string());
+            let users: Vec<String> = arr(&show["services"])
+                .iter()
+                .filter(|s| s["name"] != name)
+                .filter(|s| {
+                    arr(&registry)
+                        .iter()
+                        .find(|r| r["name"] == s["registry_service"])
+                        .map(|r| arr(&newest(r)["spec"]["depends_on"]))
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|d| st(d).split('@').next() == Some(svc.as_str()))
+                })
+                .map(|s| st(&s["name"]))
+                .collect();
+            if !users.is_empty() {
+                notes.push(format!(
+                    "{} depend{} on {name}, and won't work without it.",
+                    users.join(", "),
+                    if users.len() == 1 { "s" } else { "" }
+                ));
+            }
+            (
+                format!("Remove {name} from {wl}"),
+                format!(
+                    "Removes the {name} service from {wl}, with its settings and its secrets in the keychain. Its volumes and data are kept."
+                ),
+                back_wl.clone(),
+            )
+        }
+        "group" => {
+            if deployed {
+                notes.push(
+                    "Its containers keep running until the workload is deployed again.".into(),
+                );
+            }
+            (
+                format!("Remove the {name} group from {wl}"),
+                format!(
+                    "Removes every {name} service of {wl}, with their settings and secrets. Volumes and data are kept."
+                ),
+                back_wl.clone(),
+            )
+        }
+        "route" => (
+            format!("Remove route {name}"),
+            format!("Stops routing {name} to {wl}. Takes effect on the next deploy."),
+            back_wl.clone(),
+        ),
+        "hook" => (
+            format!("Remove hook {name}"),
+            format!(
+                "{wl} stops running {name} around its deploys. What it already did (a SQL hook's ledger, say) stays."
+            ),
+            back_wl.clone(),
+        ),
+        "script" => (
+            format!("Delete script {name}"),
+            format!(
+                "Removes {name} and its run history from {org}'s script library. ikit refuses while a hook runs it."
+            ),
+            "/".to_string(),
+        ),
+        _ => return Err(anyhow!("nothing to delete")),
+    };
+    Ok(json!({
+        "kind": kind,
+        "org": org,
+        "wl": wl,
+        "name": name,
+        "version": version,
+        "heading": title,
+        "what": what,
+        "notes": notes,
+        "blockers": blockers,
+        "back": back,
+        "confirmWord": if kind == "version" { format!("{name}@{version}") } else { name.to_string() },
     }))
 }

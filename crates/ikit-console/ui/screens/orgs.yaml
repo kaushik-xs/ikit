@@ -12,34 +12,46 @@ root:
         - { type: ui-button, props: { label: Create org, icon: add, href: /orgs/new } }
     - type: ui-card
       children:
-        - type: ui-data-table
-          props: { rows: "{{ orgs }}", rowKey: name, search: Filter orgs, pageSize: 20, title: Orgs, emptyText: "No orgs yet." }
+        - type: if
+          props: { when: "{{ !orgs || orgs.length == 0 }}" }
           children:
-            - type: ui-data-table-column
-              props: { field: name, label: Name }
+            - type: ui-empty
+              props: { illustration: welcome, title: Create your first org, description: "An org keeps its own registry, targets, workloads and secrets." }
               children:
-                - type: element
-                  style: { display: flex, align-items: center, gap: 8 }
-                  children:
-                    - { type: text, props: { value: "{{ row.name }}" }, style: { font-weight: 500 } }
-                    - type: if
-                      props: { when: "{{ row.active }}" }
-                      children: [ { type: ui-badge, props: { text: Current, variant: success } } ]
-            - { type: ui-data-table-column, props: { field: displayName, label: Display name } }
-            - { type: ui-data-table-column, props: { field: prefix, label: Names start with } }
-            - { type: ui-data-table-column, props: { field: envs, label: Environments } }
-            - { type: ui-data-table-column, props: { field: workloads, label: Environments, align: right } }
-            - type: ui-data-table-column
-              props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                - { type: ui-button, props: { label: Create an org, href: /orgs/new } }
+        - type: if
+          props: { when: "{{ orgs.length > 0 }}" }
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ orgs }}", rowKey: name, search: Filter orgs, pageSize: 20, title: Orgs, emptyText: "No orgs yet." }
               children:
-                - type: ui-dropdown-menu
-                  props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                - type: ui-data-table-column
+                  props: { field: name, label: Name }
                   children:
-                    - type: ui-menu-item
-                      props: { label: Make current, disabled: "{{ row.active }}" }
-                      on:
-                        click:
-                          - { action: submit, endpoint: /api/orgs/use, body: { name: "{{ row.name }}" }, into: resp }
-                          - { action: navigate, url: "{{ resp.ok ? '/orgs' : '#notice' }}" }
-                    - { type: ui-menu-item, props: { label: Targets, href: "/targets?org={{ row.name }}" } }
-                    - { type: ui-menu-item, props: { label: Registry, href: "/registry?org={{ row.name }}" } }
+                    - type: element
+                      style: { display: flex, align-items: center, gap: 8 }
+                      children:
+                        - { type: text, props: { value: "{{ row.name }}" }, style: { font-weight: 500 } }
+                        - type: if
+                          props: { when: "{{ row.active }}" }
+                          children: [ { type: ui-badge, props: { text: Current, variant: success } } ]
+                - { type: ui-data-table-column, props: { field: displayName, label: Display name } }
+                - { type: ui-data-table-column, props: { field: prefix, label: Names start with } }
+                - { type: ui-data-table-column, props: { field: envs, label: Environments } }
+                - { type: ui-data-table-column, props: { field: workloads, label: Environments, align: right } }
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - type: ui-menu-item
+                          props: { label: Make current, disabled: "{{ row.active }}" }
+                          on:
+                            click:
+                              - { action: submit, endpoint: /api/orgs/use, body: { name: "{{ row.name }}" }, into: resp }
+                              - { action: navigate, url: "{{ resp.ok ? '/orgs' : '#notice' }}" }
+                        - { type: ui-menu-item, props: { label: Targets, href: "/targets?org={{ row.name }}" } }
+                        - { type: ui-menu-item, props: { label: Registry, href: "/registry?org={{ row.name }}" } }
+                        - { type: ui-menu-separator }
+                        - { type: ui-menu-item, props: { label: Delete org…, variant: destructive, href: "/delete?kind=org&name={{ row.name }}" } }

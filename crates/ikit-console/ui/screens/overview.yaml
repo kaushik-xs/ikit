@@ -1,5 +1,6 @@
 # Overview: what runs, what is wrong and what to do about it. Polls /api/overview.
-# Data: o (src/watch.rs Watch::overview).
+# Data: o (src/watch.rs Watch::overview), gs (pages::getting_started: the checklist,
+# shown until every step is done).
 version: 1
 state:
   o: '{{ o }}'
@@ -19,6 +20,102 @@ root:
       every: 5000
   - type: if
     props:
+      when: '{{ gs && !gs.complete }}'
+    children:
+    - type: element
+      props:
+        tag: section
+      attrs:
+        class: k-card
+        id: start
+      children:
+      - type: element
+        style:
+          display: flex
+          gap: 16
+          align-items: center
+          flex-wrap: wrap
+          margin-bottom: 6
+        children:
+        - type: stack
+          props:
+            gap: 2
+          style:
+            flex: 1
+            min-width: 220
+          children:
+          - type: text
+            props:
+              value: Getting started
+              tag: h2
+            style:
+              margin: 0
+              font-size: 17
+          - type: text
+            props:
+              value: '{{ ''Six steps from an empty org to running containers'' + (org ? '' in '' + org : '''') + ''. The next one is highlighted.'' }}'
+            attrs:
+              class: mut
+        - type: element
+          attrs:
+            class: k-progress
+          style:
+            width: 220
+          children:
+          - type: element
+            attrs:
+              class: k-bar
+            children:
+            - type: element
+              attrs:
+                style: '{{ ''width:'' + gs.percent + ''%'' }}'
+          - type: text
+            props:
+              value: '{{ gs.done }} of {{ gs.total }}'
+      - type: element
+        attrs:
+          class: k-steps
+        children:
+        - type: list
+          props:
+            items: '{{ gs.steps }}'
+            as: st
+          style:
+            display: contents
+          children:
+          - type: element
+            attrs:
+              class: '{{ st.cls }}'
+            children:
+            - type: text
+              props:
+                value: '{{ st.done ? ''✓'' : st.n }}'
+              attrs:
+                class: n
+            - type: element
+              attrs:
+                class: t
+              children:
+              - type: text
+                props:
+                  value: '{{ st.title }}'
+                  tag: b
+              - type: text
+                props:
+                  value: '{{ st.text }}'
+                  tag: small
+            - type: if
+              props:
+                when: '{{ !st.done }}'
+              children:
+              - type: ui-button
+                props:
+                  label: '{{ st.cta }}'
+                  href: '{{ st.href }}'
+                  size: sm
+                  variant: '{{ st.next ? ''default'' : ''outline'' }}'
+  - type: if
+    props:
       when: '{{ !o.ready }}'
     children:
     - type: element
@@ -26,94 +123,72 @@ root:
         tag: section
       attrs:
         class: k-card
+        aria-busy: 'true'
       children:
-      - type: element
+      - type: stack
         props:
-          tag: div
-        attrs:
-          class: k-empty
+          gap: 12
         children:
-        - type: text
+        - type: element
+          style:
+            display: flex
+            gap: 10
+            align-items: center
+          children:
+          - type: ui-spinner
+          - type: text
+            props:
+              value: Looking at your environments…
+            attrs:
+              class: mut
+        - type: ui-skeleton
           props:
-            value: Looking at your environments…
+            height: 120
+        - type: element
           attrs:
-            class: mut k-pulse
+            class: k-g three
+          children:
+          - type: ui-skeleton
+            props:
+              height: 90
+          - type: ui-skeleton
+            props:
+              height: 90
+          - type: ui-skeleton
+            props:
+              height: 90
   - type: if
     props:
       when: '{{ o.empty }}'
     children:
-    - type: element
-      props:
-        tag: section
-      attrs:
-        class: k-card
+    - type: ui-card
       children:
-      - type: element
+      - type: ui-empty
         props:
-          tag: div
-        attrs:
-          class: k-empty
+          illustration: welcome
+          illustrationSize: 260
+          title: Nothing is running yet
+          description: Bring a whole environment up in one go, or build it step by step with the checklist.
         children:
         - type: element
-          props:
-            tag: svg
-          attrs:
-            width: '44'
-            height: '44'
-            viewBox: 0 0 24 24
-            fill: none
-            stroke: currentColor
-            stroke-width: '1.8'
-            stroke-linecap: round
-            stroke-linejoin: round
-            aria-hidden: 'true'
+          style:
+            display: flex
+            gap: 10
+            flex-wrap: wrap
+            justify-content: center
           children:
-          - type: element
+          - type: ui-button
             props:
-              tag: path
-            attrs:
-              d: '{{ I[''rocket''] }}'
-        - type: element
-          props:
-            tag: h1
-          children:
-          - type: text
+              label: New environment (guided)
+              icon: space:rocket
+              href: /new
+              size: lg
+          - type: ui-button
             props:
-              value: Nothing here yet
-        - type: text
-          props:
-            value: Three answers and your first environment is running.
-          attrs:
-            class: mut
-        - type: element
-          props:
-            tag: a
-          attrs:
-            href: /new
-            class: k-btn big
-          children:
-          - type: element
-            props:
-              tag: svg
-            attrs:
-              width: '16'
-              height: '16'
-              viewBox: 0 0 24 24
-              fill: none
-              stroke: currentColor
-              stroke-width: '1.8'
-              stroke-linecap: round
-              stroke-linejoin: round
-              aria-hidden: 'true'
-            children:
-            - type: element
-              props:
-                tag: path
-              attrs:
-                d: '{{ I[''rocket''] }}'
-          - type: text
-            props:
-              value: New environment
+              label: Create a workload
+              variant: outline
+              href: /workloads/new
+              size: lg
   - type: if
     props:
       when: '{{ o.ready && !o.empty }}'

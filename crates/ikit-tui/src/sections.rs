@@ -390,9 +390,23 @@ pub static SECTIONS: &[Section] = &[
             ("IMAGE", "image"),
         ],
         key: "name",
-        hint: "7. The services in the selected workload.",
+        hint: "7. The services in the selected workload: add, edit and remove them here.",
         actions: &[
             act('\n', "show env", &["svc", "show", "{sel}"]),
+            // Attached to the terminal: picks services when none are named, and prompts for
+            // required values and secrets.
+            act('a', "add", &["svc", "add", "{0?}", "--group={1}", "--name={2}"])
+                .inputs(&[
+                    "Services, e.g. postgres@16,redis (blank: picked from a list)",
+                    "Group: app, platform or data (blank: each one's registry category)",
+                    "Name (one service only; blank: the registry name)",
+                ])
+                .terminal(),
+            act('m', "edit", &["svc", "edit", "{sel}", "--group={0}", "--to={1}"])
+                .inputs(&[
+                    "Move to group: app, platform or data (blank: keep)",
+                    "New version constraint, e.g. ^17 (blank: keep)",
+                ]),
             act('v', "resolved env", &["svc", "show", "{sel}", "--resolved"]),
             act('l', "logs", &["logs", "{sel}", "--tail", "200"]),
             act('F', "follow logs", &["logs", "{sel}", "--follow", "--tail", "50"]).terminal(),
