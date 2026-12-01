@@ -238,7 +238,7 @@ pub async fn runs(ctx: &Ctx, limit: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn print_plan(p: &DeployPlan) {
+pub fn print_plan(p: &DeployPlan) {
     let header = if p.plan.first_apply {
         "first deploy"
     } else {

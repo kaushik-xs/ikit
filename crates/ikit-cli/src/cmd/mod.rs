@@ -19,4 +19,5 @@ pub mod service;
 pub mod storage;
 pub mod target;
 pub mod tui;
+pub mod up;
 pub mod workload;

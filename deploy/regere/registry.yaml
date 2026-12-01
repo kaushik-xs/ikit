@@ -556,6 +556,14 @@ services:
       from: service:sockudo.internal_url
     - name: MF_REALTIME__PUBLIC_PATH
       default: rt
+      description: Path browsers open the WebSocket under; `/` for none
+    - name: MF_REALTIME__PUBLIC_HOST
+      description: Host browsers open the WebSocket on; unset means the page's own
+    - name: MF_REALTIME__PUBLIC_PORT
+      description: Only used with PUBLIC_HOST
+    - name: MF_REALTIME__PUBLIC_TLS
+      enum: *id001
+      description: Only used with PUBLIC_HOST
     - name: MF_REALTIME__APP_ID
       from: service:sockudo.env.SOCKUDO_DEFAULT_APP_ID
     - name: MF_REALTIME__KEY

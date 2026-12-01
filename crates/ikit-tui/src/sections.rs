@@ -97,6 +97,12 @@ impl Action {
     }
 }
 
+/// `ikit up` asks for everything else itself.
+const UP_INPUTS: &[&str] = &[
+    "Recipe file or folder (blank: the last one used)",
+    "Env (blank: picked from a list)",
+];
+
 fn array(v: Value) -> Vec<Value> {
     match v {
         Value::Array(a) => a,
@@ -334,6 +340,17 @@ pub static SECTIONS: &[Section] = &[
             ])
             .terminal()
             .reselect(),
+            act('u', "up (whole env)", &["up", "{0?}", "--env={1}"])
+                .inputs(UP_INPUTS)
+                .terminal()
+                .reselect(),
+            act(
+                'U',
+                "up: dry run",
+                &["up", "{0?}", "--env={1}", "--dry-run"],
+            )
+            .inputs(UP_INPUTS)
+            .terminal(),
             act('l', "links", &["wl", "links", "{sel}"]),
             act('x', "remove", &["wl", "rm", "{sel}"])
                 .terminal()

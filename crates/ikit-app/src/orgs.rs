@@ -268,6 +268,9 @@ pub async fn org_remove(paths: &Paths, name: &str, secrets: &dyn SecretStore) ->
     for login in store.registry().logins().await? {
         secrets.delete(&format!("org/{name}/registry/{}", login.host))?;
     }
+    for key in crate::up::secret_keys(name, &org_config(paths, name)?.envs) {
+        secrets.delete(&key)?;
+    }
     drop(store);
     fs::remove_dir_all(paths.org(name).dir)?;
 

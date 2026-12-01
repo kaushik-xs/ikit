@@ -28,6 +28,25 @@ pub(crate) fn load(name: &str) -> Result<SharedProfile> {
     resolve(name, &read(&credentials), &read(&config))
 }
 
+/// Names of the profiles in the shared files.
+pub(crate) fn names() -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for (env, file) in [
+        ("AWS_SHARED_CREDENTIALS_FILE", "credentials"),
+        ("AWS_CONFIG_FILE", "config"),
+    ] {
+        let text = shared_file(env, file)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        out.extend(text.lines().filter_map(|l| {
+            let name = l.trim().strip_prefix('[')?.strip_suffix(']')?;
+            let name = name.strip_prefix("profile ").unwrap_or(name).trim();
+            (!name.starts_with("sso-session")).then(|| name.to_owned())
+        }));
+    }
+    out.into_iter().collect()
+}
+
 fn shared_file(env: &str, file: &str) -> Option<PathBuf> {
     std::env::var_os(env)
         .map(PathBuf::from)

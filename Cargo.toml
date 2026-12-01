@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -11,19 +11,20 @@ repository = "https://github.com/kaushik-xs/ikit"
 
 [workspace.dependencies]
 rmcp = { version = "3.8", default-features = false }
-ikit-core = { path = "crates/ikit-core", version = "0.1.1" }
-ikit-state = { path = "crates/ikit-state", version = "0.1.1" }
-ikit-app = { path = "crates/ikit-app", version = "0.1.1" }
-ikit-provider = { path = "crates/ikit-provider", version = "0.1.1" }
-ikit-mcp = { path = "crates/ikit-mcp", version = "0.1.1" }
-ikit-net = { path = "crates/ikit-net", version = "0.1.1" }
-ikit-tui = { path = "crates/ikit-tui", version = "0.1.1" }
+ikit-core = { path = "crates/ikit-core", version = "0.2.0" }
+ikit-state = { path = "crates/ikit-state", version = "0.2.0" }
+ikit-app = { path = "crates/ikit-app", version = "0.2.0" }
+ikit-provider = { path = "crates/ikit-provider", version = "0.2.0" }
+ikit-mcp = { path = "crates/ikit-mcp", version = "0.2.0" }
+ikit-net = { path = "crates/ikit-net", version = "0.2.0" }
+ikit-tui = { path = "crates/ikit-tui", version = "0.2.0" }
 
 age = "0.11"
 anyhow = "1"
 async-trait = "0.1"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-iam = { version = "1", features = ["behavior-version-latest"] }
+aws-sdk-route53 = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-s3 = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-sqs = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-sts = { version = "1", features = ["behavior-version-latest"] }
@@ -35,6 +36,7 @@ dirs = "6"
 inquire = "0.7"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 semver = { version = "1", features = ["serde"] }
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "std"] }
 object_store = { version = "0.12", features = ["aws", "azure", "gcp"] }
 futures = "0.3"
 getrandom = "0.3"
@@ -51,6 +53,6 @@ sqlx = { version = "0.8", default-features = false, features = [
 tar = "0.4"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "time", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "time", "io-util", "net"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

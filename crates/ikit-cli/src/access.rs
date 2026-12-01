@@ -221,7 +221,7 @@ impl Command {
                 ) => Write,
             },
             Command::Render | Command::Plan | Command::Status { .. } | Command::Logs { .. } => Read,
-            Command::Apply { .. } | Command::Destroy { .. } => Write,
+            Command::Apply { .. } | Command::Destroy { .. } | Command::Up(_) => Write,
         }
     }
 }

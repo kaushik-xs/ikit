@@ -46,6 +46,7 @@ pub mod hook;
 pub mod network;
 pub mod ports;
 pub mod profile;
+pub mod recipe;
 pub mod registry;
 pub mod remote;
 pub mod resource;
@@ -68,6 +69,7 @@ pub use hook::{
 pub use network::{DockerNetwork, Network, NetworkOrigin, is_docker_network_name};
 pub use ports::{PortDefaults, PortRange};
 pub use profile::{FieldSpec, Profile, ProfileError, ProfileKind, ProfileValues, Requirement};
+pub use recipe::Recipe;
 pub use registry::{
     Category, Generate, RegistryEntry, RegistryError, RegistryService, RegistryVersion, ServiceSpec,
 };

@@ -39,6 +39,24 @@ workload (with RabbitMQ, its only user), so core reaches it as `http://decision-
 Inside a workload nothing is written down either: references such as
 `service:decision-hub.internal_url` resolve to the workload's own services. A new env is `env-up.sh --env qa --target <target>`.
 
+## Bring an env up: `ikit up`
+
+```bash
+ikit up deploy/regere            # later runs: ikit up
+```
+
+It asks for the VMs, the UI, API and platform-gw domains and, when the org does not hold them
+yet, the SMTP password, ghcr.io login, AWS profile and certificate email. Answers are kept in
+the org's secret store and not asked again. It then shows a plan, sets everything up from
+`recipe.yaml`, deploys platform then app, and checks the domains. Running it again repairs or
+resumes; `--set ui_domain=...` changes an answer; `--dry-run` only shows the plan. An env set up
+by hand is adopted: nothing is created twice and its keys are kept.
+
+Only ports 80 and 443 are used between the VMs: launchpad calls platform-gw at its domain with a
+key limited to the app VM's addresses, and browsers open sockudo's WebSocket at `/app/*` there.
+A missing DNS record is added in Route 53 when the org's AWS profile may; existing records are
+never changed. `env-up.sh` remains for local runs without domains.
+
 ## What changed against yotta
 
 | yotta | here |

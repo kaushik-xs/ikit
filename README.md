@@ -24,7 +24,8 @@ targets) are still open.
 
 `ikit tui` opens a terminal UI (ratatui) over the whole flow below: orgs, profiles, registry,
 targets, workloads, groups and services, plan/apply/destroy, routes, hooks, resources, runs,
-backups, storage, networks, scripts and MCP tokens. It runs these same commands underneath
+backups, storage, networks, scripts and MCP tokens. On Workloads, `u` brings a whole env up
+with `ikit up` (its prompts run in the terminal) and `U` is its dry run. It runs these same commands underneath
 (`-o json` for lists), so locking, syncing and prompts behave exactly as on the command line;
 `:` runs any other `ikit` command from inside it.
 

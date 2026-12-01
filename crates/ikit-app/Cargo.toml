@@ -17,6 +17,7 @@ chrono.workspace = true
 async-trait.workspace = true
 aws-config.workspace = true
 aws-sdk-iam.workspace = true
+aws-sdk-route53.workspace = true
 aws-sdk-s3.workspace = true
 aws-sdk-sqs.workspace = true
 aws-sdk-sts.workspace = true
@@ -26,6 +27,7 @@ semver.workspace = true
 futures.workspace = true
 getrandom.workspace = true
 object_store.workspace = true
+p256.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }
 serde.workspace = true

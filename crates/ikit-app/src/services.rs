@@ -100,6 +100,27 @@ pub(crate) fn generate_secret(kind: Generate) -> String {
     }
 }
 
+/// A Web Push (VAPID) P-256 key pair as (private, public), base64url without padding.
+pub(crate) fn generate_vapid() -> (String, String) {
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    let key = loop {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("system randomness");
+        // Out of the curve's order about once in 2^32.
+        if let Ok(k) = p256::SecretKey::from_slice(&bytes) {
+            break k;
+        }
+    };
+    let url = |b: &[u8]| {
+        base64(b)
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_")
+    };
+    let public = key.public_key().to_encoded_point(false);
+    (url(&key.to_bytes()), url(public.as_bytes()))
+}
+
 fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();

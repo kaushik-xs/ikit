@@ -1375,6 +1375,18 @@ Remove what `env new` made: both workloads with their data, buckets and queues. 
 - `<NAME>`
 - `-y`, `--yes`
 
+## `ikit up`
+
+Bring a whole env up from a recipe: asks for the domains and secrets once, works out the rest, shows what it would do, then sets up and deploys it. Run it again to repair or change the env
+
+- `<RECIPE>` A recipe file, or a folder with a recipe.yaml (default: the last one used in the org)
+- `--env` Env to bring up (default: the org's only one, else asked)
+- `--set` Answer a question up front, or change an earlier answer: ui_domain=..., tenant=..., target.<role>=<target>. Secrets come from a prompt or IKIT_SECRET_<NAME>
+- `--workload` Use this workload for a role, when ikit cannot tell which it is
+- `--tls` How the domains are served (default: what the env uses, else acme)
+- `--dry-run` Show what would change, and stop
+- `-y`, `--yes` Skip the confirmation
+
 ## `ikit tui`
 
 Open a terminal UI over the whole flow (orgs, registry, targets, workloads, deploys, routes, hooks, ...). It runs these same commands underneath

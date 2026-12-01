@@ -192,6 +192,10 @@ enum Command {
     /// Whole environments: an app workload and the platform workload it uses.
     #[command(subcommand)]
     Env(cmd::env::EnvCmd),
+    /// Bring a whole env up from a recipe: asks for the domains and secrets once, works out
+    /// the rest, shows what it would do, then sets up and deploys it. Run it again to repair
+    /// or change the env.
+    Up(cmd::up::UpArgs),
     /// Open a terminal UI over the whole flow (orgs, registry, targets, workloads, deploys,
     /// routes, hooks, ...). It runs these same commands underneath.
     Tui,
@@ -337,6 +341,7 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
         Command::Net(c) => cmd::net::run(ctx, c).await,
         Command::Route(c) => cmd::route::run(ctx, c).await,
         Command::Resource(c) => cmd::resource::run(ctx, c).await,
+        Command::Up(args) => cmd::up::run(ctx, args).await,
         Command::Render => cmd::deploy::render(ctx).await,
         Command::Plan => cmd::deploy::plan(ctx).await,
         Command::Apply {

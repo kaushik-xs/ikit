@@ -12,6 +12,7 @@ mod aws_shared;
 mod backup;
 mod context;
 mod deploy;
+mod dns;
 mod docker_networks;
 mod doctor;
 mod drift;
@@ -42,6 +43,7 @@ mod services;
 mod static_files;
 mod storage;
 mod targets;
+mod up;
 mod workloads;
 mod zerotier;
 
@@ -95,6 +97,7 @@ pub use secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
 pub use services::{AddServicesReport, ServiceRequest, UnmetDependency};
 pub use storage::{NewStorageRequest, ObjectEntry};
 pub use targets::ZtSsh;
+pub use up::{UpAnswers, UpHost, UpQuestion, UpQuestionKind, UpRun, UpSaved, load_recipe};
 pub use workloads::{ResourcePolicy, SPEC_HEADER, WorkloadDetail};
 pub use zerotier::{ZtJoin, ZtNetworkDetail, ZtNode};
 
