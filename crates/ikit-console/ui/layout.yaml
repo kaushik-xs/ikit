@@ -284,6 +284,19 @@ root:
       - type: ui-menu-separator
       - type: ui-menu-item
         props:
+          label: Write a script
+          href: /scripts/edit
+      - type: ui-menu-item
+        props:
+          label: Back up a database
+          href: /manage/backups
+      - type: ui-menu-item
+        props:
+          label: Everything else (Manage)
+          href: /manage
+      - type: ui-menu-separator
+      - type: ui-menu-item
+        props:
           label: Getting started
           href: /#start
   - type: element
@@ -474,6 +487,68 @@ root:
         - type: text
           props:
             value: Activity
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /manage/backups
+          title: Backups
+          aria-current: '{{ nav == ''backups'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''backups'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''db''] }}'
+        - type: text
+          props:
+            value: Backups
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /manage/scripts
+          title: Scripts
+          aria-current: '{{ nav == ''scripts'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''scripts'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''code''] }}'
+        - type: text
+          props:
+            value: Scripts
       - type: text
         props:
           value: Settings
@@ -515,6 +590,37 @@ root:
           props:
             value: '{{ search.orgs.length }}'
             tag: i
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /manage
+          title: Manage
+          aria-current: '{{ nav == ''manage'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''manage'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''sliders''] }}'
+        - type: text
+          props:
+            value: Manage
       - type: element
         props:
           tag: div
@@ -793,6 +899,27 @@ root:
           href: /orgs
           icon: building
           keywords: ''
+      - type: ui-command-item
+        props:
+          label: Manage
+          href: /manage
+          icon: settings
+          keywords: cli commands tools all
+    - type: ui-command-group
+      props:
+        heading: Manage
+      children:
+      - type: list
+        props:
+          items: '{{ manageNav }}'
+          as: m
+        children:
+        - type: ui-command-item
+          props:
+            label: '{{ m.title }}'
+            href: '{{ m.href }}'
+            icon: settings
+            keywords: '{{ m.keywords }}'
     - type: ui-command-group
       props:
         heading: Create

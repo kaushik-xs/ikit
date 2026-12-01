@@ -1,0 +1,34 @@
+# Manage: every section of `ui/tools.yaml`, by group: each one lists something of ikit's
+# and has the CLI's commands for it.
+# Data: org, groups [{ title, items [{ id, title, hint, scope, count }] }].
+version: 1
+root:
+  type: stack
+  props: { gap: 24 }
+  children:
+    - { type: include, props: { name: head-text, with: { title: Manage, text: "Everything the ikit CLI does, by area: each section lists what's there and runs the commands for it as jobs." } } }
+    - type: list
+      props: { items: "{{ groups }}", as: g }
+      style: { display: contents }
+      children:
+        - type: stack
+          props: { gap: 10 }
+          children:
+            - { type: text, props: { value: "{{ g.title }}", tag: h2 }, style: { margin: 0, font-size: 15, font-weight: 600, color: $color.muted, text-transform: uppercase, letter-spacing: 0.4 } }
+            - type: element
+              style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fill, minmax(260px, 1fr))" }
+              children:
+                - type: list
+                  props: { items: "{{ g.items }}", as: s }
+                  style: { display: contents }
+                  children:
+                    - type: element
+                      props: { tag: a }
+                      attrs: { href: "/manage/{{ s.id }}?org={{ org }}", class: k-tile }
+                      children:
+                        - type: element
+                          style: { display: flex, align-items: baseline, gap: 8 }
+                          children:
+                            - { type: text, props: { value: "{{ s.title }}", tag: b } }
+                            - { type: text, props: { value: "{{ s.scope }}", tag: small }, style: { margin-left: auto, color: $color.muted } }
+                        - { type: text, props: { value: "{{ s.hint }}", tag: small }, style: { color: $color.muted } }

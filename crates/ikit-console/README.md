@@ -37,7 +37,7 @@ problem.
 ## What's in it
 
 The sidebar is grouped by what you do: **Home**; **Build** (Environments, Services, Targets);
-**Run** (Activity); **Settings** (Orgs). Everything that creates something is in the top bar's
+**Run** (Activity, Backups, Scripts); **Settings** (Orgs, Manage). Everything that creates something is in the top bar's
 **+ Create** menu and in search.
 
 | Page | Does |
@@ -54,6 +54,9 @@ The sidebar is grouped by what you do: **Home**; **Build** (Environments, Servic
 | **Edit a service** (`/services/edit`) | Move a service to another group and/or switch its version constraint (its range, `latest`, `^N` per major, or a pinned version), and deploy if asked. Runs `svc edit` and `apply`. Reached from the ⋯ menu of a service on the workload page |
 | **Set a secret or value** (`/secrets/new`) | Every setting of a workload's services with whether it's set; set, generate or unset one (`svc set`), and deploy so it takes effect |
 | **Targets**, **Services**, **Orgs**, **Activity** | Machines, the registry, orgs, every job with its log. Empty ones say what to do first |
+| **Manage** (`/manage`) | Every other ikit command, by area, as the TUI has them: each section lists what's there (`ikit … -o json`) with the CLI's commands as buttons and ⋯ menu items. Run: Deploy, Services, Service groups, Hooks, Runs. Data: Backups, Storage, Scripts, Buckets and queues, Backends. Network: Routes, ZeroTier, Docker networks, Workload links. Build: Workloads, Registry, Image registry logins, Targets, Environments. Settings: Profiles, MCP, Secrets and sync, Problems, Orgs. Each command is a form (one dialog), runs as a job, and asks for the name typed back before anything it can't undo. Described in `ui/tools.yaml` |
+| **Backups** (`/manage/backups`) | A workload's database backups: back up now (`backup run`, with a storage and how many to keep), restore one (name typed back), prune, and the crontab line for a schedule (`backup schedule`; your crontab isn't changed). Storage holds where they go: add, test, list objects |
+| **Scripts** (`/manage/scripts`, `/scripts/edit`) | The org's script library: the whole file (its `# ikit:` header and body) edited in the browser, or a new one from an example per language; saved with `ikit script add` from `~/.ikit-console/scripts/<org>/` (owner-only), or, when you switch it on, written back to the file it was added from. Shows where it runs, the values it reads and the hooks using it. Run it against a workload (a dry run first, showing what it runs with), see its history, remove it |
 | **Delete** (`/delete`) | Every row's ⋯ menu has one: an org, a target (detached, the machine isn't touched), a registry service or version, a workload's service, group, route or hook. Says what goes and what stays, lists what still uses it (and then can't be confirmed), warns when other services depend on one, and asks for the name typed back |
 
 ### New environment
@@ -116,6 +119,10 @@ log, as are the gateway key and the VAPID private key.
 - ikit runs with `--no-input`, with arguments as a list (no shell). Names are checked before
   they reach ikit.
 - Destroy asks for the workload's name. Deleting volumes is a separate switch.
+- Manage's commands come only from `ui/tools.yaml`; a request names a section and an action, not
+  a command. What you type is one argument each (`--flag=value`), a value on its own may not
+  start with `-`, and passwords and secret fields go in `IKIT_SECRET_*` variables. Text that
+  becomes a file (SQL, proxy directives, a registry) is written owner-only and removed after.
 - Whoever is signed in can act as you with ikit and reveal secrets: don't share the link or
   forward the port.
 
@@ -127,11 +134,14 @@ src/launch.rs   Launch environment: validation and the job
 src/jobs.rs     jobs: steps, log, masking, history file
 src/ikit.rs     running ikit
 src/watch.rs    the background snapshot: containers, problems, map, trend, Ask
+src/manage.rs   Manage: ui/tools.yaml's sections, their pages, and each action as a job
+src/scripts.rs  the script editor
 src/environment.rs  New environment, ready check, stop / undo / retry, connect
 src/pages.rs    each page's data from ikit
 src/render.rs   layout + screen → HTML (iRender)
 ui/layout.yaml  the frame: sidebar, header
 ui/console.css  the look (dark only); ui/icons.json the icons
+ui/tools.yaml   the Manage sections: list command, columns, actions with their inputs
 ui/screens/     one document per page (lists, details, create forms)
 ui/samples/     sample data for `check`
 ```

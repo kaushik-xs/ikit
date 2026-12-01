@@ -46,7 +46,7 @@ pub fn status_label(s: &str) -> String {
     }
 }
 
-async fn orgs_list() -> Result<Vec<Json>> {
+pub(crate) async fn orgs_list() -> Result<Vec<Json>> {
     Ok(arr(&ik(&["org", "list"]).await?))
 }
 
@@ -57,14 +57,14 @@ fn active(orgs: &[Json]) -> Option<String> {
         .or_else(|| orgs.first().map(|o| st(&o["name"])))
 }
 
-fn pick_org(orgs: &[Json], wanted: Option<&str>) -> Option<String> {
+pub(crate) fn pick_org(orgs: &[Json], wanted: Option<&str>) -> Option<String> {
     match wanted {
         Some(w) if orgs.iter().any(|o| o["name"] == w) => Some(w.to_string()),
         _ => active(orgs),
     }
 }
 
-fn org_options(orgs: &[Json]) -> Json {
+pub(crate) fn org_options(orgs: &[Json]) -> Json {
     json!(
         orgs.iter()
             .map(|o| json!({ "value": o["name"], "label": o["name"] }))
@@ -263,6 +263,7 @@ pub async fn chrome(jobs: &Jobs) -> Json {
         "orgSwitch": org_options(&orgs),
         "runningJobs": running,
         "currentOrg": org,
+        "manageNav": crate::manage::nav(),
     })
 }
 

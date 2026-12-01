@@ -1,0 +1,131 @@
+# A script of the org's library, edited as its whole file (`# ikit:` header and body), or a
+# new one. Saving runs `ikit script add` (see src/scripts.rs).
+# Data: org, orgOptions, isNew, name, interpreter, langLabel, langOptions, body, templates
+# (new: a starting file per language), description, runsOn, source, canWriteSource, updated,
+# checksum, hooks, params [{ name, from, default }], taken, workloads, firstWorkload.
+version: 1
+state:
+  name: "{{ name }}"
+  lang: "{{ interpreter }}"
+  body: "{{ body }}"
+  writeSource: false
+  runOn: "{{ firstWorkload }}"
+fragments:
+  doc-line:
+    type: element
+    props: { tag: li }
+    children: [ { type: text, props: { value: "{{ t }}" } } ]
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: element
+      style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: head-text, with: { title: "{{ isNew ? 'New script' : name }}", text: "{{ isNew ? 'A script for the org library. The header says what it is called, where it runs and which values it reads.' : (description != '' ? description : 'A script in the org library.') }}" } } }
+        - type: if
+          props: { when: "{{ !isNew }}" }
+          children:
+            - { type: ui-button, props: { label: Run history, variant: outline, href: "/manage/scripts?org={{ org }}" } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-card
+          children:
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - type: if
+                  props: { when: "{{ isNew }}" }
+                  children:
+                    - type: element
+                      style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
+                      children:
+                        - type: ui-field
+                          props: { label: Name, description: "{{ includes(taken, name) ? 'Taken: open that script to change it.' : 'Letters, digits, - _ and .' }}" }
+                          children: [ { type: ui-input, props: { bind: name, placeholder: backup-postgres }, attrs: { autocomplete: "off" } } ]
+                        - type: ui-field
+                          props: { label: Language, description: Picking one starts from its example }
+                          children:
+                            - type: ui-select
+                              props: { options: "{{ langOptions }}", bind: lang }
+                              on: { change: { action: set_state, key: body, value: "{{ templates[lang] }}" } }
+                - type: ui-field
+                  props: { label: "{{ isNew ? 'The file' : 'The file (' + langLabel + ')' }}", description: "The # ikit: header names it and says where it runs (runs_on) and which values it reads (params); a normal comment ends it. See docs/scripts.md." }
+                  children:
+                    - { type: ui-textarea, props: { bind: body, rows: 30 }, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5, line-height: 1.5, white-space: pre, overflow-x: auto, tab-size: 4 }, attrs: { spellcheck: "false", wrap: "off", aria-label: Script } }
+                - type: if
+                  props: { when: "{{ canWriteSource }}" }
+                  children:
+                    - { type: ui-switch, props: { label: "{{ 'Also save to ' + source }}", bind: writeSource } }
+                - type: element
+                  style: { display: flex, gap: 8, justify-content: flex-end }
+                  children:
+                    - { type: ui-button, props: { label: Cancel, variant: outline, href: "/manage/scripts?org={{ org }}" } }
+                    - type: ui-button
+                      props: { label: "{{ isNew ? 'Add to the org' : 'Save' }}", disabled: "{{ name == '' || body == '' || (isNew && includes(taken, name)) }}" }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/scripts, body: { org: "{{ org }}", name: "{{ name }}", is_new: "{{ isNew }}", body: "{{ body }}", interpreter: "{{ lang }}", write_source: "{{ writeSource }}" }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+        - type: stack
+          props: { gap: 20 }
+          children:
+            - type: if
+              props: { when: "{{ !isNew }}" }
+              children:
+                - type: ui-card
+                  props: { title: About it }
+                  children:
+                    - type: ui-description-list
+                      children:
+                        - { type: ui-description-item, props: { label: Runs on, value: "{{ runsOn }}" } }
+                        - { type: ui-description-item, props: { label: Language, value: "{{ langLabel }}" } }
+                        - { type: ui-description-item, props: { label: Changed, value: "{{ updated }}" } }
+                        - { type: ui-description-item, props: { label: Checksum, value: "{{ checksum }}" } }
+                        - { type: ui-description-item, props: { label: Added from, value: "{{ source != '' ? source : '—' }}" } }
+                        - { type: ui-description-item, props: { label: Hooks running it, value: "{{ hooks != '' ? hooks : 'None' }}" } }
+            - type: if
+              props: { when: "{{ params.length > 0 }}" }
+              children:
+                - type: ui-card
+                  props: { title: Values it reads }
+                  children:
+                    - type: ui-description-list
+                      children:
+                        - type: list
+                          props: { items: "{{ params }}", as: p }
+                          style: { display: contents }
+                          children:
+                            - { type: ui-description-item, props: { label: "{{ p.name }}", value: "{{ p.from + (p.default != '' ? ' (default ' + p.default + ')' : '') }}" } }
+            - type: if
+              props: { when: "{{ !isNew && workloads.length > 0 }}" }
+              children:
+                - type: ui-card
+                  props: { title: Try it, description: "Shows what it would run with: values resolved, secrets hidden. Nothing runs." }
+                  children:
+                    - type: stack
+                      props: { gap: 10 }
+                      children:
+                        - type: ui-field
+                          props: { label: Against }
+                          children: [ { type: ui-select, props: { options: "{{ workloads }}", bind: runOn } } ]
+                        - type: ui-button
+                          props: { label: Dry run, variant: outline }
+                          style: { width: 100% }
+                          on:
+                            click:
+                              - { action: submit, endpoint: /api/manage, body: { section: scripts, action: run, org: "{{ org }}", wl: "", row: { _key: "{{ name }}" }, values: ["{{ runOn }}", "", "", "", "", "", true] }, into: resp }
+                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+            - type: ui-card
+              props: { title: The header }
+              children:
+                - type: element
+                  props: { tag: ul }
+                  style: { margin: 0, padding-left: 18, font-size: 13, color: $color.muted, display: flex, flex-direction: column, gap: 6 }
+                  children:
+                    - { type: include, props: { name: doc-line, with: { t: "runs_on: target (the workload's host, in its compose folder), local (this machine) or service:<name> (inside that container)" } } }
+                    - { type: include, props: { name: doc-line, with: { t: "params: NAME: service.<svc>.env.<KEY>, .host, .container or .internal_url; { from: …, default: … }; { value: … }" } } }
+                    - { type: include, props: { name: doc-line, with: { t: "input: csv: columns: [...] builds a CSV from the services' env, passed as the first argument" } } }
+                    - { type: include, props: { name: doc-line, with: { t: "timeout: seconds (default 600). Secrets reach it through env vars, never a command line." } } }

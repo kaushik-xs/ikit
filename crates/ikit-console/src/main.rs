@@ -14,8 +14,10 @@ mod environment;
 mod ikit;
 mod jobs;
 mod launch;
+mod manage;
 mod pages;
 mod render;
+mod scripts;
 mod watch;
 
 use anyhow::{Result, bail};
@@ -839,6 +841,76 @@ async fn target_attach(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Re
         },
     );
     started(id)
+}
+
+async fn manage_index(State(app): State<Shared>) -> Response {
+    let d = manage::index().await;
+    page(&app, "manage-index", "manage", "Manage", d).await
+}
+
+async fn manage_page(
+    State(app): State<Shared>,
+    AxPath(id): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = manage::page(
+        &id,
+        q.get("org").map(String::as_str),
+        q.get("wl").map(String::as_str),
+    )
+    .await;
+    if d.as_ref().is_err_and(|e| format!("{e}").starts_with("not found")) {
+        return lost(&app, &format!("There is no section called {id}.")).await;
+    }
+    let title = d
+        .as_ref()
+        .ok()
+        .and_then(|d| d["section"]["title"].as_str())
+        .unwrap_or("Manage")
+        .to_string();
+    // Scripts and Backups have sidebar entries of their own.
+    let nav = match id.as_str() {
+        "scripts" => "scripts",
+        "backups" => "backups",
+        _ => "manage",
+    };
+    page(&app, "manage", nav, &title, d).await
+}
+
+async fn manage_api(State(app): State<Shared>, AxJson(b): AxJson<manage::Run>) -> Response {
+    let key = request_key(&("manage", &b));
+    match manage::start(&app.jobs, key, b) {
+        Ok(id) => started(id),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
+async fn script_edit_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = scripts::page(
+        q.get("org").map(String::as_str),
+        q.get("name").map(String::as_str),
+        q.get("lang").map(String::as_str),
+    )
+    .await;
+    if d.as_ref().is_err_and(|e| format!("{e}").starts_with("not found")) {
+        return lost(&app, "There is no such script.").await;
+    }
+    let title = match q.get("name") {
+        Some(n) if !n.is_empty() => n.clone(),
+        _ => "New script".into(),
+    };
+    page(&app, "script-edit", "scripts", &title, d).await
+}
+
+async fn script_save(State(app): State<Shared>, AxJson(b): AxJson<scripts::Save>) -> Response {
+    let key = request_key(&("script", &b));
+    match scripts::save(&app.jobs, key, b).await {
+        Ok(id) => started(id),
+        Err(e) => bad(format!("{e:#}")),
+    }
 }
 
 async fn target_test(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
@@ -1894,6 +1966,13 @@ fn router(app: Shared) -> Router {
         .route("/api/logs/{wl}/{svc}", get(logs_api))
         .route("/api/jobs/{id}/stop", post(job_stop))
         .route("/api/jobs/{id}/retry", post(job_retry))
+        .route("/manage", get(manage_index))
+        .route("/manage/{id}", get(manage_page))
+        .route("/api/manage", post(manage_api))
+        .route("/scripts", get(|| async { axum::response::Redirect::to("/manage/scripts") }))
+        .route("/backups", get(|| async { axum::response::Redirect::to("/manage/backups") }))
+        .route("/scripts/edit", get(script_edit_page))
+        .route("/api/scripts", post(script_save))
         .route("/console.css", get(css))
         .route("/launch", get(launch_page))
         .route("/jobs", get(jobs_page))

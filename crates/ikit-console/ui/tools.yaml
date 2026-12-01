@@ -1,0 +1,734 @@
+# Manage: every `ikit` command the console has no page of its own for, as sections like
+# the TUI's (crates/ikit-tui/src/sections.rs). `src/manage.rs` lists each section with
+# `ikit … -o json` and runs its actions as jobs, with `--no-input`.
+#
+# A section: id, title, group (the Manage page's headings), scope (home: no org; org; wl:
+# also a workload), hint, list (the command), rows (array, field:<name>, groups, routes,
+# resources), key (the row field an action's {row} is), columns ([label, path]; paths are
+# dotted, `a[].b` maps over a list), actions.
+#
+# An action: id, label, row (true: in each row's ⋯ menu, else a button above the table),
+# args or steps ([{ label, args }], run in order), inputs, confirm (a question), typed (the
+# row's key, or the workload with `typed: wl`, must be typed back), danger, href (a link
+# instead of a command), title (the job's title).
+#
+# Arguments, each an argument of its own (never through a shell):
+#   {row} {row.a.b}    the row's key, a field of the row; {row.a*} each item of a list
+#   {org} {wl}         the page's org and workload
+#   {x}                input x, required;  {x?} dropped when empty;  {x*} each item of it
+#   --flag={x}         --flag=<x>, dropped when x is empty;  --flag*={x} once per item
+#   --flag?{x}         --flag when the switch x is on
+# A value standing on its own may not start with `-` (it would read as a flag).
+#
+# Input kinds: text (default), number, select (options, or source: workloads, targets,
+# storages, profiles, services, groups, envs, scripts, networks, backends, registry,
+# hooks), switch, lines (one item per line), password (sent in the env var `env`, never
+# as an argument), secrets (KEY=value lines, each sent as `env` with {KEY} replaced;
+# {x} in args is then the keys), textfile (written to a private file whose path is the
+# argument; `ext` names its extension).
+
+sections:
+  # ---------------------------------------------------------------- Run
+  - id: deploy
+    title: Deploy
+    group: Run
+    scope: wl
+    hint: The workload's containers on its target. Render, plan and apply it; logs, drift and destroy.
+    list: [status]
+    rows: field:containers
+    key: service
+    columns: [[Service, service], [State, state], [Health, health], [Status, status], [Ports, ports]]
+    actions:
+      - { id: plan, label: Plan, args: [plan] }
+      - { id: apply, label: Apply, args: [apply, -y, "--allow-changed?{changed}"], inputs: [{ name: changed, label: Re-run hook scripts that changed since they were applied, kind: switch }], confirm: "Deploy {wl} to its target?" }
+      - { id: force, label: Apply (force), args: [apply, -y, --force], confirm: "Re-apply {wl} even without changes? Drifted containers are recreated." }
+      - { id: pull, label: Pull images and apply, args: [apply, -y, --pull], confirm: "Pull every image of {wl} and recreate what changed?" }
+      - { id: render, label: Show compose file, args: [render] }
+      - { id: drift, label: Check drift, args: [status, --drift, "--all?{all}"], inputs: [{ name: all, label: Every applied workload in the org, kind: switch }] }
+      - { id: destroy, label: Destroy…, danger: true, typed: wl, args: [destroy, -y, "--volumes?{volumes}"], inputs: [{ name: volumes, label: Also delete its volumes (all data), kind: switch }] }
+      - id: logs
+        label: Logs
+        row: true
+        args: [logs, "{row}", "--tail={tail}", "--since={since}", "--timestamps?{ts}"]
+        inputs:
+          - { name: tail, label: Lines from the end, kind: number, default: "200" }
+          - { name: since, label: Only newer than, placeholder: "10m, 2h or 2026-11-28T10:00:00" }
+          - { name: ts, label: Timestamps, kind: switch }
+      - { id: pull-one, label: Pull and recreate, row: true, args: [apply, -y, "--pull", "{row}"], confirm: "Pull {row}'s image and recreate it if it changed?" }
+
+  - id: services
+    title: Services
+    group: Run
+    scope: wl
+    hint: The workload's services. Each change takes effect on the next deploy.
+    list: [svc, list]
+    rows: array
+    key: name
+    columns: [[Name, name], [Group, group], [Version, version], [Constraint, constraint], [Published, publish], [Image, image]]
+    actions:
+      - id: add
+        label: Add services
+        args: [svc, add, "{services*}", "--group={group}", "--name={name}", "--with-deps?{deps}", "--set*={set}"]
+        inputs:
+          - { name: services, label: Services, kind: lines, required: true, placeholder: "postgres@16\nredis", help: "SERVICE[@CONSTRAINT], one per line" }
+          - { name: group, label: Group, kind: select, options: ["", app, platform, data], help: "Blank: each one's registry category" }
+          - { name: name, label: Instance name, help: "Only with one service: run it under another name" }
+          - { name: deps, label: Add missing dependencies, kind: switch, default: true }
+          - { name: set, label: Values, kind: lines, placeholder: "SERVICE.KEY=VALUE" }
+      - { id: show, label: Show, row: true, args: [svc, show, "{row}"] }
+      - { id: resolved, label: Show resolved env, row: true, args: [svc, show, "{row}", --resolved] }
+      - id: set
+        label: Set values…
+        row: true
+        args: [svc, set, "{row}", "{values*}", "--unset*={unset}", "--generate*={generate}"]
+        inputs:
+          - { name: values, label: Set, kind: lines, placeholder: "KEY=VALUE" }
+          - { name: unset, label: Unset, kind: lines, placeholder: "KEY" }
+          - { name: generate, label: Generate (secrets marked generate), kind: lines, placeholder: "KEY" }
+      - id: secret
+        label: Set a secret…
+        row: true
+        args: [svc, set, "{row}", "--secret={key}"]
+        inputs:
+          - { name: key, label: Secret, required: true, placeholder: SMTP_PASS }
+          - { name: value, label: Value, kind: password, required: true, env: "IKIT_SECRET_{row}_{key}" }
+      - id: reveal
+        label: Reveal a secret…
+        row: true
+        confirm: "Show this secret of {row} in clear text in the job's log?"
+        args: [svc, secret, show, "{row}", "{key}", -y]
+        inputs: [{ name: key, label: Secret, required: true }]
+      - id: upgrade
+        label: Upgrade…
+        row: true
+        args: [svc, upgrade, "{row}", "--to={to}"]
+        inputs: [{ name: to, label: New constraint, placeholder: "^17 or 17.2.0", help: "Blank: the newest matching its constraint" }]
+      - id: deploy
+        label: Deploy a version…
+        row: true
+        confirm: "Deploy that version of {row}? It is put back if the deploy fails."
+        args: [svc, deploy, "{row}", "--version={version}", "--image={image}", "--digest={digest}", "--no-rollback?{norollback}", -y]
+        inputs:
+          - { name: version, label: Version, required: true, placeholder: "1.4.0" }
+          - { name: image, label: Image, help: "Blank: the current repository with that tag" }
+          - { name: digest, label: Digest, placeholder: "sha256:…" }
+          - { name: norollback, label: Leave a failed version in place, kind: switch }
+      - id: publish
+        label: Publish ports…
+        row: true
+        args: [svc, publish, "{row}", "{ports*}", "--auto?{auto}", "--bind={bind}", "--remove*={remove}"]
+        inputs:
+          - { name: ports, label: Publish, kind: lines, placeholder: "8080:80\n127.0.0.1::5432" }
+          - { name: auto, label: Every port the registry declares, kind: switch }
+          - { name: bind, label: Bind address (with auto), placeholder: 127.0.0.1 }
+          - { name: remove, label: Stop publishing host ports, kind: lines }
+      - id: declare-env
+        label: Declare an env var…
+        row: true
+        confirm: "Declare it in registry {row.registry_service}@{row.version}? Every workload on that version gets it."
+        args: [registry, version, set, "{row.registry_service}", "{row.version}", "--env*={env}", "--secret-env*={secret}", -y]
+        inputs:
+          - { name: env, label: Env vars, kind: lines, placeholder: "NAME or NAME=DEFAULT" }
+          - { name: secret, label: Secret env vars, kind: lines, placeholder: NAME }
+      - { id: backup, label: Back up now, row: true, args: [backup, run, "{row}"] }
+      - { id: rotate, label: Rotate its access key, row: true, args: [res, rotate, "{row}"], confirm: "Give {row} a new access key? The next apply switches to it." }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [svc, rm, "{row}", -y] }
+
+  - id: groups
+    title: Service groups
+    group: Run
+    scope: wl
+    hint: The workload's groups (app, platform, data), each its own Docker network.
+    list: [sg, list]
+    rows: groups
+    key: group
+    columns: [[Group, group], [Services, "services[].name"]]
+    actions:
+      - id: add
+        label: Add to a group
+        args: [sg, add, "{group}", "--services={services}", "--with-deps?{deps}", "--set*={set}"]
+        inputs:
+          - { name: group, label: Group, kind: select, options: [app, platform, data], required: true }
+          - { name: services, label: Services, required: true, placeholder: "postgres@16,redis" }
+          - { name: deps, label: Add missing dependencies, kind: switch, default: true }
+          - { name: set, label: Values, kind: lines, placeholder: "SERVICE.KEY=VALUE" }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [sg, rm, "{row}", -y] }
+
+  - id: hooks
+    title: Hooks
+    group: Run
+    scope: wl
+    hint: SQL, shell, HTTP, MCP and script hooks that run around the workload's deploys.
+    list: [hook, list]
+    rows: array
+    key: name
+    columns: [[Order, ord], [Name, name], [Phase, phase], [Kind, kind], [Fails the run, fail_on_error]]
+    actions:
+      - { id: run-all, label: Run all, args: [hook, run, "--allow-changed?{changed}"], inputs: [{ name: changed, label: Re-run SQL that changed since it was applied, kind: switch }] }
+      - id: add-script
+        label: Add a script hook
+        args: [hook, add, "{name}", "--script={script}", "--param*={params}", "--phase={phase}", "--warn-only?{warn}"]
+        inputs:
+          - { name: name, label: Name, required: true }
+          - { name: script, label: Script, kind: select, source: scripts, required: true }
+          - { name: params, label: Params, kind: lines, placeholder: "NAME=value or NAME=@source" }
+          - { name: phase, label: Phase, kind: select, options: [post-apply, post-data, pre-apply, pre-destroy] }
+          - { name: warn, label: Only warn when it fails, kind: switch }
+      - id: add-shell
+        label: Add a shell hook
+        args: [hook, add, "{name}", "--shell={command}", "--service={service}", "--phase={phase}", "--warn-only?{warn}"]
+        inputs:
+          - { name: name, label: Name, required: true }
+          - { name: command, label: Command, required: true, help: "Run with sh -c; $IKIT_WORKLOAD, $IKIT_ENV, $IKIT_PHASE … are set" }
+          - { name: service, label: In the container of, kind: select, source: services, help: "Blank: on the target host" }
+          - { name: phase, label: Phase, kind: select, options: [post-apply, post-data, pre-apply, pre-destroy] }
+          - { name: warn, label: Only warn when it fails, kind: switch }
+      - id: add-sql
+        label: Add a SQL hook
+        args: [hook, add, "{name}", "--source={sql}", "--service={service}", "--database={database}", "--via={via}", "--engine={engine}", "--warn-only?{warn}"]
+        inputs:
+          - { name: name, label: Name, required: true }
+          - { name: sql, label: SQL, kind: textfile, ext: sql, required: true }
+          - { name: service, label: Database service, kind: select, source: services, required: true }
+          - { name: database, label: Database, help: "Blank: the one the service's env configures" }
+          - { name: via, label: Via, kind: select, options: [exec, direct] }
+          - { name: engine, label: Engine, kind: select, options: ["", postgres, mysql] }
+          - { name: warn, label: Only warn when it fails, kind: switch }
+      - id: add-http
+        label: Add an HTTP hook
+        args: [hook, add, "{name}", "--http={http}", "--body={body}", "--header*={headers}", "--phase={phase}", "--fail-on-error?{fail}"]
+        inputs:
+          - { name: name, label: Name, required: true }
+          - { name: http, label: Method and URL, required: true, placeholder: "POST https://hooks.slack.com/services/…" }
+          - { name: body, label: Body, help: "{{workload}}, {{env}}, {{phase}} … are replaced" }
+          - { name: headers, label: Headers, kind: lines, placeholder: "Name: value" }
+          - { name: phase, label: Phase, kind: select, options: [post-apply, post-data, pre-apply, pre-destroy] }
+          - { name: fail, label: Fail the run when it fails, kind: switch }
+      - id: add-mcp
+        label: Add an MCP hook
+        args: [hook, add, "{name}", "--mcp={command}", "--tool={tool}", "--args={json}", "--phase={phase}", "--warn-only?{warn}"]
+        inputs:
+          - { name: name, label: Name, required: true }
+          - { name: command, label: Server command, required: true, placeholder: "npx -y @acme/mcp-server" }
+          - { name: tool, label: Tool, required: true }
+          - { name: json, label: Arguments (JSON), placeholder: "{}" }
+          - { name: phase, label: Phase, kind: select, options: [post-apply, post-data, pre-apply, pre-destroy] }
+          - { name: warn, label: Only warn when it fails, kind: switch }
+      - { id: run, label: Run now, row: true, args: [hook, run, "{row}", "--allow-changed?{changed}"], inputs: [{ name: changed, label: Re-run SQL that changed, kind: switch }] }
+      - { id: history, label: History, row: true, args: [hook, history, "{row}", "--limit={limit}"], inputs: [{ name: limit, label: Runs, kind: number, default: "20" }] }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [hook, rm, "{row}", -y] }
+
+  - id: runs
+    title: Runs
+    group: Run
+    scope: wl
+    hint: The workload's apply, destroy and backup history.
+    list: [wl, runs, --limit, "50"]
+    rows: array
+    key: id
+    columns: [[Id, id], [Action, action], [Result, result], [By, actor], [Started, started_at], [Error, error]]
+    actions: []
+
+  # ---------------------------------------------------------------- Data
+  - id: backups
+    title: Backups
+    group: Data
+    scope: wl
+    hint: Database backups of the workload's services, kept in a storage. Restoring replaces the data in the database.
+    list: [backup, list]
+    rows: array
+    key: id
+    columns: [[Id, id], [Service, service], [Database, database], [Storage, storage], [Size, size], [Created, created_at]]
+    actions:
+      - id: run
+        label: Back up now
+        args: [backup, run, "{service}", "--storage={storage}", "--keep={keep}"]
+        inputs:
+          - { name: service, label: Database service, kind: select, source: services, required: true }
+          - { name: storage, label: Storage, kind: select, source: storages, help: "Blank: the only one" }
+          - { name: keep, label: Then keep only the newest, kind: number, help: "Per database; blank keeps all" }
+      - id: prune
+        label: Prune…
+        danger: true
+        confirm: "Delete all but the newest {keep} backups of each database of {service}?"
+        args: [backup, prune, "{service}", "--keep={keep}", -y]
+        inputs:
+          - { name: service, label: Database service, kind: select, source: services, required: true }
+          - { name: keep, label: Keep the newest, kind: number, required: true, default: "7" }
+      - id: schedule
+        label: Schedule…
+        args: [backup, schedule, "{service}", "--cron={cron}", "--storage={storage}", "--keep={keep}"]
+        inputs:
+          - { name: service, label: Database service, kind: select, source: services, required: true }
+          - { name: cron, label: Cron, default: "0 2 * * *", help: 5-field cron expression }
+          - { name: storage, label: Storage, kind: select, source: storages }
+          - { name: keep, label: Keep the newest, kind: number, default: "7" }
+      - { id: all, label: Every workload's backups, args: [backup, list, --all] }
+      - { id: restore, label: Restore…, row: true, danger: true, typed: row, args: [backup, restore, "{row}", -y] }
+
+  - id: storage
+    title: Storage
+    group: Data
+    scope: org
+    hint: Blob storage that backups (and remote org state) go to.
+    list: [storage, list]
+    rows: array
+    key: name
+    columns: [[Name, name], [Provider, provider], [Bucket, bucket], [Prefix, prefix], [Profile, profile]]
+    actions:
+      - id: add
+        label: Add storage
+        args: [storage, add, "{name}", "--provider={provider}", "--bucket={bucket}", "--prefix={prefix}", "--profile={profile}", "--endpoint={endpoint}", "--region={region}", "--account={account}", "--root={root}"]
+        inputs:
+          - { name: name, label: Name, required: true }
+          - { name: provider, label: Provider, kind: select, options: [s3, azure, gcs, local], required: true }
+          - { name: bucket, label: Bucket or container, help: "Any label for local storage" }
+          - { name: prefix, label: Prefix }
+          - { name: profile, label: Profile, kind: select, source: profiles, help: "Blank: credentials from the environment" }
+          - { name: endpoint, label: S3-compatible endpoint, placeholder: "http://localhost:9000" }
+          - { name: region, label: Region }
+          - { name: account, label: Azure account }
+          - { name: root, label: Local folder }
+      - { id: show, label: Show, row: true, args: [storage, show, "{row}"] }
+      - { id: test, label: Test, row: true, args: [storage, test, "{row}"] }
+      - { id: objects, label: List objects, row: true, args: [storage, objects, "{row}", "{prefix?}"], inputs: [{ name: prefix, label: Under prefix }] }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [storage, rm, "{row}", -y] }
+
+  - id: scripts
+    title: Scripts
+    group: Data
+    scope: org
+    hint: The org's script library (backups, seeds, migrations). Each runs against a workload with its values resolved from ikit.
+    list: [script, list]
+    rows: array
+    key: name
+    columns: [[Name, name], [Language, interpreter], [Runs on, runs_on], [Description, description]]
+    actions:
+      - { id: new, label: New script, href: "/scripts/edit?org={org}" }
+      - { id: history, label: Run history, args: [script, history, "--limit={limit}"], inputs: [{ name: limit, label: Runs, kind: number, default: "20" }] }
+      - { id: edit, label: Edit, row: true, href: "/scripts/edit?org={org}&name={row}" }
+      - id: run
+        label: Run…
+        row: true
+        title: "Run {row}"
+        steps:
+          - { label: What it runs with, args: ["--wl={on}", script, run, "{row}", "--from={from}", "--param*={params}", "--database={database}", "--timeout={timeout}", --dry-run, "--", "{args*}"] }
+          - { label: Run, args: ["--wl={on}", script, run, "{row}", "--from={from}", "--param*={params}", "--database={database}", "--timeout={timeout}", -y, "--", "{args*}"], unless: dry }
+        inputs:
+          - { name: on, label: Against workload, kind: select, source: workloads, required: true }
+          - { name: from, label: Reading "from." values of, kind: select, source: workloads }
+          - { name: params, label: Params, kind: lines, placeholder: "NAME=value or NAME=@source" }
+          - { name: database, label: Database (SQL) }
+          - { name: timeout, label: Timeout (seconds), kind: number }
+          - { name: args, label: Arguments, kind: lines }
+          - { name: dry, label: Only show what it would run with, kind: switch }
+      - { id: show, label: Show, row: true, args: [script, show, "{row}", --body] }
+      - { id: runs, label: History, row: true, args: [script, history, "{row}", "--limit={limit}"], inputs: [{ name: limit, label: Runs, kind: number, default: "20" }] }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [script, rm, "{row}", -y] }
+
+  - id: resources
+    title: Buckets and queues
+    group: Data
+    scope: wl
+    hint: Buckets and queues the workload's services need, and the access keys they get.
+    list: [res, list]
+    rows: resources
+    key: _key
+    columns: [[Resource, _key], [API, resource.api], [Id, resource.external_id], [Backend, bound_to], [Status, resource.status], [Used by, used_by]]
+    actions:
+      - { id: keys, label: Access keys, args: [res, keys, list, "--all?{all}"], inputs: [{ name: all, label: Every workload's, kind: switch }] }
+      - { id: all, label: Every workload's resources, args: [res, list, --all] }
+      - { id: rotate, label: Rotate a key…, args: [res, rotate, "{service}"], inputs: [{ name: service, label: Service, kind: select, source: services, required: true }] }
+      - { id: keys-rm, label: Delete a removed service's keys…, danger: true, args: [res, keys, rm, "{service}", "--keep?{keep}", -y], inputs: [{ name: service, label: Service, required: true }, { name: keep, label: Forget them but leave them in IAM, kind: switch }], confirm: "Delete {service}'s IAM user and keys?" }
+      - { id: show, label: Show, row: true, args: [res, show, "{row}"] }
+      - { id: bind, label: Create on another backend…, row: true, args: [res, bind, "{row}", "{backend}"], inputs: [{ name: backend, label: Backend, kind: select, source: backends, required: true }] }
+      - { id: adopt, label: Adopt an existing one…, row: true, args: [res, adopt, "{row}", "{id}"], inputs: [{ name: id, label: Bucket or queue name or URL, required: true }] }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [res, rm, "{row}", "--keep?{keep}", -y], inputs: [{ name: keep, label: Forget it but leave it at the backend, kind: switch }] }
+
+  - id: backends
+    title: Backends
+    group: Data
+    scope: org
+    hint: AWS, or S3/SQS-compatible servers, that create the buckets and queues; and which envs use them.
+    list: [res, backend, list]
+    rows: field:backends
+    key: name
+    columns: [[Name, name], [API, api], [Provider, provider], [Profile, profile], [Endpoint, endpoint], [Region, region]]
+    actions:
+      - id: add
+        label: Add a backend
+        args: [res, backend, add, "{name}", "--api={api}", "--provider={provider}", "--profile={profile}", "--region={region}", "--endpoint={endpoint}", "--per-service-keys?{keys}", "--boundary={boundary}"]
+        inputs:
+          - { name: name, label: Name, required: true }
+          - { name: api, label: API, kind: select, options: [s3, sqs], required: true }
+          - { name: provider, label: Provider, default: aws }
+          - { name: profile, label: AWS profile, kind: select, source: profiles }
+          - { name: region, label: Region }
+          - { name: endpoint, label: Compatible server, placeholder: "http://minio.lan:9000" }
+          - { name: keys, label: An IAM user and key per service (AWS), kind: switch }
+          - { name: boundary, label: Permissions boundary ARN }
+      - { id: bind, label: Bind an env…, args: [res, backend, bind, "{env}", "{backends*}"], inputs: [{ name: env, label: Env, kind: select, source: envs, required: true }, { name: backends, label: Backends, kind: lines, required: true, help: One per API }] }
+      - { id: unbind, label: Unbind an env…, args: [res, backend, unbind, "{env}", "{api}"], inputs: [{ name: env, label: Env, kind: select, source: envs, required: true }, { name: api, label: API, kind: select, options: [s3, sqs], required: true }] }
+      - { id: show, label: Show, row: true, args: [res, backend, show, "{row}"] }
+      - { id: test, label: Test, row: true, args: [res, backend, test, "{row}"] }
+      - { id: policy, label: IAM policy, row: true, args: [res, backend, iam-policy, "{row}"] }
+      - id: set
+        label: Per-service keys…
+        row: true
+        args: [res, backend, set, "{row}", "{keys?}", "--boundary={boundary}"]
+        inputs:
+          - { name: keys, label: Per-service keys, kind: select, options: [{ value: "", label: Keep as it is }, { value: --per-service-keys, label: "On" }, { value: --no-per-service-keys, label: "Off" }] }
+          - { name: boundary, label: Permissions boundary ARN }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [res, backend, rm, "{row}", -y] }
+
+  # ---------------------------------------------------------------- Network
+  - id: routes
+    title: Routes
+    group: Network
+    scope: wl
+    hint: Domains routed to the workload's services through the target's reverse proxy, and redirects.
+    list: [route, list]
+    rows: routes
+    key: _key
+    columns: [[Host, host], [Path, path], [Service, service], [Port, port], [TLS, tls]]
+    actions:
+      - id: add
+        label: Route a service
+        args: [route, add, "{service}", "--host={host}", "--path={path}", "--port={port}", "--tls={tls}", "--keep-prefix?{keep}"]
+        inputs:
+          - { name: service, label: Service, kind: select, source: services, required: true }
+          - { name: host, label: Domain, help: "Blank: the org's host template" }
+          - { name: path, label: Path prefix, placeholder: /api }
+          - { name: port, label: Port, help: "Number or registry port name; blank: http, else the first" }
+          - { name: tls, label: TLS, kind: select, options: ["", acme, internal, "off"] }
+          - { name: keep, label: Pass the path prefix on, kind: switch }
+      - id: static
+        label: Serve a folder
+        args: [route, add, "--host={host}", "--path={path}", "--static={folder}", "--spa?{spa}", "--tls={tls}"]
+        inputs:
+          - { name: host, label: Domain, required: true }
+          - { name: path, label: Path prefix }
+          - { name: folder, label: Local folder, required: true, placeholder: ./dist }
+          - { name: spa, label: Single-page app, kind: switch }
+          - { name: tls, label: TLS, kind: select, options: ["", acme, internal, "off"] }
+      - id: proxy
+        label: Proxy to an address
+        args: [route, add, "--host={host}", "--path={path}", "--to={to}", "--tls={tls}"]
+        inputs:
+          - { name: host, label: Domain, required: true }
+          - { name: path, label: Path prefix }
+          - { name: to, label: Address, required: true, placeholder: "3000, host:port or https://host:port" }
+          - { name: tls, label: TLS, kind: select, options: ["", acme, internal, "off"] }
+      - { id: redirect, label: Redirect a domain, args: [route, redirect, "{host}", "{to}", "--temporary?{temp}", "--tls={tls}"], inputs: [{ name: host, label: Domain, required: true }, { name: to, label: To, required: true, placeholder: "https://acme.com" }, { name: temp, label: Temporary (302/307), kind: switch }, { name: tls, label: TLS, kind: select, options: ["", acme, internal, "off"] }] }
+      - { id: unredirect, label: Remove a redirect…, args: [route, unredirect, "{host}"], inputs: [{ name: host, label: Domain, required: true }] }
+      - { id: auto-on, label: Automatic routes on, args: [route, auto, "on", "--groups={groups}", "--port-name={port}"], inputs: [{ name: groups, label: Groups, default: app }, { name: port, label: Port name }] }
+      - { id: auto-off, label: Automatic routes off, args: [route, auto, "off"], confirm: "Remove the automatic routes of {wl}? Manual ones stay." }
+      - { id: snippet, label: Proxy directives…, row: true, args: [route, snippet, "{row}", "--file={file}"], inputs: [{ name: file, label: Directives, kind: textfile, ext: txt, required: true, help: Written into the route's Caddyfile or ferron.conf block as they are }] }
+      - { id: snippet-show, label: Show directives, row: true, args: [route, snippet, "{row}", --show] }
+      - { id: snippet-clear, label: Clear directives, row: true, args: [route, snippet, "{row}", --clear], confirm: "Remove {row}'s proxy directives?" }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [route, rm, "{row}"] }
+
+  - id: networks
+    title: ZeroTier
+    group: Network
+    scope: org
+    hint: Private ZeroTier networks, their members, and the workloads linked to them.
+    list: [net, zt, list]
+    rows: array
+    key: name
+    columns: [[Name, name], [Network id, network_id], [Profile, profile], [Workloads, workloads]]
+    actions:
+      - id: create
+        label: Create a network
+        args: [net, zt, create, "{name}", "--profile={profile}", "--cidr={cidr}", "--link={link}", "--no-link?{nolink}"]
+        inputs:
+          - { name: name, label: Name, required: true }
+          - { name: profile, label: ZeroTier profile, kind: select, source: profiles, required: true }
+          - { name: cidr, label: CIDR, help: "Blank: a free 10.147.x.0/24" }
+          - { name: link, label: Link a workload, kind: select, source: workloads }
+          - { name: nolink, label: Link no workload, kind: switch }
+      - { id: attach, label: Register an existing network, args: [net, zt, attach, "{name}", "{id}", "--profile={profile}", "--link={link}"], inputs: [{ name: name, label: Name, required: true }, { name: id, label: Network id (16 digits), required: true }, { name: profile, label: ZeroTier profile, kind: select, source: profiles, required: true }, { name: link, label: Link a workload, kind: select, source: workloads }] }
+      - { id: status, label: Node status, args: [net, zt, status, "--target={target}"], inputs: [{ name: target, label: Target, kind: select, source: targets, help: "Blank: this machine" }] }
+      - { id: unlink, label: Unlink a workload…, args: ["--wl={on}", net, zt, unlink], inputs: [{ name: on, label: Workload, kind: select, source: workloads, required: true }] }
+      - { id: sidecar, label: Workload sidecar…, args: ["--wl={on}", net, zt, sidecar, "{state}"], inputs: [{ name: on, label: Workload, kind: select, source: workloads, required: true }, { name: state, label: Sidecar, kind: select, options: ["on", "off"], required: true }] }
+      - { id: show, label: Show, row: true, args: [net, zt, show, "{row}"] }
+      - { id: members, label: Members, row: true, args: [net, zt, members, "{row}"] }
+      - { id: link, label: Link a workload…, row: true, args: ["--wl={on}", net, zt, link, "{row}", "--sidecar?{sidecar}"], inputs: [{ name: on, label: Workload, kind: select, source: workloads, required: true }, { name: sidecar, label: Run a ZeroTier sidecar in it, kind: switch }] }
+      - { id: join, label: Join…, row: true, args: [net, zt, join, "{row}", "--target={target}", "--authorize?{auth}", "--member-name={member}"], inputs: [{ name: target, label: Target, kind: select, source: targets, help: "Blank: this machine" }, { name: auth, label: Also authorize it, kind: switch, default: true }, { name: member, label: Member name }] }
+      - { id: leave, label: Leave…, row: true, args: [net, zt, leave, "{row}", "--target={target}", "--deauthorize?{deauth}"], inputs: [{ name: target, label: Target, kind: select, source: targets, help: "Blank: this machine" }, { name: deauth, label: Also deauthorize it, kind: switch }] }
+      - { id: authorize, label: Authorize a node…, row: true, args: [net, zt, authorize, "{row}", "{node}", "--member-name={member}"], inputs: [{ name: node, label: Node id (10 digits), required: true }, { name: member, label: Member name }] }
+      - { id: deauthorize, label: Deauthorize a node…, row: true, args: [net, zt, deauthorize, "{row}", "{node}"], inputs: [{ name: node, label: Node id, required: true }] }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [net, zt, rm, "{row}", "--delete?{delete}", -y], inputs: [{ name: delete, label: Also delete it in ZeroTier Central, kind: switch }] }
+
+  - id: docker-networks
+    title: Docker networks
+    group: Network
+    scope: wl
+    hint: Existing Docker networks the workload's groups join.
+    list: [net, docker, list]
+    rows: array
+    key: name
+    columns: [[Network, name], [Group, group]]
+    actions:
+      - { id: attach, label: Join a network, args: [net, docker, attach, "{name}", "--group={group}"], inputs: [{ name: name, label: Docker network, required: true }, { name: group, label: Group, kind: select, source: groups, required: true }] }
+      - { id: detach, label: Leave…, row: true, args: [net, docker, detach, "{row}", "--group={group}"], inputs: [{ name: group, label: Only this group, kind: select, source: groups }] }
+
+  - id: links
+    title: Workload links
+    group: Network
+    scope: wl
+    hint: Other workloads this one reaches (an app its platform), and those that reach it.
+    list: [wl, links]
+    rows: links
+    key: workload
+    columns: [[Workload, workload], [Direction, direction]]
+    actions:
+      - { id: link, label: Link to a workload, args: [wl, link, "{provider}"], inputs: [{ name: provider, label: Workload to reach, kind: select, source: workloads, required: true }] }
+      - { id: unlink, label: Unlink…, row: true, danger: true, args: [wl, unlink, "{row}"], confirm: "Stop {wl} reaching {row}?" }
+
+  # ---------------------------------------------------------------- Build
+  - id: workloads
+    title: Workloads
+    group: Build
+    scope: org
+    hint: One env's deployment on a target.
+    list: [wl, list]
+    rows: array
+    key: name
+    columns: [[Name, name], [Env, env], [Target, target], [Status, status], [Updated, updated_at]]
+    actions:
+      - { id: create, label: Create a workload, args: [wl, create, "--env={env}", "--target={target}"], inputs: [{ name: env, label: Env, kind: select, source: envs, required: true }, { name: target, label: Target, kind: select, source: targets, required: true }] }
+      - { id: open, label: Open, row: true, href: "/workloads/{row}?org={org}" }
+      - { id: show, label: Show, row: true, args: [wl, show, "{row}"] }
+      - { id: runs, label: Runs, row: true, args: [wl, runs, "{row}"] }
+      - { id: links, label: Links, row: true, args: [wl, links, "{row}"] }
+      - { id: use, label: Make it the CLI's selected workload, row: true, args: [wl, use, "{row}"] }
+      - { id: rm, label: Remove the definition…, row: true, danger: true, typed: row, args: [wl, rm, "{row}", -y, "{resources?}"], inputs: [{ name: resources, label: Its buckets and queues, kind: select, options: [{ value: "", label: Ask (fails if there are any) }, { value: --delete-resources, label: Delete them }, { value: --keep-resources, label: Keep them and forget them }] }] }
+
+  - id: registry
+    title: Registry
+    group: Build
+    scope: org
+    hint: Services and versions the org can run; import, export, sync with upstream tags, prune old versions.
+    list: [registry, list]
+    rows: array
+    key: name
+    columns: [[Name, name], [Category, category], [Versions, "versions[].version"], [Description, description]]
+    actions:
+      - id: add
+        label: Add a service
+        args: [registry, add, "{name}", "--category={category}", "--version={version}", "--image={image}", "--port*={ports}", "--env*={env}", "--secret-env*={secrets}", "--depends-on*={deps}", "--description={description}"]
+        inputs:
+          - { name: name, label: Name, required: true }
+          - { name: category, label: Category, kind: select, options: [app, platform, data], required: true }
+          - { name: version, label: First version, required: true, placeholder: 1.4.2 }
+          - { name: image, label: Image, required: true, placeholder: "ghcr.io/acme/orders-api:1.4.2" }
+          - { name: ports, label: Ports, kind: lines, placeholder: "PORT[:NAME][/udp]" }
+          - { name: env, label: Env vars, kind: lines, placeholder: "NAME or NAME=DEFAULT" }
+          - { name: secrets, label: Secret env vars, kind: lines }
+          - { name: deps, label: Depends on, kind: lines, placeholder: "postgres@^16" }
+          - { name: description, label: Description }
+      - { id: import, label: Import YAML, args: [registry, import, "{file}", "--replace?{replace}"], inputs: [{ name: file, label: registry.yaml, kind: textfile, ext: yaml, required: true }, { name: replace, label: Also delete what the file lacks (in-use entries stay), kind: switch }] }
+      - { id: export, label: Export YAML, args: [registry, export] }
+      - { id: outdated, label: Outdated services, args: [registry, outdated] }
+      - { id: logins, label: Image registry logins, href: "/manage/logins?org={org}" }
+      - { id: show, label: Show, row: true, args: [registry, show, "{row}"] }
+      - { id: edit, label: Edit, row: true, href: "/registry/edit?org={org}&name={row}" }
+      - { id: usage, label: Who uses it, row: true, args: [registry, usage, "{row}"] }
+      - { id: sync, label: Find newer tags…, row: true, args: [registry, sync, "{row}", "--add?{add}", "--pre?{pre}"], inputs: [{ name: add, label: Add them as versions, kind: switch }, { name: pre, label: Include prereleases, kind: switch }] }
+      - { id: pin, label: Pin a version to its digest…, row: true, args: [registry, version, pin, "{row}", "{version}"], inputs: [{ name: version, label: Version, required: true }] }
+      - { id: deprecate, label: Deprecate a version…, row: true, args: [registry, version, deprecate, "{row}", "{version}", "--undo?{undo}"], inputs: [{ name: version, label: Version, required: true }, { name: undo, label: Clear the deprecation instead, kind: switch }] }
+      - { id: prune, label: Prune old versions…, row: true, args: [registry, version, prune, "{row}", "--keep={keep}", "--dry-run?{dry}", -y], inputs: [{ name: keep, label: Keep the newest, kind: number, default: "10" }, { name: dry, label: Only list what would go, kind: switch, default: true }] }
+      - { id: rm-version, label: Remove a version…, row: true, danger: true, args: [registry, version, rm, "{row}", "{version}", -y], inputs: [{ name: version, label: Version, required: true }], confirm: "Remove {row}@{version}? Refused while workloads use it." }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [registry, rm, "{row}", -y] }
+
+  - id: logins
+    title: Image registry logins
+    group: Build
+    scope: org
+    hint: Credentials for private image registries; `apply` logs the target in before pulling.
+    list: [registry, logins]
+    rows: array
+    key: host
+    columns: [[Host, host], [Username, username]]
+    actions:
+      - { id: login, label: Log in to a registry, args: [registry, login, "{host}", "--username={username}"], inputs: [{ name: host, label: Host, required: true, placeholder: ghcr.io }, { name: username, label: Username, required: true }, { name: password, label: Password or token, kind: password, required: true, env: IKIT_REGISTRY_PASSWORD }] }
+      - { id: logout, label: Log out…, row: true, danger: true, args: [registry, logout, "{row}"], confirm: "Remove the login for {row}?" }
+
+  - id: targets
+    title: Targets
+    group: Build
+    scope: org
+    hint: The VMs and clusters workloads run on, their ports and reverse proxies.
+    list: [target, list]
+    rows: array
+    key: name
+    columns: [[Name, name], [Kind, kind], [Connection, connection.type], [Status, status], [Proxy, edge.proxy]]
+    actions:
+      - { id: local, label: Attach this machine, args: [target, attach, vm, "{name}", --local, "--no-test?{notest}"], inputs: [{ name: name, label: Name, required: true, default: local }, { name: notest, label: Skip the test, kind: switch }] }
+      - { id: ssh, label: Attach over SSH, args: [target, attach, vm, "{name}", "--ssh={ssh}", "--identity={identity}", "--no-test?{notest}"], inputs: [{ name: name, label: Name, required: true }, { name: ssh, label: "[user@]host[:port]", required: true }, { name: identity, label: SSH key file }, { name: notest, label: Skip the test, kind: switch }] }
+      - { id: zt, label: Attach over ZeroTier, args: [target, attach, vm, "{name}", "--zt={network}", "--node={node}", "--user={user}", "--port={port}", "--identity={identity}"], inputs: [{ name: name, label: Name, required: true }, { name: network, label: Network, kind: select, source: networks, required: true }, { name: node, label: Node id, required: true }, { name: user, label: SSH user }, { name: port, label: SSH port, kind: number }, { name: identity, label: SSH key file }] }
+      - { id: k8s, label: Attach a Kubernetes cluster, args: [target, attach, k8s, "{name}", "--context={context}", "--kubeconfig={kubeconfig}", "--no-test?{notest}"], inputs: [{ name: name, label: Name, required: true }, { name: context, label: Context, required: true }, { name: kubeconfig, label: kubeconfig, help: "Blank: $KUBECONFIG or ~/.kube/config" }, { name: notest, label: Skip the test, kind: switch }] }
+      - { id: show, label: Show, row: true, args: [target, show, "{row}"] }
+      - { id: test, label: Test, row: true, args: [target, test, "{row}"] }
+      - { id: ports, label: Ports, row: true, args: [target, ports, "{row}"] }
+      - { id: use-zt, label: Reach over ZeroTier…, row: true, args: [target, use-zt, "{row}", "{network}", "--no-test?{notest}"], inputs: [{ name: network, label: Network, kind: select, source: networks, required: true }, { name: notest, label: Skip the test, kind: switch }] }
+      - { id: edge-status, label: Proxy status, row: true, args: [target, edge, status, "{row}"] }
+      - id: edge-install
+        label: Install a proxy…
+        row: true
+        args: [target, edge, install, "{row}", "{kind?}", "--email={email}", "--version={version}", "--staging?{staging}", "--exclusive?{exclusive}", "--open-firewall?{firewall}", -y]
+        inputs:
+          - { name: kind, label: Proxy, kind: select, options: ["", caddy, ferron], help: "Blank: the one on the host" }
+          - { name: email, label: Email for certificates }
+          - { name: version, label: Package version }
+          - { name: staging, label: "Let's Encrypt staging", kind: switch }
+          - { name: exclusive, label: Keep other orgs off it, kind: switch }
+          - { name: firewall, label: Open ports 80 and 443, kind: switch }
+      - { id: edge-upgrade, label: Upgrade the proxy…, row: true, args: [target, edge, upgrade, "{row}", "--version={version}", -y], inputs: [{ name: version, label: Version, help: "Blank: the newest" }], confirm: "Upgrade the proxy on {row}? Every org on the host is affected." }
+      - { id: edge-reload, label: Reload the proxy, row: true, args: [target, edge, reload, "{row}"] }
+      - { id: edge-uninstall, label: Take the org off the proxy…, row: true, danger: true, args: [target, edge, uninstall, "{row}", "--purge?{purge}", -y], inputs: [{ name: purge, label: Also remove the package, kind: switch }], confirm: "Take {org} off {row}'s proxy?" }
+      - { id: detach, label: Detach…, row: true, danger: true, typed: row, args: [target, detach, "{row}", -y] }
+
+  - id: environments
+    title: Environments
+    group: Build
+    scope: org
+    hint: An app and the platform it uses, made from a recipe.
+    list: [env, list]
+    rows: array
+    key: name
+    columns: [[Name, name], [State, state], [App, app], [Platform, platform], [Target, target], [Address, url]]
+    actions:
+      - { id: check, label: Check a new one, args: [env, check, "{name}", "--target={target}", "--recipe={recipe}"], inputs: [{ name: name, label: Name, required: true }, { name: target, label: Where, kind: select, source: targets, help: "Blank: this machine" }, { name: recipe, label: Recipe folder }] }
+      - { id: new, label: Create one, args: [env, new, "{name}", "--target={target}", "--recipe={recipe}"], inputs: [{ name: name, label: Name, required: true }, { name: target, label: Where, kind: select, source: targets, help: "Blank: this machine" }, { name: recipe, label: Recipe folder }] }
+      - id: up
+        label: Bring up from a recipe
+        args: [up, "{recipe?}", "--env={env}", "--set*={set}", "--workload*={workloads}", "--tls={tls}", "--dry-run?{dry}", -y]
+        inputs:
+          - { name: recipe, label: Recipe file or folder, help: "Blank: the last one used" }
+          - { name: env, label: Env, kind: select, source: envs }
+          - { name: set, label: Answers, kind: lines, placeholder: "ui_domain=…\ntarget.<role>=<target>" }
+          - { name: secrets, label: Secret answers, kind: secrets, env: "IKIT_SECRET_{KEY}", placeholder: "NAME=value" }
+          - { name: workloads, label: Workloads by role, kind: lines, placeholder: "ROLE=WORKLOAD" }
+          - { name: tls, label: TLS, kind: select, options: ["", acme, internal, "off"] }
+          - { name: dry, label: Only show what would change, kind: switch, default: true }
+      - { id: add-name, label: Add an env name, args: [org, add-env, "{name}"], inputs: [{ name: name, label: Name, required: true }] }
+      - { id: connect, label: Connect to a platform…, row: true, args: [env, connect, "{row.app}", "--platform={platform}", "--recipe={recipe}", -y], inputs: [{ name: platform, label: Platform workload, kind: select, source: workloads }, { name: recipe, label: Recipe folder }] }
+      - { id: retry, label: Retry the launch, row: true, args: [env, retry, "{row.launch}", -y] }
+      - { id: undo, label: Undo the launch…, row: true, danger: true, typed: row, args: [env, undo, "{row.launch}", -y] }
+      - { id: password, label: Reveal a password…, row: true, confirm: "Show this secret in clear text in the job's log?", args: ["--wl={row.app}", svc, secret, show, "{service}", "{key}", -y], inputs: [{ name: service, label: Service, default: authrs, required: true }, { name: key, label: Secret, default: SEED_ADMIN_PASSWORD, required: true }] }
+
+  # ---------------------------------------------------------------- Settings
+  - id: profiles
+    title: Profiles
+    group: Settings
+    scope: org
+    hint: Provider credentials (aws, azure, gcp, zerotier, k8s) other parts refer to. Secret fields go to the keychain.
+    list: [profile, list]
+    rows: array
+    key: name
+    columns: [[Kind, kind], [Name, name], [Config, config], [Secrets, secret_keys]]
+    actions:
+      - id: add
+        label: Add a profile
+        args: [profile, add, "{kind}", "{name}", "--set*={set}"]
+        inputs:
+          - { name: kind, label: Kind, kind: select, options: [aws, azure, gcp, zerotier, k8s], required: true }
+          - { name: name, label: Name, required: true }
+          - { name: set, label: Fields, kind: lines, placeholder: "region=eu-west-1" }
+          - { name: secrets, label: Secret fields, kind: secrets, env: "IKIT_SECRET_{KEY}", placeholder: "secret_access_key=…" }
+      - { id: fields, label: Fields of a kind, args: [profile, fields, "{kind}"], inputs: [{ name: kind, label: Kind, kind: select, options: [aws, azure, gcp, zerotier, k8s], required: true }] }
+      - { id: show, label: Show, row: true, args: [profile, show, "{row.kind}", "{row}"] }
+      - id: set
+        label: Change…
+        row: true
+        args: [profile, set, "{row.kind}", "{row}", "--set*={set}", "--secret*={secrets}", "--unset*={unset}"]
+        inputs:
+          - { name: set, label: Fields, kind: lines, placeholder: "region=eu-central-1" }
+          - { name: secrets, label: Secret fields, kind: secrets, env: "IKIT_SECRET_{KEY}" }
+          - { name: unset, label: Remove fields, kind: lines }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [profile, rm, "{row.kind}", "{row}", -y] }
+
+  - id: mcp
+    title: MCP
+    group: Settings
+    scope: org
+    hint: Tokens for agents reaching ikit over `ikit mcp serve --http`, and registering it with Claude Code.
+    list: [mcp, token, list]
+    rows: array
+    key: name
+    columns: [[Name, name], [Workloads, workloads], [Created, created_at]]
+    actions:
+      - { id: create, label: Create a token, args: [mcp, token, create, "{name}", "--workload*={workloads}"], inputs: [{ name: name, label: Name, required: true }, { name: workloads, label: Only these workloads, kind: lines }], confirm: "The token is printed once, in the job's log. Create it?" }
+      - { id: install, label: Register with Claude Code, args: [mcp, install, claude, "--scope={scope}", "--workload*={workloads}", "--dry-run?{dry}"], inputs: [{ name: scope, label: Scope, kind: select, options: [user, project, local] }, { name: workloads, label: Only these workloads, kind: lines }, { name: dry, label: Only print the command, kind: switch }] }
+      - { id: rm, label: Revoke…, row: true, danger: true, typed: row, args: [mcp, token, rm, "{row}"] }
+
+  - id: org
+    title: Secrets and sync
+    group: Settings
+    scope: org
+    hint: Who can read the org's secrets, and its remote state (generations, lock).
+    list: [org, secrets, list]
+    rows: field:scopes
+    key: scope
+    columns: [[File, scope], [Readers, "recipients[].label"], [Secrets, secrets]]
+    actions:
+      - { id: show, label: Show the org, args: [org, show, "{org}"] }
+      - { id: identity, label: This machine's key, args: [identity, show] }
+      - { id: identity-create, label: Create this machine's key, args: [identity, create] }
+      - { id: secrets-init, label: Encrypt secrets to a file…, args: [org, secrets, init, "--recipient*={recipients}"], inputs: [{ name: recipients, label: Other readers (e.g. a recovery key), kind: lines }] }
+      - { id: grant, label: Grant a key…, args: [org, secrets, grant, "{key}", "--as={as}", "--env={env}"], inputs: [{ name: key, label: Public key, required: true, placeholder: "age1… or ssh-ed25519 …" }, { name: as, label: Whose, placeholder: "alice@acme, recovery, ci-…" }, { name: env, label: Only an env's file, kind: select, source: envs }] }
+      - { id: revoke, label: Revoke a key…, danger: true, args: [org, secrets, revoke, "{key}", "--env={env}", -y], inputs: [{ name: key, label: Key or label, required: true }, { name: env, label: From an env's file, kind: select, source: envs }], confirm: "Revoke {key}? Rotate what it could read." }
+      - { id: split, label: Give an env its own file…, args: [org, secrets, split, "{env}", "--recipient*={recipients}"], inputs: [{ name: env, label: Env, kind: select, source: envs, required: true }, { name: recipients, label: Readers, kind: lines }] }
+      - { id: merge, label: Merge an env's file back…, args: [org, secrets, merge, "{env}", -y], inputs: [{ name: env, label: Env, kind: select, source: envs, required: true }], confirm: "Move {env}'s secrets back into the org file?" }
+      - { id: check, label: Check readers, args: [org, secrets, check, "--min-people={min}"], inputs: [{ name: min, label: People per file, kind: number, default: "2" }] }
+      - { id: forget, label: Forget keychain copies…, danger: true, args: [org, secrets, forget-keychain, -y], confirm: "Delete the keychain copies of secrets the encrypted file holds?" }
+      - { id: remote-show, label: Remote state, args: [org, remote, show] }
+      - { id: remote-set, label: Keep state remotely…, args: [org, remote, set, "--storage={storage}", "--aws-profile={aws}", "--region={region}"], inputs: [{ name: storage, label: Storage, kind: select, source: storages, required: true }, { name: aws, label: AWS profile (~/.aws) }, { name: region, label: Region }] }
+      - { id: remote-rm, label: Make it local-only…, danger: true, args: [org, remote, rm, -y], confirm: "Make {org} local-only? The remote state is left as it is." }
+      - { id: status, label: Sync status, args: [org, status] }
+      - { id: history, label: Generations, args: [org, history, "--limit={limit}"], inputs: [{ name: limit, label: Generations, kind: number, default: "20" }] }
+      - { id: pull, label: Pull, args: [org, pull, "--discard?{discard}"], inputs: [{ name: discard, label: Drop local changes never pushed, kind: switch }] }
+      - { id: push, label: Push, args: [org, push] }
+      - { id: restore, label: Restore a generation…, danger: true, args: [org, restore, "{generation}", "--with-secrets?{secrets}", -y], inputs: [{ name: generation, label: Generation, kind: number, required: true }, { name: secrets, label: Also its secrets and readers, kind: switch }], confirm: "Make generation {generation} current again?" }
+      - { id: unlock, label: Remove the lock…, danger: true, args: [org, unlock, --force, -y], confirm: "Remove the remote lock whoever holds it?" }
+
+  - id: problems
+    title: Problems
+    group: Settings
+    scope: home
+    hint: What needs someone in every org, each with the command that helps.
+    list: [doctor, --all-orgs]
+    rows: array
+    key: title
+    columns: [[Severity, severity], [What, title], [Fix, fix], [Org, org]]
+    actions:
+      - { id: ask, label: Ask, args: [ask, "{question*}"], inputs: [{ name: question, label: Question, required: true, placeholder: "what is broken" }] }
+      - { id: init, label: Migrate every org (init), args: [init] }
+      - { id: fix, label: Run the fix, row: true, args: ["{row.fix_args*}"], confirm: "Run: ikit {row.fix}?" }
+
+  - id: orgs
+    title: Orgs
+    group: Settings
+    scope: home
+    hint: Every org on this machine, its remote copy and lock.
+    list: [org, list]
+    rows: array
+    key: name
+    columns: [[Name, name], [Prefix, prefix], [Envs, envs], [Workloads, workloads]]
+    actions:
+      - { id: create, label: Create an org, args: [org, create, "{name}", "--display-name={display}", "--prefix={prefix}", "--envs={envs}"], inputs: [{ name: name, label: Name, required: true }, { name: display, label: Display name }, { name: prefix, label: Workload prefix, help: "Blank: wl-<name>" }, { name: envs, label: Envs, placeholder: "dev,qa,stg,prod" }] }
+      - id: clone
+        label: Clone from remote state
+        args: [org, clone, "{url}", "--aws-profile={aws}", "--region={region}", "--endpoint={endpoint}", "--account={account}", "--credentials-file={gcs}"]
+        inputs:
+          - { name: url, label: URL, required: true, placeholder: "s3://bucket/ikit/state/<org>" }
+          - { name: aws, label: AWS profile (~/.aws) }
+          - { name: region, label: Region }
+          - { name: endpoint, label: S3-compatible endpoint }
+          - { name: account, label: Azure account }
+          - { name: gcs, label: GCS key file }
+      - { id: use, label: Make it the CLI's org, row: true, args: [org, use, "{row}"] }
+      - { id: show, label: Show, row: true, args: [org, show, "{row}"] }
+      - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [org, rm, "{row}", -y] }

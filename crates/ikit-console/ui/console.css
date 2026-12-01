@@ -78,3 +78,7 @@ body,.ik{background:#020a13;color:#e8f1fa;font:14px/1.45 "Noto Sans",Inter,syste
 .k-pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
 .k-pick .k-opt{flex-direction:column;gap:4px;padding:12px}.k-pick .k-opt small{color:#8aa0b5;font-size:12px}
 .k-cat{font-size:12px;color:#8aa0b5;margin:14px 0 8px;text-transform:uppercase;letter-spacing:.06em}
+/* Manage: section chips, index tiles */
+.k-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.k-mchip{padding:5px 12px;border:1px solid #16344d;border-radius:999px;color:#8aa0b5;text-decoration:none;font-size:13px;background:#04121f}.k-mchip:hover{border-color:#2a5f8d;color:inherit}.k-mchip.on{border-color:#0d97fc;color:#e6f1fb;background:#06233e}
+.k-tile{display:flex;flex-direction:column;gap:6px;padding:14px 16px;border:1px solid #16344d;border-radius:10px;background:#04121f;color:inherit;text-decoration:none;min-height:86px}.k-tile:hover{border-color:#2a5f8d;background:#06233e}

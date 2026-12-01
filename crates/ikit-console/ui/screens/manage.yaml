@@ -1,0 +1,452 @@
+# Manage: one section of `ui/tools.yaml` (the ikit commands with no page of their own).
+# Data: section { id, title, hint, scope, group }, sections [{ id, title, group, on }], org,
+# orgOptions, wl, wlOptions, columns, colCount, cols [7 labels], rows [{ _key, c0…c6, _row }],
+# rowActions / pageActions [{ id, label, danger, inputs, defaults, confirm, typed, href,
+# direct }], listError, needWl.
+# One dialog serves every action: its inputs are bound to in0…in9.
+version: 1
+state:
+  pickOrg: "{{ org }}"
+  pickWl: "{{ wl }}"
+  act: null
+  pick: null
+  typed: ''
+  in0: ''
+  in1: ''
+  in2: ''
+  in3: ''
+  in4: ''
+  in5: ''
+  in6: ''
+  in7: ''
+  in8: ''
+  in9: ''
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: element
+      style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: head-text, with: { title: "{{ section.title }}", text: "{{ section.hint }}" } } }
+        - type: if
+          props: { when: "{{ section.scope != 'home' }}" }
+          children:
+            - type: ui-field
+              props: { label: Org, orientation: horizontal }
+              children:
+                - type: ui-select
+                  props: { options: "{{ orgOptions }}", bind: pickOrg }
+                  on: { change: { action: navigate, url: "/manage/{{ section.id }}?org={{ pickOrg }}" } }
+        - type: if
+          props: { when: "{{ section.scope == 'wl' && wlOptions.length > 0 }}" }
+          children:
+            - type: ui-field
+              props: { label: Workload, orientation: horizontal }
+              children:
+                - type: ui-select
+                  props: { options: "{{ wlOptions }}", bind: pickWl }
+                  on: { change: { action: navigate, url: "/manage/{{ section.id }}?org={{ org }}&wl={{ pickWl }}" } }
+
+    - type: element
+      attrs: { class: k-chips, aria-label: Sections }
+      children:
+        - type: list
+          props: { items: "{{ sections }}", as: s }
+          style: { display: contents }
+          children:
+            - type: if
+              props: { when: "{{ s.group == section.group }}" }
+              children:
+                - type: element
+                  props: { tag: a }
+                  attrs: { href: "/manage/{{ s.id }}?org={{ org }}", class: "{{ s.on ? 'k-mchip on' : 'k-mchip' }}", aria-current: "{{ s.on ? 'page' : 'false' }}" }
+                  children: [ { type: text, props: { value: "{{ s.title }}" } } ]
+        - { type: ui-button, props: { label: All sections, variant: ghost, size: sm, href: /manage } }
+
+    - type: if
+      props: { when: "{{ pageActions.length > 0 && !needWl }}" }
+      children:
+        - type: element
+          style: { display: flex, gap: 8, flex-wrap: wrap }
+          children:
+            - type: list
+              props: { items: "{{ pageActions }}", as: a }
+              style: { display: contents }
+              children:
+                - type: if
+                  props: { when: "{{ a.href != '' }}" }
+                  children: [ { type: ui-button, props: { label: "{{ a.label }}", variant: outline, href: "{{ a.href }}" } } ]
+                - type: if
+                  props: { when: "{{ a.href == '' && a.direct }}" }
+                  children:
+                    - type: ui-button
+                      props: { label: "{{ a.label }}", variant: outline }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/manage, body: { section: "{{ section.id }}", action: "{{ a.id }}", org: "{{ org }}", wl: "{{ wl }}", row: "{{ null }}", values: [] }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                - type: if
+                  props: { when: "{{ a.href == '' && !a.direct }}" }
+                  children:
+                    - type: ui-button
+                      props: { label: "{{ a.label }}", variant: "{{ a.danger ? 'destructive' : 'outline' }}" }
+                      attrs: { command: show-modal, commandfor: act-dialog }
+                      on:
+                        click:
+                          - { action: set_state, key: act, value: "{{ a }}" }
+                          - { action: set_state, key: pick, value: "{{ null }}" }
+                          - { action: set_state, key: typed, value: '' }
+                          - { action: set_state, key: in0, value: "{{ a.defaults[0] }}" }
+                          - { action: set_state, key: in1, value: "{{ a.defaults[1] }}" }
+                          - { action: set_state, key: in2, value: "{{ a.defaults[2] }}" }
+                          - { action: set_state, key: in3, value: "{{ a.defaults[3] }}" }
+                          - { action: set_state, key: in4, value: "{{ a.defaults[4] }}" }
+                          - { action: set_state, key: in5, value: "{{ a.defaults[5] }}" }
+                          - { action: set_state, key: in6, value: "{{ a.defaults[6] }}" }
+                          - { action: set_state, key: in7, value: "{{ a.defaults[7] }}" }
+                          - { action: set_state, key: in8, value: "{{ a.defaults[8] }}" }
+                          - { action: set_state, key: in9, value: "{{ a.defaults[9] }}" }
+
+    - type: if
+      props: { when: "{{ listError != '' }}" }
+      children:
+        - { type: ui-alert, props: { variant: destructive, title: "Couldn't list them", description: "{{ listError }}" } }
+    - type: if
+      props: { when: "{{ needWl }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: ui-empty
+              props: { illustration: empty-inbox, title: "No workloads in {{ org }} yet", description: "This section belongs to a workload. Create one first." }
+              children:
+                - { type: ui-button, props: { label: Create a workload, href: "/workloads/new?org={{ org }}" } }
+
+    - type: if
+      props: { when: "{{ !needWl && listError == '' }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ rows }}", rowKey: _key, pageSize: 20, title: "{{ section.title }}", search: Filter, emptyText: "Nothing here yet." }
+              children:
+                - { type: ui-data-table-column, props: { field: c0, label: "{{ cols[0] }}", hidden: "{{ colCount <= 0 }}", hideable: "{{ colCount > 0 }}" } }
+                - { type: ui-data-table-column, props: { field: c1, label: "{{ cols[1] }}", hidden: "{{ colCount <= 1 }}", hideable: "{{ colCount > 1 }}" } }
+                - { type: ui-data-table-column, props: { field: c2, label: "{{ cols[2] }}", hidden: "{{ colCount <= 2 }}", hideable: "{{ colCount > 2 }}" } }
+                - { type: ui-data-table-column, props: { field: c3, label: "{{ cols[3] }}", hidden: "{{ colCount <= 3 }}", hideable: "{{ colCount > 3 }}" } }
+                - { type: ui-data-table-column, props: { field: c4, label: "{{ cols[4] }}", hidden: "{{ colCount <= 4 }}", hideable: "{{ colCount > 4 }}" } }
+                - { type: ui-data-table-column, props: { field: c5, label: "{{ cols[5] }}", hidden: "{{ colCount <= 5 }}", hideable: "{{ colCount > 5 }}" } }
+                - { type: ui-data-table-column, props: { field: c6, label: "{{ cols[6] }}", hidden: "{{ colCount <= 6 }}", hideable: "{{ colCount > 6 }}" } }
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false, hidden: "{{ rowActions.length == 0 }}" }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - type: list
+                          props: { items: "{{ rowActions }}", as: a }
+                          children:
+                            - type: if
+                              props: { when: "{{ a.href != '' }}" }
+                              children: [ { type: ui-menu-item, props: { label: "{{ a.label }}", href: "{{ replace(a.href, '__ROW__', row._key) }}" } } ]
+                            - type: if
+                              props: { when: "{{ a.href == '' && a.direct }}" }
+                              children:
+                                - type: ui-menu-item
+                                  props: { label: "{{ a.label }}" }
+                                  on:
+                                    click:
+                                      - { action: submit, endpoint: /api/manage, body: { section: "{{ section.id }}", action: "{{ a.id }}", org: "{{ org }}", wl: "{{ wl }}", row: "{{ row }}", values: [] }, into: resp }
+                                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                            - type: if
+                              props: { when: "{{ a.href == '' && !a.direct }}" }
+                              children:
+                                - type: ui-menu-item
+                                  props: { label: "{{ a.label }}", variant: "{{ a.danger ? 'destructive' : 'default' }}" }
+                                  attrs: { command: show-modal, commandfor: act-dialog }
+                                  on:
+                                    click:
+                                      - { action: set_state, key: act, value: "{{ a }}" }
+                                      - { action: set_state, key: pick, value: "{{ row }}" }
+                                      - { action: set_state, key: typed, value: '' }
+                                      - { action: set_state, key: in0, value: "{{ a.defaults[0] }}" }
+                                      - { action: set_state, key: in1, value: "{{ a.defaults[1] }}" }
+                                      - { action: set_state, key: in2, value: "{{ a.defaults[2] }}" }
+                                      - { action: set_state, key: in3, value: "{{ a.defaults[3] }}" }
+                                      - { action: set_state, key: in4, value: "{{ a.defaults[4] }}" }
+                                      - { action: set_state, key: in5, value: "{{ a.defaults[5] }}" }
+                                      - { action: set_state, key: in6, value: "{{ a.defaults[6] }}" }
+                                      - { action: set_state, key: in7, value: "{{ a.defaults[7] }}" }
+                                      - { action: set_state, key: in8, value: "{{ a.defaults[8] }}" }
+                                      - { action: set_state, key: in9, value: "{{ a.defaults[9] }}" }
+
+    - type: ui-dialog
+      props: { id: act-dialog, title: "{{ act ? act.label : '' }}", description: "{{ pick ? pick._key : '' }}" }
+      children:
+        - type: stack
+          props: { gap: 14 }
+          children:
+            - type: if
+              props: { when: "{{ act && act.confirm != '' }}" }
+              children:
+                - type: ui-alert
+                  props: { variant: "{{ act.danger ? 'destructive' : 'default' }}", description: "{{ replace(replace(replace(act.confirm, '{row}', pick ? pick._key : ''), '{wl}', wl), '{org}', org) }}" }
+            - type: if
+              props: { when: "{{ act && act.count > 0 }}" }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ act.inputs[0].kind == 'switch' }}" }
+                      children: [ { type: ui-switch, props: { label: "{{ act.inputs[0].label }}", bind: in0 } } ]
+                    - type: if
+                      props: { when: "{{ act.inputs[0].kind != 'switch' }}" }
+                      children:
+                        - type: ui-field
+                          props: { label: "{{ act.inputs[0].label + (act.inputs[0].required ? '' : ' (optional)') }}", description: "{{ act.inputs[0].help }}" }
+                          children:
+                            - type: if
+                              props: { when: "{{ act.inputs[0].kind == 'select' }}" }
+                              children: [ { type: ui-select, props: { options: "{{ act.inputs[0].options }}", bind: in0 } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[0].kind == 'lines' || act.inputs[0].kind == 'secrets' || act.inputs[0].kind == 'textfile' }}" }
+                              children: [ { type: ui-textarea, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, props: { bind: in0, rows: "{{ act.inputs[0].kind == 'textfile' ? 12 : 4 }}", placeholder: "{{ act.inputs[0].placeholder }}" }, attrs: { spellcheck: "false" } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[0].kind == 'text' || act.inputs[0].kind == 'number' || act.inputs[0].kind == 'password' }}" }
+                              children: [ { type: ui-input, props: { bind: in0, type: "{{ act.inputs[0].kind == 'number' ? 'number' : (act.inputs[0].kind == 'password' ? 'password' : 'text') }}", placeholder: "{{ act.inputs[0].placeholder }}" } } ]
+            - type: if
+              props: { when: "{{ act && act.count > 1 }}" }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ act.inputs[1].kind == 'switch' }}" }
+                      children: [ { type: ui-switch, props: { label: "{{ act.inputs[1].label }}", bind: in1 } } ]
+                    - type: if
+                      props: { when: "{{ act.inputs[1].kind != 'switch' }}" }
+                      children:
+                        - type: ui-field
+                          props: { label: "{{ act.inputs[1].label + (act.inputs[1].required ? '' : ' (optional)') }}", description: "{{ act.inputs[1].help }}" }
+                          children:
+                            - type: if
+                              props: { when: "{{ act.inputs[1].kind == 'select' }}" }
+                              children: [ { type: ui-select, props: { options: "{{ act.inputs[1].options }}", bind: in1 } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[1].kind == 'lines' || act.inputs[1].kind == 'secrets' || act.inputs[1].kind == 'textfile' }}" }
+                              children: [ { type: ui-textarea, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, props: { bind: in1, rows: "{{ act.inputs[1].kind == 'textfile' ? 12 : 4 }}", placeholder: "{{ act.inputs[1].placeholder }}" }, attrs: { spellcheck: "false" } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[1].kind == 'text' || act.inputs[1].kind == 'number' || act.inputs[1].kind == 'password' }}" }
+                              children: [ { type: ui-input, props: { bind: in1, type: "{{ act.inputs[1].kind == 'number' ? 'number' : (act.inputs[1].kind == 'password' ? 'password' : 'text') }}", placeholder: "{{ act.inputs[1].placeholder }}" } } ]
+            - type: if
+              props: { when: "{{ act && act.count > 2 }}" }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ act.inputs[2].kind == 'switch' }}" }
+                      children: [ { type: ui-switch, props: { label: "{{ act.inputs[2].label }}", bind: in2 } } ]
+                    - type: if
+                      props: { when: "{{ act.inputs[2].kind != 'switch' }}" }
+                      children:
+                        - type: ui-field
+                          props: { label: "{{ act.inputs[2].label + (act.inputs[2].required ? '' : ' (optional)') }}", description: "{{ act.inputs[2].help }}" }
+                          children:
+                            - type: if
+                              props: { when: "{{ act.inputs[2].kind == 'select' }}" }
+                              children: [ { type: ui-select, props: { options: "{{ act.inputs[2].options }}", bind: in2 } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[2].kind == 'lines' || act.inputs[2].kind == 'secrets' || act.inputs[2].kind == 'textfile' }}" }
+                              children: [ { type: ui-textarea, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, props: { bind: in2, rows: "{{ act.inputs[2].kind == 'textfile' ? 12 : 4 }}", placeholder: "{{ act.inputs[2].placeholder }}" }, attrs: { spellcheck: "false" } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[2].kind == 'text' || act.inputs[2].kind == 'number' || act.inputs[2].kind == 'password' }}" }
+                              children: [ { type: ui-input, props: { bind: in2, type: "{{ act.inputs[2].kind == 'number' ? 'number' : (act.inputs[2].kind == 'password' ? 'password' : 'text') }}", placeholder: "{{ act.inputs[2].placeholder }}" } } ]
+            - type: if
+              props: { when: "{{ act && act.count > 3 }}" }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ act.inputs[3].kind == 'switch' }}" }
+                      children: [ { type: ui-switch, props: { label: "{{ act.inputs[3].label }}", bind: in3 } } ]
+                    - type: if
+                      props: { when: "{{ act.inputs[3].kind != 'switch' }}" }
+                      children:
+                        - type: ui-field
+                          props: { label: "{{ act.inputs[3].label + (act.inputs[3].required ? '' : ' (optional)') }}", description: "{{ act.inputs[3].help }}" }
+                          children:
+                            - type: if
+                              props: { when: "{{ act.inputs[3].kind == 'select' }}" }
+                              children: [ { type: ui-select, props: { options: "{{ act.inputs[3].options }}", bind: in3 } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[3].kind == 'lines' || act.inputs[3].kind == 'secrets' || act.inputs[3].kind == 'textfile' }}" }
+                              children: [ { type: ui-textarea, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, props: { bind: in3, rows: "{{ act.inputs[3].kind == 'textfile' ? 12 : 4 }}", placeholder: "{{ act.inputs[3].placeholder }}" }, attrs: { spellcheck: "false" } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[3].kind == 'text' || act.inputs[3].kind == 'number' || act.inputs[3].kind == 'password' }}" }
+                              children: [ { type: ui-input, props: { bind: in3, type: "{{ act.inputs[3].kind == 'number' ? 'number' : (act.inputs[3].kind == 'password' ? 'password' : 'text') }}", placeholder: "{{ act.inputs[3].placeholder }}" } } ]
+            - type: if
+              props: { when: "{{ act && act.count > 4 }}" }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ act.inputs[4].kind == 'switch' }}" }
+                      children: [ { type: ui-switch, props: { label: "{{ act.inputs[4].label }}", bind: in4 } } ]
+                    - type: if
+                      props: { when: "{{ act.inputs[4].kind != 'switch' }}" }
+                      children:
+                        - type: ui-field
+                          props: { label: "{{ act.inputs[4].label + (act.inputs[4].required ? '' : ' (optional)') }}", description: "{{ act.inputs[4].help }}" }
+                          children:
+                            - type: if
+                              props: { when: "{{ act.inputs[4].kind == 'select' }}" }
+                              children: [ { type: ui-select, props: { options: "{{ act.inputs[4].options }}", bind: in4 } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[4].kind == 'lines' || act.inputs[4].kind == 'secrets' || act.inputs[4].kind == 'textfile' }}" }
+                              children: [ { type: ui-textarea, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, props: { bind: in4, rows: "{{ act.inputs[4].kind == 'textfile' ? 12 : 4 }}", placeholder: "{{ act.inputs[4].placeholder }}" }, attrs: { spellcheck: "false" } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[4].kind == 'text' || act.inputs[4].kind == 'number' || act.inputs[4].kind == 'password' }}" }
+                              children: [ { type: ui-input, props: { bind: in4, type: "{{ act.inputs[4].kind == 'number' ? 'number' : (act.inputs[4].kind == 'password' ? 'password' : 'text') }}", placeholder: "{{ act.inputs[4].placeholder }}" } } ]
+            - type: if
+              props: { when: "{{ act && act.count > 5 }}" }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ act.inputs[5].kind == 'switch' }}" }
+                      children: [ { type: ui-switch, props: { label: "{{ act.inputs[5].label }}", bind: in5 } } ]
+                    - type: if
+                      props: { when: "{{ act.inputs[5].kind != 'switch' }}" }
+                      children:
+                        - type: ui-field
+                          props: { label: "{{ act.inputs[5].label + (act.inputs[5].required ? '' : ' (optional)') }}", description: "{{ act.inputs[5].help }}" }
+                          children:
+                            - type: if
+                              props: { when: "{{ act.inputs[5].kind == 'select' }}" }
+                              children: [ { type: ui-select, props: { options: "{{ act.inputs[5].options }}", bind: in5 } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[5].kind == 'lines' || act.inputs[5].kind == 'secrets' || act.inputs[5].kind == 'textfile' }}" }
+                              children: [ { type: ui-textarea, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, props: { bind: in5, rows: "{{ act.inputs[5].kind == 'textfile' ? 12 : 4 }}", placeholder: "{{ act.inputs[5].placeholder }}" }, attrs: { spellcheck: "false" } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[5].kind == 'text' || act.inputs[5].kind == 'number' || act.inputs[5].kind == 'password' }}" }
+                              children: [ { type: ui-input, props: { bind: in5, type: "{{ act.inputs[5].kind == 'number' ? 'number' : (act.inputs[5].kind == 'password' ? 'password' : 'text') }}", placeholder: "{{ act.inputs[5].placeholder }}" } } ]
+            - type: if
+              props: { when: "{{ act && act.count > 6 }}" }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ act.inputs[6].kind == 'switch' }}" }
+                      children: [ { type: ui-switch, props: { label: "{{ act.inputs[6].label }}", bind: in6 } } ]
+                    - type: if
+                      props: { when: "{{ act.inputs[6].kind != 'switch' }}" }
+                      children:
+                        - type: ui-field
+                          props: { label: "{{ act.inputs[6].label + (act.inputs[6].required ? '' : ' (optional)') }}", description: "{{ act.inputs[6].help }}" }
+                          children:
+                            - type: if
+                              props: { when: "{{ act.inputs[6].kind == 'select' }}" }
+                              children: [ { type: ui-select, props: { options: "{{ act.inputs[6].options }}", bind: in6 } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[6].kind == 'lines' || act.inputs[6].kind == 'secrets' || act.inputs[6].kind == 'textfile' }}" }
+                              children: [ { type: ui-textarea, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, props: { bind: in6, rows: "{{ act.inputs[6].kind == 'textfile' ? 12 : 4 }}", placeholder: "{{ act.inputs[6].placeholder }}" }, attrs: { spellcheck: "false" } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[6].kind == 'text' || act.inputs[6].kind == 'number' || act.inputs[6].kind == 'password' }}" }
+                              children: [ { type: ui-input, props: { bind: in6, type: "{{ act.inputs[6].kind == 'number' ? 'number' : (act.inputs[6].kind == 'password' ? 'password' : 'text') }}", placeholder: "{{ act.inputs[6].placeholder }}" } } ]
+            - type: if
+              props: { when: "{{ act && act.count > 7 }}" }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ act.inputs[7].kind == 'switch' }}" }
+                      children: [ { type: ui-switch, props: { label: "{{ act.inputs[7].label }}", bind: in7 } } ]
+                    - type: if
+                      props: { when: "{{ act.inputs[7].kind != 'switch' }}" }
+                      children:
+                        - type: ui-field
+                          props: { label: "{{ act.inputs[7].label + (act.inputs[7].required ? '' : ' (optional)') }}", description: "{{ act.inputs[7].help }}" }
+                          children:
+                            - type: if
+                              props: { when: "{{ act.inputs[7].kind == 'select' }}" }
+                              children: [ { type: ui-select, props: { options: "{{ act.inputs[7].options }}", bind: in7 } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[7].kind == 'lines' || act.inputs[7].kind == 'secrets' || act.inputs[7].kind == 'textfile' }}" }
+                              children: [ { type: ui-textarea, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, props: { bind: in7, rows: "{{ act.inputs[7].kind == 'textfile' ? 12 : 4 }}", placeholder: "{{ act.inputs[7].placeholder }}" }, attrs: { spellcheck: "false" } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[7].kind == 'text' || act.inputs[7].kind == 'number' || act.inputs[7].kind == 'password' }}" }
+                              children: [ { type: ui-input, props: { bind: in7, type: "{{ act.inputs[7].kind == 'number' ? 'number' : (act.inputs[7].kind == 'password' ? 'password' : 'text') }}", placeholder: "{{ act.inputs[7].placeholder }}" } } ]
+            - type: if
+              props: { when: "{{ act && act.count > 8 }}" }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ act.inputs[8].kind == 'switch' }}" }
+                      children: [ { type: ui-switch, props: { label: "{{ act.inputs[8].label }}", bind: in8 } } ]
+                    - type: if
+                      props: { when: "{{ act.inputs[8].kind != 'switch' }}" }
+                      children:
+                        - type: ui-field
+                          props: { label: "{{ act.inputs[8].label + (act.inputs[8].required ? '' : ' (optional)') }}", description: "{{ act.inputs[8].help }}" }
+                          children:
+                            - type: if
+                              props: { when: "{{ act.inputs[8].kind == 'select' }}" }
+                              children: [ { type: ui-select, props: { options: "{{ act.inputs[8].options }}", bind: in8 } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[8].kind == 'lines' || act.inputs[8].kind == 'secrets' || act.inputs[8].kind == 'textfile' }}" }
+                              children: [ { type: ui-textarea, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, props: { bind: in8, rows: "{{ act.inputs[8].kind == 'textfile' ? 12 : 4 }}", placeholder: "{{ act.inputs[8].placeholder }}" }, attrs: { spellcheck: "false" } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[8].kind == 'text' || act.inputs[8].kind == 'number' || act.inputs[8].kind == 'password' }}" }
+                              children: [ { type: ui-input, props: { bind: in8, type: "{{ act.inputs[8].kind == 'number' ? 'number' : (act.inputs[8].kind == 'password' ? 'password' : 'text') }}", placeholder: "{{ act.inputs[8].placeholder }}" } } ]
+            - type: if
+              props: { when: "{{ act && act.count > 9 }}" }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ act.inputs[9].kind == 'switch' }}" }
+                      children: [ { type: ui-switch, props: { label: "{{ act.inputs[9].label }}", bind: in9 } } ]
+                    - type: if
+                      props: { when: "{{ act.inputs[9].kind != 'switch' }}" }
+                      children:
+                        - type: ui-field
+                          props: { label: "{{ act.inputs[9].label + (act.inputs[9].required ? '' : ' (optional)') }}", description: "{{ act.inputs[9].help }}" }
+                          children:
+                            - type: if
+                              props: { when: "{{ act.inputs[9].kind == 'select' }}" }
+                              children: [ { type: ui-select, props: { options: "{{ act.inputs[9].options }}", bind: in9 } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[9].kind == 'lines' || act.inputs[9].kind == 'secrets' || act.inputs[9].kind == 'textfile' }}" }
+                              children: [ { type: ui-textarea, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, props: { bind: in9, rows: "{{ act.inputs[9].kind == 'textfile' ? 12 : 4 }}", placeholder: "{{ act.inputs[9].placeholder }}" }, attrs: { spellcheck: "false" } } ]
+                            - type: if
+                              props: { when: "{{ act.inputs[9].kind == 'text' || act.inputs[9].kind == 'number' || act.inputs[9].kind == 'password' }}" }
+                              children: [ { type: ui-input, props: { bind: in9, type: "{{ act.inputs[9].kind == 'number' ? 'number' : (act.inputs[9].kind == 'password' ? 'password' : 'text') }}", placeholder: "{{ act.inputs[9].placeholder }}" } } ]
+            - type: if
+              props: { when: "{{ act && act.typed != '' }}" }
+              children:
+                - type: ui-field
+                  props: { label: "{{ 'Type ' + (act.typed == 'wl' ? wl : (pick ? pick._key : '')) + ' to confirm' }}" }
+                  children: [ { type: ui-input, props: { bind: typed }, attrs: { autocomplete: "off" } } ]
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props:
+                label: "{{ act && act.danger ? 'Run it' : 'Run' }}"
+                variant: "{{ act && act.danger ? 'destructive' : 'default' }}"
+                disabled: "{{ act && act.typed != '' && typed != (act.typed == 'wl' ? wl : (pick ? pick._key : '')) }}"
+              on:
+                click:
+                  - { action: submit, endpoint: /api/manage, body: { section: "{{ section.id }}", action: "{{ act.id }}", org: "{{ org }}", wl: "{{ wl }}", row: "{{ pick }}", typed: "{{ typed }}", values: ["{{ in0 }}", "{{ in1 }}", "{{ in2 }}", "{{ in3 }}", "{{ in4 }}", "{{ in5 }}", "{{ in6 }}", "{{ in7 }}", "{{ in8 }}", "{{ in9 }}"] }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
