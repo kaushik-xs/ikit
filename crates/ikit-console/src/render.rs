@@ -1,0 +1,205 @@
+//! Screens: `ui/layout.yaml` (the console frame: sidebar, header) around
+//! `ui/screens/<name>.yaml`. The screen's root becomes the layout's `page` fragment, and
+//! its state and fragments are merged into the layout's. The files are built into the binary; with
+//! `IKIT_CONSOLE_UI` they are read from that folder on every request instead, so editing a
+//! screen shows on the next reload.
+
+use anyhow::{Context, Result, anyhow};
+use axum::{
+    http::StatusCode,
+    response::{Html, IntoResponse, Response},
+};
+use include_dir::{Dir, include_dir};
+use irender_core::{Document, Format, expr::Template};
+use irender_html::Engine;
+use serde_json::{Value as Json, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+static EMBEDDED: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui");
+
+/// The UI files: built in, or a folder.
+#[derive(Clone)]
+pub struct Files(Option<PathBuf>);
+
+impl Files {
+    /// `IKIT_CONSOLE_UI`, else the built-in files.
+    pub fn from_env() -> Files {
+        Files(
+            std::env::var_os("IKIT_CONSOLE_UI")
+                .filter(|d| !d.is_empty())
+                .map(PathBuf::from),
+        )
+    }
+
+    pub fn read(&self, path: &str) -> Result<String> {
+        match &self.0 {
+            Some(dir) => std::fs::read_to_string(dir.join(path))
+                .with_context(|| format!("reading {}", dir.join(path).display())),
+            None => EMBEDDED
+                .get_file(path)
+                .and_then(|f| f.contents_utf8())
+                .map(String::from)
+                .ok_or_else(|| anyhow!("ui/{path} is not built in")),
+        }
+    }
+
+    /// Names of the screens, sorted.
+    fn screens(&self) -> Vec<String> {
+        let stem = |p: &std::path::Path| p.file_stem().map(|s| s.to_string_lossy().to_string());
+        let mut names: Vec<String> = match &self.0 {
+            Some(dir) => std::fs::read_dir(dir.join("screens"))
+                .map(|d| d.filter_map(|e| stem(&e.ok()?.path())).collect())
+                .unwrap_or_default(),
+            None => EMBEDDED
+                .get_dir("screens")
+                .map(|d| d.files().filter_map(|f| stem(f.path())).collect())
+                .unwrap_or_default(),
+        };
+        names.sort();
+        names
+    }
+}
+
+pub struct Ui {
+    files: Files,
+    engine: Arc<Engine>,
+}
+
+fn parse(files: &Files, path: &str) -> Result<Document> {
+    irender_core::parse(&files.read(path)?, Format::Yaml).map_err(|d| anyhow!("ui/{path}: {d}"))
+}
+
+/// Values in `state` written as `"{{ path }}"` start from this request's data (the kit
+/// keeps state values as written otherwise).
+fn seed_state(ir: &mut irender_core::Ir, data: &Json) {
+    let lookup = |path: &[String]| {
+        path.iter()
+            .try_fold(data, |v, k| v.get(k))
+            .cloned()
+            .unwrap_or(Json::Null)
+    };
+    for v in ir.state.values_mut() {
+        if let Some(src) = v.as_str().filter(|s| Template::is_template(s))
+            && let Ok(t) = Template::parse(src)
+        {
+            *v = t.eval(&lookup);
+        }
+    }
+}
+
+impl Ui {
+    pub fn load() -> Result<Ui> {
+        let files = Files::from_env();
+        files
+            .read("layout.yaml")
+            .context("the UI folder has no layout.yaml (check IKIT_CONSOLE_UI)")?;
+        let mut engine = Engine::new();
+        irender_ui_kit::register(&mut engine.registry);
+        irender_icon_kit::register(&mut engine.registry);
+        // `ui-live-data` (the job page's polling) is in the chart kit.
+        irender_chart_kit::register(&mut engine.registry);
+        Ok(Ui {
+            files,
+            engine: Arc::new(engine),
+        })
+    }
+
+    fn document(&self, screen: &str) -> Result<Document> {
+        let mut layout = parse(&self.files, "layout.yaml")?;
+        let page = parse(&self.files, &format!("screens/{screen}.yaml"))?;
+        for (k, v) in page.state {
+            layout.state.insert(k, v);
+        }
+        for (k, v) in page.fragments {
+            layout.fragments.insert(k, v);
+        }
+        layout.fragments.insert("page".into(), page.root);
+        irender_ui_kit::apply_theme(&mut layout);
+        Ok(layout)
+    }
+
+    fn html(&self, screen: &str, nav: &str, title: &str, mut data: Json) -> Result<String> {
+        let doc = self.document(screen)?;
+        let mut ir = self
+            .engine
+            .resolve(&doc)
+            .map_err(|d| anyhow!("ui/screens/{screen}.yaml: {d}"))?;
+        if let Json::Object(m) = &mut data {
+            m.insert("nav".into(), json!(nav));
+            m.insert("title".into(), json!(title));
+            m.entry("loadError").or_insert(Json::Null);
+            m.insert(
+                "I".into(),
+                self.files
+                    .read("icons.json")
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or(Json::Null),
+            );
+            m.insert(
+                "ikitHome".into(),
+                json!(crate::ikit::home().unwrap_or_else(|| "~/.ikit".into())),
+            );
+        }
+        seed_state(&mut ir, &data);
+        let page = self
+            .engine
+            .render(&ir, &data)
+            .map_err(|e| anyhow!("rendering {screen}: {e}"))?;
+        let html = page.document(&format!("{title} · ikit console"));
+        Ok(html.replacen("<head>", "<head><link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"/console.css\">", 1))
+    }
+
+    pub async fn page(&self, screen: &str, nav: &str, title: &str, data: Json) -> Response {
+        let (me, screen, nav, title) = (
+            Ui {
+                files: self.files.clone(),
+                engine: self.engine.clone(),
+            },
+            screen.to_string(),
+            nav.to_string(),
+            title.to_string(),
+        );
+        let out = tokio::task::spawn_blocking(move || me.html(&screen, &nav, &title, data)).await;
+        match out {
+            Ok(Ok(html)) => Html(html).into_response(),
+            Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        }
+    }
+
+    /// Renders every screen with `ui/samples/<screen>.json` (or no data); prints problems.
+    pub fn check(&self) -> bool {
+        let mut ok = true;
+        let names = self.files.screens();
+        for name in &names {
+            let data = self
+                .files
+                .read(&format!("samples/{name}.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_else(|| json!({}));
+            match self.html(name, name, name, data) {
+                Ok(html) => println!("ok    {name} ({} KB)", html.len() / 1024),
+                Err(e) => {
+                    ok = false;
+                    println!("FAIL  {name}\n{e:#}\n");
+                }
+            }
+            if let Ok(doc) = self.document(name)
+                && let Ok(ir) = self.engine.resolve(&doc)
+            {
+                for w in ir.warnings.iter() {
+                    println!("warn  {name}: {w}");
+                }
+            }
+        }
+        println!(
+            "{} screens{}",
+            names.len(),
+            if ok { ", all ok" } else { "" }
+        );
+        ok
+    }
+}

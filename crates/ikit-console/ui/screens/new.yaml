@@ -1,0 +1,1157 @@
+# New environment: three answers and a ready check (src/environment.rs page, ready).
+# Data: org, orgOptions, firstRun, places (by org), firstPlace, sshHosts, takes.
+version: 1
+state:
+  ready: null
+  sending: false
+  adding: false
+  testing: false
+  added: null
+  ssh: ''
+  identity: ''
+  places: '{{ places }}'
+  org: '{{ org }}'
+  name: ''
+  target: '{{ firstPlace }}'
+  access: me
+  uiHost: ''
+  apiHost: ''
+  gwHost: ''
+  acmeEmail: ''
+  uiPort: ''
+  apiPort: ''
+  rtPort: ''
+  ghcrUser: ''
+  buckets: auto
+  awsProfile: ''
+  region: ''
+  s3Endpoint: ''
+  sqsEndpoint: ''
+  accessKey: ''
+  tenant: ''
+  tenantName: ''
+  newOrg: '{{ firstRun ? ''regere'' : '''' }}'
+  smtpPass: ''
+  ghcrToken: ''
+  secretKey: ''
+root:
+  type: element
+  props:
+    tag: div
+  attrs:
+    class: k-g
+  children:
+  - type: ui-live-data
+    props:
+      url: /api/ready
+      into: ready
+      every: 5000
+      params:
+        org: '{{ org }}'
+        name: '{{ name }}'
+        target: '{{ target }}'
+        access: '{{ access }}'
+        uiHost: '{{ uiHost }}'
+        apiHost: '{{ apiHost == '''' && uiHost != '''' ? ''api.'' + uiHost : apiHost }}'
+        gwHost: '{{ gwHost == '''' && uiHost != '''' ? ''gw.'' + uiHost : gwHost }}'
+        acmeEmail: '{{ acmeEmail }}'
+        uiPort: '{{ uiPort }}'
+        apiPort: '{{ apiPort }}'
+        rtPort: '{{ rtPort }}'
+        ghcrUser: '{{ ghcrUser }}'
+        buckets: '{{ buckets }}'
+        awsProfile: '{{ awsProfile }}'
+        region: '{{ region }}'
+        s3Endpoint: '{{ s3Endpoint }}'
+        sqsEndpoint: '{{ sqsEndpoint }}'
+        accessKey: '{{ accessKey }}'
+        tenant: '{{ tenant }}'
+        tenantName: '{{ tenantName }}'
+        newOrg: '{{ newOrg }}'
+        smtpPass: '{{ smtpPass == '''' ? '''' : ''x'' }}'
+        ghcrToken: '{{ ghcrToken == '''' ? '''' : ''x'' }}'
+        secretKey: '{{ secretKey == '''' ? '''' : ''x'' }}'
+  - type: element
+    props:
+      tag: div
+    children:
+    - type: element
+      props:
+        tag: h1
+      children:
+      - type: text
+        props:
+          value: New environment
+    - type: text
+      props:
+        value: Three answers. Everything else is picked for you.
+      attrs:
+        class: mut
+  - type: element
+    props:
+      tag: div
+    attrs:
+      class: k-g two
+    children:
+    - type: element
+      props:
+        tag: div
+      attrs:
+        class: k-g
+      children:
+      - type: element
+        props:
+          tag: section
+        attrs:
+          class: k-card
+        children:
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-q
+          children:
+          - type: text
+            props:
+              value: '1'
+            attrs:
+              class: k-num
+          - type: text
+            props:
+              value: What is it called?
+        - type: element
+          props:
+            tag: label
+          attrs:
+            class: k-in
+          children:
+          - type: input
+            props:
+              bind: name
+              placeholder: demo
+            attrs:
+              autofocus: true
+              autocomplete: 'off'
+              aria-label: Name
+              maxlength: '16'
+          - type: text
+            props:
+              value: '{{ ready ? ready.becomes : '''' }}'
+            attrs:
+              class: lab
+      - type: element
+        props:
+          tag: section
+        attrs:
+          class: k-card
+        children:
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-q
+          children:
+          - type: text
+            props:
+              value: '2'
+            attrs:
+              class: k-num
+          - type: text
+            props:
+              value: Where should it run?
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-opts
+          children:
+          - type: list
+            props:
+              items: '{{ places[org] }}'
+              as: p
+            children:
+            - type: element
+              props:
+                tag: button
+              attrs:
+                type: button
+                aria-pressed: '{{ target == p.value ? ''true'' : ''false'' }}'
+                class: 'k-opt {{ target == p.value ? ''on'' : '''' }}'
+              'on':
+                click:
+                - action: set_state
+                  key: target
+                  value: '{{ p.value }}'
+                - action: set_state
+                  key: adding
+                  value: false
+              children:
+              - type: element
+                props:
+                  tag: svg
+                attrs:
+                  width: '24'
+                  height: '24'
+                  viewBox: 0 0 24 24
+                  fill: none
+                  stroke: currentColor
+                  stroke-width: '1.8'
+                  stroke-linecap: round
+                  stroke-linejoin: round
+                  aria-hidden: 'true'
+                children:
+                - type: element
+                  props:
+                    tag: path
+                  attrs:
+                    d: '{{ I[p.icon] }}'
+              - type: element
+                props:
+                  tag: div
+                children:
+                - type: text
+                  props:
+                    value: '{{ p.title }}'
+                    tag: b
+                - type: text
+                  props:
+                    value: '{{ p.sub }}'
+                  attrs:
+                    class: 'lab {{ p.ready ? '''' : ''bad'' }}'
+            attrs:
+              class: k-contents
+          - type: element
+            props:
+              tag: button
+            attrs:
+              type: button
+              class: 'k-opt {{ adding ? ''on'' : '''' }}'
+            'on':
+              click:
+                action: set_state
+                key: adding
+                value: true
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '24'
+                height: '24'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''plus''] }}'
+            - type: element
+              props:
+                tag: div
+              children:
+              - type: text
+                props:
+                  value: A new server
+                  tag: b
+              - type: text
+                props:
+                  value: Paste user@host, tested here
+                attrs:
+                  class: lab
+        - type: if
+          props:
+            when: '{{ adding }}'
+          children:
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-fields
+            children:
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Server
+              - type: input
+                props:
+                  bind: ssh
+                  placeholder: user@host
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Key file (optional)
+              - type: input
+                props:
+                  bind: identity
+                  placeholder: ~/.ssh/id_ed25519
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: div
+              attrs:
+                style: align-self:end
+              children:
+              - type: element
+                props:
+                  tag: button
+                attrs:
+                  type: button
+                  disabled: '{{ testing || ssh == '''' }}'
+                  class: k-btn
+                'on':
+                  click:
+                  - action: set_state
+                    key: testing
+                    value: true
+                  - action: submit
+                    endpoint: /api/servers
+                    body:
+                      org: '{{ org }}'
+                      ssh: '{{ ssh }}'
+                      identity: '{{ identity }}'
+                    into: added
+                  - action: set_state
+                    key: testing
+                    value: false
+                  - action: set_state
+                    key: target
+                    value: '{{ added.ok ? added.name : target }}'
+                  - action: set_state
+                    key: places
+                    value: '{{ added.ok ? added.all : places }}'
+                  - action: set_state
+                    key: adding
+                    value: '{{ !added.ok }}'
+                children:
+                - type: text
+                  props:
+                    value: '{{ testing ? ''Testing…'' : ''Test and add'' }}'
+          - type: if
+            props:
+              when: '{{ sshHosts.length > 0 }}'
+            children:
+            - type: element
+              props:
+                tag: div
+              attrs:
+                class: lab
+                style: margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center
+              children:
+              - type: text
+                props:
+                  value: 'Found in ~/.ssh/config: '
+              - type: list
+                props:
+                  items: '{{ sshHosts }}'
+                  as: x
+                children:
+                - type: element
+                  props:
+                    tag: button
+                  attrs:
+                    type: button
+                    class: k-chip
+                  'on':
+                    click:
+                      action: set_state
+                      key: ssh
+                      value: '{{ x.value }}'
+                  children:
+                  - type: text
+                    props:
+                      value: '{{ x.label }}'
+                attrs:
+                  class: k-contents
+          - type: if
+            props:
+              when: '{{ added && added.error }}'
+            children:
+            - type: element
+              props:
+                tag: div
+              attrs:
+                role: alert
+                class: bad
+                style: margin-top:8px;overflow-wrap:anywhere
+              children:
+              - type: text
+                props:
+                  value: '{{ added.error }}'
+      - type: element
+        props:
+          tag: section
+        attrs:
+          class: k-card
+        children:
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-q
+          children:
+          - type: text
+            props:
+              value: '3'
+            attrs:
+              class: k-num
+          - type: text
+            props:
+              value: Who opens it?
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-g
+            style: grid-template-columns:1fr 1fr
+          children:
+          - type: element
+            props:
+              tag: button
+            attrs:
+              type: button
+              aria-pressed: '{{ access == ''me'' ? ''true'' : ''false'' }}'
+              class: 'k-opt {{ access == ''me'' ? ''on'' : '''' }}'
+            'on':
+              click:
+                action: set_state
+                key: access
+                value: me
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '24'
+                height: '24'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''user''] }}'
+            - type: element
+              props:
+                tag: div
+              children:
+              - type: text
+                props:
+                  value: Just me
+                  tag: b
+              - type: text
+                props:
+                  value: '{{ ready && access == ''me'' ? ready.url : ''On this laptop only'' }}'
+                attrs:
+                  class: lab
+          - type: element
+            props:
+              tag: button
+            attrs:
+              type: button
+              aria-pressed: '{{ access == ''team'' ? ''true'' : ''false'' }}'
+              class: 'k-opt {{ access == ''team'' ? ''on'' : '''' }}'
+            'on':
+              click:
+                action: set_state
+                key: access
+                value: team
+            children:
+            - type: element
+              props:
+                tag: svg
+              attrs:
+                width: '24'
+                height: '24'
+                viewBox: 0 0 24 24
+                fill: none
+                stroke: currentColor
+                stroke-width: '1.8'
+                stroke-linecap: round
+                stroke-linejoin: round
+                aria-hidden: 'true'
+              children:
+              - type: element
+                props:
+                  tag: path
+                attrs:
+                  d: '{{ I[''globe''] }}'
+            - type: element
+              props:
+                tag: div
+              children:
+              - type: text
+                props:
+                  value: My team, on a domain
+                  tag: b
+              - type: text
+                props:
+                  value: HTTPS set up for you
+                attrs:
+                  class: lab
+        - type: if
+          props:
+            when: '{{ access == ''team'' }}'
+          children:
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-fields
+            children:
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Domain
+              - type: input
+                props:
+                  bind: uiHost
+                  placeholder: app.example.com
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Email for the certificate
+              - type: input
+                props:
+                  bind: acmeEmail
+                  placeholder: you@example.com
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: API domain
+              - type: input
+                props:
+                  bind: apiHost
+                  placeholder: api.<domain>
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Gateway domain
+              - type: input
+                props:
+                  bind: gwHost
+                  placeholder: gw.<domain>
+                attrs:
+                  autocomplete: 'off'
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: lab
+              style: margin-top:8px
+            children:
+            - type: text
+              props:
+                value: Point all three names at the server and open ports 80 and 443 on it first.
+      - type: element
+        props:
+          tag: details
+        attrs:
+          class: k-card k-adv
+        children:
+        - type: text
+          props:
+            value: 'Advanced: org, ports, buckets, images, email, tenant'
+            tag: summary
+        - type: if
+          props:
+            when: '{{ !firstRun }}'
+          children:
+          - type: text
+            props:
+              value: Org
+              tag: h4
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-fields
+            children:
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Org
+              - type: ui-select
+                props:
+                  options: '{{ orgOptions }}'
+                  bind: org
+                'on':
+                  change:
+                    action: set_state
+                    key: target
+                    value: local
+        - type: if
+          props:
+            when: '{{ firstRun }}'
+          children:
+          - type: text
+            props:
+              value: Org
+              tag: h4
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-fields
+            children:
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Name of the new org
+              - type: input
+                props:
+                  bind: newOrg
+                  placeholder: regere
+                attrs:
+                  autocomplete: 'off'
+        - type: if
+          props:
+            when: '{{ access == ''me'' }}'
+          children:
+          - type: text
+            props:
+              value: 'Ports (empty: the next free ones)'
+              tag: h4
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-fields
+            children:
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: UI
+              - type: input
+                props:
+                  bind: uiPort
+                  placeholder: '{{ ready ? ready.ports[0] : '''' }}'
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: API
+              - type: input
+                props:
+                  bind: apiPort
+                  placeholder: '{{ ready ? ready.ports[1] : '''' }}'
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Realtime
+              - type: input
+                props:
+                  bind: rtPort
+                  placeholder: '{{ ready ? ready.ports[2] : '''' }}'
+                attrs:
+                  autocomplete: 'off'
+        - type: text
+          props:
+            value: Buckets and queue
+            tag: h4
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-fields
+          children:
+          - type: element
+            props:
+              tag: label
+            attrs:
+              class: k-f
+            children:
+            - type: text
+              props:
+                value: Where
+            - type: ui-select
+              props:
+                bind: buckets
+                options:
+                - value: auto
+                  label: What the org already has
+                - value: aws
+                  label: AWS
+                - value: endpoint
+                  label: My own S3 / SQS server
+        - type: if
+          props:
+            when: '{{ buckets == ''aws'' }}'
+          children:
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-fields
+            children:
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: ~/.aws profile
+              - type: input
+                props:
+                  bind: awsProfile
+                  placeholder: ''
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Region
+              - type: input
+                props:
+                  bind: region
+                  placeholder: ap-south-1
+                attrs:
+                  autocomplete: 'off'
+        - type: if
+          props:
+            when: '{{ buckets == ''endpoint'' }}'
+          children:
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-fields
+            children:
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: S3 address
+              - type: input
+                props:
+                  bind: s3Endpoint
+                  placeholder: http://172.17.0.1:19000
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: SQS address
+              - type: input
+                props:
+                  bind: sqsEndpoint
+                  placeholder: http://172.17.0.1:19324
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Access key
+              - type: input
+                props:
+                  bind: accessKey
+                  placeholder: ''
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Secret key
+              - type: input
+                props:
+                  bind: secretKey
+                  placeholder: ''
+                  type: password
+                attrs:
+                  autocomplete: 'off'
+        - type: text
+          props:
+            value: Images (ghcr.io)
+            tag: h4
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-fields
+          children:
+          - type: element
+            props:
+              tag: label
+            attrs:
+              class: k-f
+            children:
+            - type: text
+              props:
+                value: GitHub user
+            - type: input
+              props:
+                bind: ghcrUser
+                placeholder: ''
+              attrs:
+                autocomplete: 'off'
+          - type: element
+            props:
+              tag: label
+            attrs:
+              class: k-f
+            children:
+            - type: text
+              props:
+                value: Token with read:packages
+            - type: input
+              props:
+                bind: ghcrToken
+                placeholder: ''
+                type: password
+              attrs:
+                autocomplete: 'off'
+        - type: text
+          props:
+            value: Email
+            tag: h4
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-fields
+          children:
+          - type: element
+            props:
+              tag: label
+            attrs:
+              class: k-f
+            children:
+            - type: text
+              props:
+                value: 'SMTP password (empty: later)'
+            - type: input
+              props:
+                bind: smtpPass
+                placeholder: ''
+                type: password
+              attrs:
+                autocomplete: 'off'
+        - type: text
+          props:
+            value: Tenant
+            tag: h4
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-fields
+          children:
+          - type: element
+            props:
+              tag: label
+            attrs:
+              class: k-f
+            children:
+            - type: text
+              props:
+                value: Id
+            - type: input
+              props:
+                bind: tenant
+                placeholder: siemens_energy
+              attrs:
+                autocomplete: 'off'
+          - type: element
+            props:
+              tag: label
+            attrs:
+              class: k-f
+            children:
+            - type: text
+              props:
+                value: Name
+            - type: input
+              props:
+                bind: tenantName
+                placeholder: Siemens Energy
+              attrs:
+                autocomplete: 'off'
+        - type: element
+          props:
+            tag: p
+          attrs:
+            class: lab
+          children:
+          - type: text
+            props:
+              value: 'Two servers on a private network, or your own web push keys? '
+          - type: element
+            props:
+              tag: a
+            attrs:
+              href: /launch
+              class: blue
+            children:
+            - type: text
+              props:
+                value: Use the full form
+      - type: element
+        props:
+          tag: div
+        attrs:
+          style: display:flex;gap:14px;align-items:center
+        children:
+        - type: element
+          props:
+            tag: button
+          attrs:
+            type: button
+            disabled: '{{ sending || !ready || !ready.ok }}'
+            class: k-btn big
+          'on':
+            click:
+            - action: set_state
+              key: sending
+              value: true
+            - action: submit
+              endpoint: /api/environments
+              body:
+                org: '{{ org }}'
+                name: '{{ name }}'
+                target: '{{ target }}'
+                access: '{{ access }}'
+                uiHost: '{{ uiHost }}'
+                apiHost: '{{ apiHost == '''' && uiHost != '''' ? ''api.'' + uiHost : apiHost }}'
+                gwHost: '{{ gwHost == '''' && uiHost != '''' ? ''gw.'' + uiHost : gwHost }}'
+                acmeEmail: '{{ acmeEmail }}'
+                uiPort: '{{ uiPort }}'
+                apiPort: '{{ apiPort }}'
+                rtPort: '{{ rtPort }}'
+                ghcrUser: '{{ ghcrUser }}'
+                buckets: '{{ buckets }}'
+                awsProfile: '{{ awsProfile }}'
+                region: '{{ region }}'
+                s3Endpoint: '{{ s3Endpoint }}'
+                sqsEndpoint: '{{ sqsEndpoint }}'
+                accessKey: '{{ accessKey }}'
+                tenant: '{{ tenant }}'
+                tenantName: '{{ tenantName }}'
+                newOrg: '{{ newOrg }}'
+                smtpPass: '{{ smtpPass }}'
+                ghcrToken: '{{ ghcrToken }}'
+                secretKey: '{{ secretKey }}'
+              into: resp
+            - action: set_state
+              key: sending
+              value: false
+            - action: navigate
+              url: '{{ resp.id ? resp.url : ''#notice'' }}'
+          children:
+          - type: element
+            props:
+              tag: svg
+            attrs:
+              width: '16'
+              height: '16'
+              viewBox: 0 0 24 24
+              fill: none
+              stroke: currentColor
+              stroke-width: '1.8'
+              stroke-linecap: round
+              stroke-linejoin: round
+              aria-hidden: 'true'
+            children:
+            - type: element
+              props:
+                tag: path
+              attrs:
+                d: '{{ I[''rocket''] }}'
+          - type: text
+            props:
+              value: '{{ sending ? ''Starting…'' : name == '''' ? ''Create'' : ''Create '' + name }}'
+        - type: text
+          props:
+            value: '{{ ready && ready.ok ? takes + '' Can be undone with one click.'' : ready ? ready.stop : ''Checking…'' }}'
+          attrs:
+            class: '{{ ready && !ready.ok && name != '''' ? ''warn'' : ''mut'' }}'
+    - type: element
+      props:
+        tag: section
+      attrs:
+        class: k-card
+      children:
+      - type: element
+        props:
+          tag: h3
+        attrs:
+          class: k-h
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''shield''] }}'
+        - type: text
+          props:
+            value: Ready check
+      - type: if
+        props:
+          when: '{{ !ready }}'
+        children:
+        - type: text
+          props:
+            value: Checking…
+          attrs:
+            class: mut k-pulse
+      - type: if
+        props:
+          when: '{{ ready }}'
+        children:
+        - type: list
+          props:
+            items: '{{ ready.items }}'
+            as: i
+          children:
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-row
+            children:
+            - type: element
+              props:
+                tag: span
+              attrs:
+                class: k-dot {{ i.dot }}
+            - type: element
+              props:
+                tag: div
+              children:
+              - type: text
+                props:
+                  value: '{{ i.label }}'
+              - type: if
+                props:
+                  when: '{{ i.sub != '''' }}'
+                children:
+                - type: text
+                  props:
+                    value: '{{ i.sub }}'
+                    tag: div
+                  attrs:
+                    class: lab
+            - type: text
+              props:
+                value: '{{ i.value }}'
+              attrs:
+                class: r
+          attrs:
+            class: k-list

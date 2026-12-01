@@ -1,0 +1,120 @@
+# ikit console
+
+A local web console for [ikit](../../README.md): orgs, targets, the registry, workloads and whole
+environments, in the browser. It runs the `ikit` CLI on this machine for everything: pages
+are read with `ikit … -o json`, and every change runs as a **job** with its steps and a live
+log. The screens are iRender documents (`ui/`), rendered on the server with
+the UI kit, as in dwigital-shell.
+
+## Run
+
+```sh
+cargo install --path crates/ikit-console   # or the ikit-console binary of a release
+ikit-console
+```
+
+It prints a sign-in link (`http://127.0.0.1:7700/?token=…`): open it once and the browser stays
+signed in (an HttpOnly, SameSite=Strict cookie). The screens are built in, so it runs from any folder. It
+answers on loopback only.
+
+Stopping: the first Ctrl-C (or SIGTERM) refuses new jobs and waits for the running ones to
+finish; a second Ctrl-C stops at once.
+
+| Variable | Default | What |
+|---|---|---|
+| `IKIT_CONSOLE_ADDR` | `127.0.0.1:7700` | Where it listens; must be a loopback address |
+| `IKIT_BIN` | `ikit` | The ikit binary |
+| `IKIT_HOME` | ikit's default (`~/.ikit`) | Passed to every ikit call: point it at a throwaway home to try things |
+| `IKIT_DEPLOY_DIR` | `deploy/regere` here or in a folder above | Where Launch and Import find `registry.yaml` and `scripts/` |
+| `IKIT_CONSOLE_JOBS` | `~/.ikit-console/jobs.json` | Job history (the last 200; owner-only) |
+| `IKIT_CONSOLE_UI` | built in | Read the screens from this folder instead (e.g. `crates/ikit-console/ui`) and see edits on reload |
+| `IKIT_CONSOLE_TOKEN` | kept in `~/.ikit-console/token` | The sign-in token (16+ characters); made on first start |
+| `IKIT_CONSOLE_AUTH` | on | `off` turns sign-in off |
+
+`cargo run -p ikit-console -- check` renders every screen with `ui/samples/*.json` and exits non-zero on a
+problem.
+
+## What's in it
+
+| Page | Does |
+|---|---|
+| **Top bar** | Org switcher, search (Ctrl+K), one line saying whether anything needs you, running jobs, **New environment** |
+| **Overview** | What's wrong first, in a sentence, with a button that fixes it. A live map of how things connect, status, this machine's CPU / memory / disk (24 h trend, only while the console runs), services, events, environments, and **Ask**: answers from what ikit knows (no AI, nothing leaves the machine) |
+| **New environment** | Three answers (name, where, who opens it) beside a ready check; the rest is worked out (below) |
+| **Building** | A launch, live: the map lights up as parts start. At the end: link, login, password. On failure: one sentence, **Retry from here** or **Undo** |
+| **Environments** | Every org's workloads. One's page: Summary, Services, Network, Secrets, Hooks, Activity, Settings (Destroy, Remove; both need the name typed) |
+| **Connect** | Points an app at a platform on the same machine (gateway, key, seed) and deploys |
+| **Logs** | A service's log, live (environments on this machine) |
+| **Targets**, **Services**, **Orgs**, **Activity** | Machines, the registry, orgs, every job with its log |
+
+### New environment
+
+`src/environment.rs` fills in what the three answers leave open, then runs the launch below:
+
+- **Name**: an environment of the org. A new one is added to `envs:` in the org's `config.yaml`
+  (ikit has no command for it); for an org with remote state it stops and says what to add.
+  Digest-pinned environments (`require_digest_envs`) are refused.
+- **Where**: this machine (attached if needed), a target, or a new server: tested before it's
+  kept. Hosts in `~/.ssh/config` are offered.
+- **Just me**: the next free loopback ports. **My team**: domains, through `ikit up` (needs an
+  ikit that has it).
+- **Buckets**: what's bound for the environment, else the org's backends are bound, else asked.
+- **Email password**: can wait; a placeholder is stored, so mail fails until it's set.
+- What the org's registry and scripts have is left as it is; only missing parts are imported.
+
+**Stop and undo** waits for the current ikit call, then removes what the launch made (the
+name stays in `envs:`). **Retry from here** deploys again when both parts are set up; earlier
+failures remove what was made and start over with the same answers, which are kept in memory
+only (they hold secrets), so not across a restart.
+
+### Launch environment (full form, `/launch`)
+
+A six-step wizard, then one job doing what `deploy/regere/env-up.sh` does, for one target or
+two. It can re-run on existing workloads (after a failed launch, say): their hooks and service
+groups are removed first, as `env-up.sh --reset` does.
+
+1. **Pre-flight**: the targets answer, the org and env exist. Nothing changes if this fails.
+2. **Org**: an existing one, or a new one (the chosen targets are copied into it).
+3. **Registry and scripts**: optional import; then checks every needed service and script is there.
+4. **Backends**: AWS (a profile from `~/.aws`), an S3/SQS-compatible server, or what's bound.
+5. **Web push keys**: generated (`gen-vapid`) or given.
+6. **Workloads**: platform and app, named by the org's prefix.
+7. **Platform services**: data + platform groups, `service-dbs` (post-data) and `gw-seed` (post-apply) hooks, `APP_ALLOWED_IPS`.
+8. **Gateway**: on the Docker bridge (one target) or the platform host's private IP (two); the app's key derived from `APP_KEY_SEED` (`pgw_<1-8>_<9-48>`) and stored as launchpad's secret.
+9. **App services**: data + app groups, `service-dbs` and `seed` hooks.
+10. **Browser access**: loopback ports (SSH tunnels) or domains. With domains, `ikit up` does steps 5-11 from the recipe (needs an ikit that has it).
+11. **URLs**, then optionally **deploy** platform → app, and a drift check.
+
+Secrets you type (SMTP password, S3 secret, ghcr token) go to ikit as `IKIT_SECRET_*` /
+`IKIT_REGISTRY_PASSWORD` environment variables, never as arguments, and are masked in the
+log, as are the gateway key and the VAPID private key.
+
+## Safety
+
+- The watcher only reads. SSH targets with deployed workloads are asked (`ikit status`) at most
+  once a minute, and only while a console page is open.
+- Sign-in with a token (printed at start, kept owner-only); pages and the API answer 401 without it.
+- Listens on loopback only, and refuses requests whose `Host` isn't this console (DNS
+  rebinding), POSTs from other origins, and POSTs that aren't JSON (cross-site forms).
+- ikit runs with `--no-input`, with arguments as a list (no shell). Names are checked before
+  they reach ikit.
+- Destroy asks for the workload's name. Deleting volumes is a separate switch.
+- Whoever is signed in can act as you with ikit and reveal secrets: don't share the link or
+  forward the port.
+
+## Layout
+
+```
+src/main.rs     routes, the request guard, actions (each starts a job)
+src/launch.rs   Launch environment: validation and the job
+src/jobs.rs     jobs: steps, log, masking, history file
+src/ikit.rs     running ikit
+src/watch.rs    the background snapshot: containers, problems, map, trend, Ask
+src/environment.rs  New environment, ready check, stop / undo / retry, connect
+src/pages.rs    each page's data from ikit
+src/render.rs   layout + screen → HTML (iRender)
+ui/layout.yaml  the frame: sidebar, header
+ui/console.css  the look (dark only); ui/icons.json the icons
+ui/screens/     one document per page (lists, details, create forms)
+ui/samples/     sample data for `check`
+```

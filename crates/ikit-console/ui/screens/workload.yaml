@@ -1,0 +1,305 @@
+# One workload: summary header, then Summary, Services, Network, Secrets, Hooks, Activity and
+# Settings tabs.
+# Data: org, crumbs, wl { name, env, target, status, created, updated }, summary [{ label,
+#       value }], services, running, serviceCount, ports [{ id, service, address, container,
+#       scope }], secrets, hooks, routes, runs, activity (console jobs about it).
+version: 1
+state:
+  tab: summary
+  confirm: ""
+  volumes: false
+  removeConfirm: ""
+  removeResources: false
+  revealed: null
+  revealedId: ""
+fragments:
+  act:
+    type: ui-button
+    props: { label: "{{ label }}", icon: "{{ icon }}", variant: "{{ variant }}", size: sm }
+    on:
+      click:
+        - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: "{{ action }}" }, into: resp }
+        - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+  menu-act:
+    type: ui-menu-item
+    props: { label: "{{ label }}" }
+    on:
+      click:
+        - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: "{{ action }}" }, into: resp }
+        - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+root:
+  type: stack
+  props: { gap: 18 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    # Summary header
+    - type: ui-card
+      children:
+        - type: element
+          style: { display: flex, align-items: center, gap: 14, flex-wrap: wrap }
+          children:
+            - type: element
+              style: { display: grid, place-items: center, width: 44, height: 44, border-radius: 10, background: "color-mix(in srgb, var(--color-primary) 12%, transparent)", color: $color.primary }
+              children: [ { type: ui-icon, props: { name: "it:microservices", size: 24 } } ]
+            - type: stack
+              props: { gap: 3 }
+              children:
+                - type: element
+                  style: { display: flex, align-items: center, gap: 10, flex-wrap: wrap }
+                  children:
+                    - { type: element, props: { tag: h1 }, style: { margin: 0, font-size: 22, font-weight: 650 }, children: [ { type: text, props: { value: "{{ wl.name }}" } } ] }
+                    - { type: ui-status-badge, props: { status: "{{ wl.status }}", tones: { Applied: success, Draft: neutral, Failed: danger, Destroyed: warning } } }
+                - { type: text, props: { value: "{{ wl.env }} · on {{ wl.target }} · org {{ org }} · updated {{ wl.updated }}" }, style: { font-size: 13, color: $color.muted } }
+            - type: element
+              style: { margin-left: auto, display: flex, gap: 6, flex-wrap: wrap, align-items: center }
+              children:
+                - { type: include, props: { name: act, with: { label: Plan, icon: list, variant: outline, action: plan } } }
+                - { type: include, props: { name: act, with: { label: Status, icon: refresh, variant: outline, action: status } } }
+                - { type: include, props: { name: act, with: { label: Deploy, icon: "it:deploy", variant: default, action: apply } } }
+                - type: ui-dropdown-menu
+                  props: { trigger: "⋯", triggerSize: sm, align: end }
+                  children:
+                    - { type: include, props: { name: menu-act, with: { label: Redeploy (force), action: redeploy } } }
+                    - { type: include, props: { name: menu-act, with: { label: Run post-apply hooks, action: hooks } } }
+                    - { type: ui-menu-separator }
+                    - type: ui-menu-item
+                      props: { label: Destroy or remove… , variant: destructive }
+                      on: { click: { action: set_state, key: tab, value: settings } }
+
+    - type: element
+      style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fit, minmax(170px, 1fr))" }
+      children:
+        - { type: ui-stat, props: { label: Services running, value: "{{ running }}", target: "{{ serviceCount }}", targetLabel: "{{ running }} of {{ serviceCount }} services" } }
+        - { type: ui-stat, props: { label: Published ports, value: "{{ ports.length }}", description: "loopback, private or bridge" } }
+        - { type: ui-stat, props: { label: Routes, value: "{{ routes.length }}", description: "domains via the reverse proxy" } }
+        - { type: ui-stat, props: { label: Deploys, value: "{{ runs.length }}", description: "apply and destroy history" } }
+
+    - type: ui-tabs
+      props: { bind: tab }
+      children:
+        # ── Summary
+        - type: ui-tab-panel
+          props: { value: summary, label: Summary }
+          children:
+            - type: element
+              style: { display: grid, gap: 16, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)", "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+              children:
+                - type: ui-card
+                  props: { title: Details }
+                  children: [ { type: ui-description-list, props: { items: "{{ summary }}", divided: true, layout: inline, labelWidth: 130 } } ]
+                - type: stack
+                  props: { gap: 16 }
+                  children:
+                    - type: ui-card
+                      props: { title: Endpoints, description: "Ports and domains it answers on" }
+                      children:
+                        - type: if
+                          props: { when: "{{ ports.length == 0 && routes.length == 0 }}" }
+                          children: [ { type: ui-text, props: { variant: muted, text: "Nothing published: reachable only inside the workload's networks." } } ]
+                        - type: list
+                          props: { items: "{{ routes }}", as: r }
+                          style: { display: flex, flex-direction: column, gap: 6 }
+                          children:
+                            - type: element
+                              style: { display: flex, gap: 8, align-items: center, font-size: 14 }
+                              children:
+                                - { type: ui-badge, props: { text: "{{ r.to }}", variant: secondary } }
+                                - { type: element, props: { tag: a }, attrs: { href: "{{ r.url }}", target: _blank, rel: noopener }, style: { color: $color.primary }, children: [ { type: text, props: { value: "{{ r.url }}" } } ] }
+                        - type: list
+                          props: { items: "{{ ports }}", as: p }
+                          style: { display: flex, flex-direction: column, gap: 6, margin-top: 6 }
+                          children:
+                            - type: element
+                              style: { display: flex, gap: 8, align-items: center, font-size: 14 }
+                              children:
+                                - { type: ui-badge, props: { text: "{{ p.service }}", variant: secondary } }
+                                - { type: text, props: { value: "{{ p.address }} → {{ p.container }}" }, style: { font-family: "ui-monospace, monospace", font-size: 13 } }
+                                - { type: text, props: { value: "{{ p.scope }}" }, style: { color: $color.muted, font-size: 12, margin-left: auto } }
+                    - type: ui-card
+                      props: { title: Latest activity }
+                      children:
+                        - type: if
+                          props: { when: "{{ activity.length == 0 }}" }
+                          children: [ { type: ui-text, props: { variant: muted, text: "No console jobs for it yet." } } ]
+                        - type: list
+                          props: { items: "{{ activity }}", as: j }
+                          style: { display: flex, flex-direction: column }
+                          children:
+                            - type: element
+                              props: { tag: a }
+                              attrs: { href: "{{ j.href }}" }
+                              style: { display: flex, gap: 10, align-items: center, padding: 7px 0, border-bottom: 1px solid $color.border, color: inherit, text-decoration: none, ":hover": { color: $color.primary } }
+                              children:
+                                - { type: ui-status-badge, props: { status: "{{ j.status }}", tones: { Running: info, Succeeded: success, Failed: danger } } }
+                                - { type: text, props: { value: "{{ j.title }}" }, style: { flex: 1, font-size: 14 } }
+                                - { type: text, props: { value: "{{ j.started }}" }, style: { font-size: 12, color: $color.muted } }
+        # ── Services
+        - type: ui-tab-panel
+          props: { value: services, label: Services }
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ services }}", rowKey: name, pageSize: 0, pageSizes: [], groupBy: group, title: Services }
+              children:
+                - type: ui-data-table-column
+                  props: { field: state, label: State, width: 170 }
+                  children: [ { type: ui-status-badge, props: { status: "{{ row.state }}", tones: { Running: success, "Running (healthy)": success, "Running (unhealthy)": danger, "Not deployed": neutral, Restarting: danger, Exited: danger } } } ]
+                - { type: ui-data-table-column, props: { field: name, label: Service } }
+                - { type: ui-data-table-column, props: { field: group, label: Group, hidden: true } }
+                - { type: ui-data-table-column, props: { field: uptime, label: Uptime } }
+                - { type: ui-data-table-column, props: { field: version, label: Version } }
+                - type: ui-data-table-column
+                  props: { field: image, label: Image }
+                  children: [ { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
+        # ── Network
+        - type: ui-tab-panel
+          props: { value: network, label: Network }
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: ui-card
+                  props: { title: Published ports, description: "Where each port listens on {{ wl.target }}" }
+                  children:
+                    - type: ui-data-table
+                      props: { rows: "{{ ports }}", rowKey: id, pageSize: 0, pageSizes: [], columnsMenu: false, title: Published ports, emptyText: "No published ports." }
+                      children:
+                        - { type: ui-data-table-column, props: { field: service, label: Service } }
+                        - type: ui-data-table-column
+                          props: { field: address, label: Host address }
+                          children: [ { type: text, props: { value: "{{ row.address }}" }, style: { font-family: "ui-monospace, monospace", font-size: 13 } } ]
+                        - { type: ui-data-table-column, props: { field: container, label: Container port } }
+                        - type: ui-data-table-column
+                          props: { field: scope, label: Reachable from, filter: select }
+                          children: [ { type: ui-badge, props: { text: "{{ row.scope }}", variant: outline } } ]
+                - type: ui-card
+                  props: { title: Routes, description: "Domains through the target's reverse proxy" }
+                  children:
+                    - type: ui-data-table
+                      props: { rows: "{{ routes }}", rowKey: url, pageSize: 0, pageSizes: [], columnsMenu: false, title: Routes, emptyText: "No routes." }
+                      children:
+                        - type: ui-data-table-column
+                          props: { field: url, label: URL }
+                          children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.url }}", target: _blank, rel: noopener }, style: { color: $color.primary }, children: [ { type: text, props: { value: "{{ row.url }}" } } ] } ]
+                        - { type: ui-data-table-column, props: { field: to, label: Service } }
+                        - { type: ui-data-table-column, props: { field: tls, label: TLS } }
+        # ── Secrets
+        - type: ui-tab-panel
+          props: { value: secrets, label: Secrets }
+          children:
+            - type: ui-alert
+              props: { variant: warning, title: Reveal with care, description: "A revealed value shows on this screen only; it isn't logged. The admin's password is authrs's SEED_ADMIN_PASSWORD." }
+              style: { margin-bottom: 12 }
+            - type: if
+              props: { when: "{{ revealed && revealed.value }}" }
+              children:
+                - { type: ui-code-block, props: { code: "{{ revealed.value }}", title: "{{ revealedId }}" }, style: { margin-bottom: 12 } }
+            - type: ui-data-table
+              props: { rows: "{{ secrets }}", rowKey: id, pageSize: 0, pageSizes: [], search: Filter secrets, title: Secrets, emptyText: No secrets. }
+              children:
+                - { type: ui-data-table-column, props: { field: service, label: Service, filter: select } }
+                - type: ui-data-table-column
+                  props: { field: key, label: Variable }
+                  children: [ { type: text, props: { value: "{{ row.key }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
+                - type: ui-data-table-column
+                  props: { id: reveal, label: "", sortable: false, width: 110 }
+                  children:
+                    - type: ui-button
+                      props: { label: Reveal, size: sm, variant: ghost, icon: eye }
+                      on:
+                        click:
+                          - { action: set_state, key: revealedId, value: "{{ row.service }} · {{ row.key }}" }
+                          - { action: submit, method: GET, endpoint: /api/secret, body: { org: "{{ org }}", wl: "{{ wl.name }}", svc: "{{ row.service }}", key: "{{ row.key }}" }, into: revealed }
+        # ── Hooks
+        - type: ui-tab-panel
+          props: { value: hooks, label: Hooks }
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ hooks }}", rowKey: name, pageSize: 0, pageSizes: [], title: Hooks, emptyText: No hooks. }
+              children:
+                - { type: ui-data-table-column, props: { field: name, label: Hook } }
+                - type: ui-data-table-column
+                  props: { field: phase, label: Phase }
+                  children: [ { type: ui-badge, props: { text: "{{ row.phase }}", variant: outline } } ]
+                - { type: ui-data-table-column, props: { field: kind, label: Kind } }
+                - { type: ui-data-table-column, props: { field: what, label: Runs } }
+                - { type: ui-data-table-column, props: { field: params, label: Params } }
+        # ── Activity
+        - type: ui-tab-panel
+          props: { value: activity, label: Activity }
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: ui-card
+                  props: { title: Console jobs, description: "Run from this console" }
+                  children:
+                    - type: ui-data-table
+                      props: { rows: "{{ activity }}", rowKey: id, pageSize: 10, pageSizes: [], columnsMenu: false, title: Console jobs, emptyText: "None yet." }
+                      children:
+                        - type: ui-data-table-column
+                          props: { field: status, label: Status, width: 130 }
+                          children: [ { type: ui-status-badge, props: { status: "{{ row.status }}", tones: { Running: info, Succeeded: success, Failed: danger } } } ]
+                        - type: ui-data-table-column
+                          props: { field: title, label: Job }
+                          children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.href }}" }, style: { color: $color.primary }, children: [ { type: text, props: { value: "{{ row.title }}" } } ] } ]
+                        - { type: ui-data-table-column, props: { field: started, label: Started } }
+                - type: ui-card
+                  props: { title: Deploy history, description: "Every apply and destroy, from any machine" }
+                  children:
+                    - type: ui-data-table
+                      props: { rows: "{{ runs }}", rowKey: id, pageSize: 10, pageSizes: [], columnsMenu: false, title: Deploy history, emptyText: Never deployed. }
+                      children:
+                        - { type: ui-data-table-column, props: { field: id, label: "#", width: 60 } }
+                        - { type: ui-data-table-column, props: { field: action, label: Action } }
+                        - type: ui-data-table-column
+                          props: { field: result, label: Result }
+                          children: [ { type: ui-status-badge, props: { status: "{{ row.result }}", tones: { Ok: success, Failed: danger, Error: danger } } } ]
+                        - { type: ui-data-table-column, props: { field: changes, label: Changes, align: right } }
+                        - { type: ui-data-table-column, props: { field: actor, label: By } }
+                        - { type: ui-data-table-column, props: { field: when, label: When } }
+                        - { type: ui-data-table-column, props: { field: error, label: Error } }
+        # ── Settings
+        - type: ui-tab-panel
+          props: { value: settings, label: Settings }
+          children:
+            - type: stack
+              props: { gap: 16 }
+              style: { max-width: 760 }
+              children:
+                - type: ui-card
+                  props: { title: Destroy, description: "Stops and removes its containers on {{ wl.target }}. The definition stays, so it can be deployed again." }
+                  children:
+                    - type: stack
+                      props: { gap: 12 }
+                      children:
+                        - { type: ui-switch, props: { bind: volumes, label: "Also delete its volumes (databases and other data). This can't be undone." } }
+                        - type: ui-field
+                          props: { label: "Type {{ wl.name }} to confirm" }
+                          children: [ { type: ui-input, props: { bind: confirm } } ]
+                        - type: element
+                          children:
+                            - type: ui-button
+                              props: { label: Destroy, variant: destructive, disabled: "{{ confirm != wl.name }}" }
+                              on:
+                                click:
+                                  - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: destroy, confirm: "{{ confirm }}", volumes: "{{ volumes }}" }, into: resp }
+                                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                - type: ui-card
+                  props: { title: Remove workload, description: "Destroys it with its volumes, then deletes its definition from the org. Its name isn't reused." }
+                  style: { border-color: "color-mix(in srgb, var(--color-destructive) 40%, var(--color-border))" }
+                  children:
+                    - type: stack
+                      props: { gap: 12 }
+                      children:
+                        - { type: ui-switch, props: { bind: removeResources, label: "Also delete the buckets and queues ikit created for it (buckets must be empty)" } }
+                        - type: ui-field
+                          props: { label: "Type {{ wl.name }} to confirm" }
+                          children: [ { type: ui-input, props: { bind: removeConfirm } } ]
+                        - type: element
+                          children:
+                            - type: ui-button
+                              props: { label: Remove workload, variant: destructive, disabled: "{{ removeConfirm != wl.name }}" }
+                              on:
+                                click:
+                                  - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: remove, confirm: "{{ removeConfirm }}", resources: "{{ removeResources }}" }, into: resp }
+                                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

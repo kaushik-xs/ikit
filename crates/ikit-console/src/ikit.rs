@@ -1,0 +1,112 @@
+//! Running the `ikit` CLI on this machine.
+//!
+//! Every call passes its arguments as a list (never through a shell) and adds `--no-input`,
+//! so ikit fails instead of prompting. Secrets go in environment variables (ikit reads
+//! `IKIT_SECRET_*`, `IKIT_REGISTRY_PASSWORD`), never in arguments, so they don't show in
+//! `ps` or in the job log.
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::Value as Json;
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+
+/// The ikit binary: `IKIT_BIN`, else `ikit` on the PATH.
+pub fn bin() -> String {
+    std::env::var("IKIT_BIN").unwrap_or_else(|_| "ikit".into())
+}
+
+/// The ikit home the console works on: `IKIT_HOME` when set (passed on to every call),
+/// else ikit's own default.
+pub fn home() -> Option<String> {
+    std::env::var("IKIT_HOME").ok().filter(|h| !h.is_empty())
+}
+
+fn command(args: &[String], env: &[(String, String)]) -> Command {
+    let mut cmd = Command::new(bin());
+    cmd.arg("--no-input").args(args);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::null()).kill_on_drop(true);
+    cmd
+}
+
+/// Runs a read-only command with `-o json` and parses its answer. Used to render pages.
+pub async fn json(args: &[&str]) -> Result<Json> {
+    let mut all: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    all.extend(["-o".into(), "json".into()]);
+    let out = command(&all, &[])
+        .output()
+        .await
+        .with_context(|| format!("running {}", bin()))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("ikit {}: {}", args.join(" "), last_lines(&err, 3));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    serde_json::from_str(&text).map_err(|e| anyhow!("ikit {}: not JSON ({e})", args.join(" ")))
+}
+
+/// Like [`json`], but an error becomes `fallback` (for pages that should still show).
+pub async fn json_or(args: &[&str], fallback: Json) -> Json {
+    match json(args).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!("{e}");
+            fallback
+        }
+    }
+}
+
+/// The last `n` non-empty lines of `text`, for error messages.
+pub fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(n)..].join(" / ")
+}
+
+/// One finished call: its exit, stdout and stderr.
+pub struct Output {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs a command, handing each output line to `line` as it arrives (`true` for stderr).
+pub async fn stream(
+    args: &[String],
+    env: &[(String, String)],
+    mut line: impl FnMut(bool, &str) + Send,
+) -> Result<Output> {
+    let mut child = command(args, env)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting {}", bin()))?;
+    let mut out = BufReader::new(child.stdout.take().expect("piped")).lines();
+    let mut err = BufReader::new(child.stderr.take().expect("piped")).lines();
+    let (mut stdout, mut stderr) = (String::new(), String::new());
+    let (mut out_done, mut err_done) = (false, false);
+    while !(out_done && err_done) {
+        tokio::select! {
+            l = out.next_line(), if !out_done => match l? {
+                Some(l) => { line(false, &l); stdout.push_str(&l); stdout.push('\n'); }
+                None => out_done = true,
+            },
+            l = err.next_line(), if !err_done => match l? {
+                Some(l) => { line(true, &l); stderr.push_str(&l); stderr.push('\n'); }
+                None => err_done = true,
+            },
+        }
+    }
+    let status = child.wait().await?;
+    Ok(Output {
+        ok: status.success(),
+        stdout,
+        stderr,
+    })
+}

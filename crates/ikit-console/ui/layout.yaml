@@ -1,0 +1,816 @@
+# The console frame: top bar, navigation on the left, the screen on the right. src/render.rs
+# puts the screen's root in the `page` fragment and merges its state. Looks are in
+# console.css; icons in icons.json (`I`).
+# Forms navigate to `#notice` when the server refuses: navigating to '' would reload the page
+# and lose everything typed.
+# Data on every page: nav, title, sys, today, I, org, loadError, search, runningJobs, envCount.
+version: 1
+theme:
+  tokens:
+    color: &id001
+      primary: '#0d8af0'
+      primary-hover: '#2a9bf7'
+      on-primary: '#ffffff'
+      ring: '#3fa4ff'
+      surface: '#061623'
+      text: '#e8f1fa'
+      muted: '#8aa0b5'
+      border: '#0f2a40'
+      destructive: '#ff5563'
+      on-destructive: '#ffffff'
+      secondary: '#0a1f31'
+      on-secondary: '#cfe3f5'
+      accent: '#0a2b47'
+      subtle: '#0a1f31'
+  modes:
+    dark:
+      color: *id001
+state:
+  toast: null
+  resp: null
+  inbox: '{{ notifications }}'
+  opened: null
+  switchOrg: '{{ currentOrg }}'
+fragments:
+  head-text:
+    type: stack
+    props:
+      gap: 4
+    style:
+      flex: 1
+      min-width: 240
+    children:
+    - type: element
+      props:
+        tag: h1
+      style:
+        margin: 0
+        font-size: 24
+        font-weight: 650
+        letter-spacing: -0.3
+      children:
+      - type: text
+        props:
+          value: '{{ title }}'
+    - type: text
+      props:
+        value: '{{ text }}'
+      style:
+        color: $color.muted
+        font-size: 14
+  search-item:
+    type: ui-command-item
+    props:
+      label: '{{ it.label }}'
+      href: '{{ it.href }}'
+      keywords: '{{ it.keywords }}'
+      icon: '{{ icon }}'
+root:
+  type: element
+  props:
+    tag: div
+  attrs:
+    class: ik
+  children:
+  - type: element
+    props:
+      tag: header
+    attrs:
+      class: k-top
+    children:
+    - type: element
+      props:
+        tag: a
+      attrs:
+        href: /
+        class: k-logo
+      children:
+      - type: element
+        props:
+          tag: svg
+        attrs:
+          width: '34'
+          height: '34'
+          viewBox: 0 0 24 24
+          fill: none
+          stroke: currentColor
+          stroke-width: '1.8'
+          stroke-linecap: round
+          stroke-linejoin: round
+          aria-hidden: 'true'
+        children:
+        - type: element
+          props:
+            tag: path
+          attrs:
+            d: '{{ I[''layers''] }}'
+      - type: element
+        props:
+          tag: div
+        children:
+        - type: text
+          props:
+            value: ikit
+            tag: b
+        - type: text
+          props:
+            value: Infrastructure console
+            tag: small
+    - type: if
+      props:
+        when: '{{ search.orgs.length > 0 }}'
+      children:
+      - type: element
+        props:
+          tag: div
+        attrs:
+          class: k-org
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '15'
+            height: '15'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''org''] }}'
+        - type: ui-select
+          props:
+            options: '{{ orgSwitch }}'
+            bind: switchOrg
+          attrs:
+            aria-label: Current org
+          style:
+            background: transparent
+            color: inherit
+            border: 0
+            height: 32px
+            min-width: 120px
+            font-size: 13px
+            box-shadow: 0 0 0 transparent
+          'on':
+            change:
+            - action: submit
+              endpoint: /api/orgs/use
+              body:
+                name: '{{ switchOrg }}'
+              into: resp
+            - action: navigate
+              url: '{{ resp.ok ? ''/'' : ''#notice'' }}'
+    - type: element
+      props:
+        tag: button
+      attrs:
+        type: button
+        command: show-modal
+        commandfor: palette
+        aria-label: Search (Ctrl+K)
+        class: k-search
+      children:
+      - type: element
+        props:
+          tag: svg
+        attrs:
+          width: '16'
+          height: '16'
+          viewBox: 0 0 24 24
+          fill: none
+          stroke: currentColor
+          stroke-width: '1.8'
+          stroke-linecap: round
+          stroke-linejoin: round
+          aria-hidden: 'true'
+        children:
+        - type: element
+          props:
+            tag: path
+          attrs:
+            d: '{{ I[''search''] }}'
+      - type: text
+        props:
+          value: Search…
+      - type: element
+        props:
+          tag: span
+        attrs:
+          style: font-size:11px
+        children:
+        - type: text
+          props:
+            value: Ctrl K
+    - type: element
+      props:
+        tag: div
+      attrs:
+        class: k-when
+      children:
+      - type: text
+        props:
+          value: '{{ today }}'
+          tag: div
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /
+          class: '{{ sys.tone }}'
+        children:
+        - type: text
+          props:
+            value: ● {{ sys.text }}
+    - type: if
+      props:
+        when: '{{ runningJobs > 0 }}'
+      children:
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /activity
+          class: k-chip
+        children:
+        - type: text
+          props:
+            value: '{{ runningJobs }} running'
+    - type: element
+      props:
+        tag: a
+      attrs:
+        href: /new
+        class: k-btn
+      children:
+      - type: element
+        props:
+          tag: svg
+        attrs:
+          width: '16'
+          height: '16'
+          viewBox: 0 0 24 24
+          fill: none
+          stroke: currentColor
+          stroke-width: '1.8'
+          stroke-linecap: round
+          stroke-linejoin: round
+          aria-hidden: 'true'
+        children:
+        - type: element
+          props:
+            tag: path
+          attrs:
+            d: '{{ I[''plus''] }}'
+      - type: text
+        props:
+          value: New environment
+  - type: element
+    props:
+      tag: div
+    attrs:
+      class: k-wrap
+    children:
+    - type: element
+      props:
+        tag: nav
+      attrs:
+        aria-label: Navigation
+        class: k-side
+      children:
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /
+          title: Overview
+          aria-current: '{{ nav == ''overview'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''overview'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''home''] }}'
+        - type: text
+          props:
+            value: Overview
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /new
+          title: New environment
+          aria-current: '{{ nav == ''new'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''new'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''rocket''] }}'
+        - type: text
+          props:
+            value: New environment
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /workloads
+          title: Environments
+          aria-current: '{{ nav == ''workloads'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''workloads'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''layers''] }}'
+        - type: text
+          props:
+            value: Environments
+        - type: text
+          props:
+            value: '{{ envCount }}'
+            tag: i
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /targets
+          title: Targets
+          aria-current: '{{ nav == ''targets'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''targets'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''server''] }}'
+        - type: text
+          props:
+            value: Targets
+        - type: text
+          props:
+            value: '{{ search.targets.length }}'
+            tag: i
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /registry
+          title: Services
+          aria-current: '{{ nav == ''registry'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''registry'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''box''] }}'
+        - type: text
+          props:
+            value: Services
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /activity
+          title: Activity
+          aria-current: '{{ nav == ''jobs'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''jobs'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''pulse''] }}'
+        - type: text
+          props:
+            value: Activity
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /orgs
+          title: Orgs
+          aria-current: '{{ nav == ''orgs'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''orgs'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''org''] }}'
+        - type: text
+          props:
+            value: Orgs
+        - type: text
+          props:
+            value: '{{ search.orgs.length }}'
+            tag: i
+      - type: element
+        props:
+          tag: div
+        attrs:
+          title: 'ikit home: {{ ikitHome }}'
+          class: f
+        children:
+        - type: text
+          props:
+            value: ikit console
+            tag: b
+        - type: text
+          props:
+            value: Deploy · Watch · Fix
+    - type: element
+      props:
+        tag: main
+      attrs:
+        class: k-main
+      children:
+      - type: if
+        props:
+          when: '{{ loadError }}'
+        children:
+        - type: ui-alert
+          props:
+            variant: destructive
+            title: Couldn't read from ikit
+            description: '{{ loadError }}'
+      - type: if
+        props:
+          when: '{{ resp && resp.error }}'
+        children:
+        - type: ui-alert
+          props:
+            variant: destructive
+            title: Not started
+            description: '{{ resp.error }}'
+            dismissible: true
+          attrs:
+            id: notice
+      - type: if
+        props:
+          when: '{{ pageProblem }}'
+        children:
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-banner
+          children:
+          - type: element
+            props:
+              tag: svg
+            attrs:
+              width: '22'
+              height: '22'
+              viewBox: 0 0 24 24
+              fill: none
+              stroke: currentColor
+              stroke-width: '1.8'
+              stroke-linecap: round
+              stroke-linejoin: round
+              aria-hidden: 'true'
+            children:
+            - type: element
+              props:
+                tag: path
+              attrs:
+                d: '{{ I[''bell''] }}'
+          - type: element
+            props:
+              tag: div
+            attrs:
+              style: min-width:0;overflow-wrap:anywhere
+            children:
+            - type: text
+              props:
+                value: '{{ pageProblem.title }} '
+                tag: b
+            - type: text
+              props:
+                value: '{{ pageProblem.detail }}'
+              attrs:
+                class: mut
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: end
+            children:
+            - type: if
+              props:
+                when: '{{ pageProblem.show != '''' }}'
+              children:
+              - type: element
+                props:
+                  tag: a
+                attrs:
+                  href: '{{ pageProblem.show }}'
+                  class: k-btn o
+                children:
+                - type: text
+                  props:
+                    value: Show me
+            - type: element
+              props:
+                tag: div
+              attrs:
+                style: display:contents
+              children:
+              - type: if
+                props:
+                  when: '{{ pageProblem.fixHref != '''' }}'
+                children:
+                - type: element
+                  props:
+                    tag: a
+                  attrs:
+                    href: '{{ pageProblem.fixHref }}'
+                    class: k-btn
+                  children:
+                  - type: text
+                    props:
+                      value: '{{ pageProblem.fix }}'
+              - type: if
+                props:
+                  when: '{{ pageProblem.action == ''apply'' || pageProblem.action == ''redeploy'' }}'
+                children:
+                - type: element
+                  props:
+                    tag: button
+                  attrs:
+                    type: button
+                    class: k-btn
+                  'on':
+                    click:
+                    - action: submit
+                      endpoint: /api/workloads/action
+                      body:
+                        org: '{{ pageProblem.org }}'
+                        wl: '{{ pageProblem.wl }}'
+                        action: '{{ pageProblem.action }}'
+                      into: resp
+                    - action: navigate
+                      url: '{{ resp.id ? resp.url : ''#notice'' }}'
+                  children:
+                  - type: text
+                    props:
+                      value: '{{ pageProblem.fix }}'
+              - type: if
+                props:
+                  when: '{{ pageProblem.action == ''test'' }}'
+                children:
+                - type: element
+                  props:
+                    tag: button
+                  attrs:
+                    type: button
+                    class: k-btn
+                  'on':
+                    click:
+                    - action: submit
+                      endpoint: /api/targets/test
+                      body:
+                        org: '{{ pageProblem.org }}'
+                        name: '{{ pageProblem.target }}'
+                      into: resp
+                    - action: navigate
+                      url: '{{ resp.id ? resp.url : ''#notice'' }}'
+                  children:
+                  - type: text
+                    props:
+                      value: '{{ pageProblem.fix }}'
+      - type: include
+        props:
+          name: page
+  - type: ui-command-dialog
+    props:
+      id: palette
+      shortcut: mod+k
+      placeholder: Search workloads, targets, orgs, pages…
+      title: Search
+    children:
+    - type: ui-command-group
+      props:
+        heading: Environments
+      children:
+      - type: list
+        props:
+          items: '{{ search.workloads }}'
+          as: it
+        style:
+          display: contents
+        children:
+        - type: include
+          props:
+            name: search-item
+            with:
+              icon: it:microservices
+    - type: ui-command-group
+      props:
+        heading: Targets
+      children:
+      - type: list
+        props:
+          items: '{{ search.targets }}'
+          as: it
+        style:
+          display: contents
+        children:
+        - type: include
+          props:
+            name: search-item
+            with:
+              icon: it:server
+    - type: ui-command-group
+      props:
+        heading: Orgs
+      children:
+      - type: list
+        props:
+          items: '{{ search.orgs }}'
+          as: it
+        style:
+          display: contents
+        children:
+        - type: include
+          props:
+            name: search-item
+            with:
+              icon: building
+    - type: ui-command-group
+      props:
+        heading: Go to
+      children:
+      - type: ui-command-item
+        props:
+          label: Overview
+          href: /
+          icon: grid
+          keywords: ''
+      - type: ui-command-item
+        props:
+          label: New environment
+          href: /new
+          icon: space:rocket
+          keywords: create launch deploy
+      - type: ui-command-item
+        props:
+          label: Environments
+          href: /workloads
+          icon: it:microservices
+          keywords: workloads
+      - type: ui-command-item
+        props:
+          label: Targets
+          href: /targets
+          icon: it:server
+          keywords: servers
+      - type: ui-command-item
+        props:
+          label: Services
+          href: /registry
+          icon: it:app-container
+          keywords: registry
+      - type: ui-command-item
+        props:
+          label: Activity
+          href: /activity
+          icon: it:ci-cd
+          keywords: jobs log
+      - type: ui-command-item
+        props:
+          label: Orgs
+          href: /orgs
+          icon: building
+          keywords: ''
+    - type: ui-command-group
+      props:
+        heading: Create
+      children:
+      - type: ui-command-item
+        props:
+          label: Attach a target
+          href: /targets/new
+          icon: add
+      - type: ui-command-item
+        props:
+          label: Create an org
+          href: /orgs/new
+          icon: add
+      - type: ui-command-item
+        props:
+          label: Import a registry
+          href: /registry/import
+          icon: upload
+  - type: ui-toaster
+    props:
+      bind: toast

@@ -1,0 +1,44 @@
+# A service’s log, live.
+version: 1
+state:
+  log: '{{ log }}'
+root:
+  type: element
+  props:
+    tag: div
+  attrs:
+    class: k-g
+  children:
+  - type: ui-live-data
+    props:
+      url: /api/logs/{{ wl }}/{{ svc }}?org={{ org }}
+      into: log
+      every: 3000
+  - type: element
+    props:
+      tag: div
+    children:
+    - type: element
+      props:
+        tag: h1
+      children:
+      - type: text
+        props:
+          value: '{{ svc }}'
+    - type: text
+      props:
+        value: '{{ short }} · last lines, newest at the end · {{ log.note }}'
+      attrs:
+        class: mut
+  - type: ui-log
+    props:
+      lines: '{{ log.lines }}'
+      levels:
+      - info
+      - warn
+      - error
+      title: Log
+      download: '{{ wl }}-{{ svc }}.log'
+      height: 600
+      wrap: true
+      emptyText: Nothing logged.

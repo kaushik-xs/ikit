@@ -29,6 +29,9 @@ with `ikit up` (its prompts run in the terminal) and `U` is its dry run. It runs
 (`-o json` for lists), so locking, syncing and prompts behave exactly as on the command line;
 `:` runs any other `ikit` command from inside it.
 
+`ikit-console` is a web console on this machine over the same commands; see
+[crates/ikit-console](crates/ikit-console/README.md).
+
 ```bash
 ikit init                                          # creates ~/.ikit; re-run after upgrading ikit
 ikit org create acme --display-name "Acme Corp"    # own state.db; registry seeded with postgres, redis, ...

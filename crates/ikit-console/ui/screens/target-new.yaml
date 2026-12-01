@@ -1,0 +1,91 @@
+# Attach a target: a full-page form with a summary beside it.
+# Data: org, orgOptions.
+version: 1
+state:
+  tOrg: "{{ org }}"
+  tName: ""
+  tMode: ssh
+  tSsh: ""
+  tIdentity: ""
+fragments:
+  mode-card:
+    type: element
+    props: { tag: label }
+    style:
+      display: flex
+      gap: 12
+      align-items: flex-start
+      padding: 16px
+      border-radius: $radius.lg
+      cursor: pointer
+      border: "{{ tMode == value ? '2px solid var(--color-primary)' : '1px solid var(--color-border)' }}"
+      background: "{{ tMode == value ? 'color-mix(in srgb, var(--color-primary) 6%, var(--color-surface))' : 'var(--color-surface)' }}"
+    on: { click: { action: set_state, key: tMode, value: "{{ value }}" } }
+    children:
+      - { type: ui-icon, props: { name: "{{ icon }}", size: 22 }, style: { color: $color.primary, margin-top: 2 } }
+      - type: stack
+        props: { gap: 2 }
+        children:
+          - { type: text, props: { value: "{{ heading }}" }, style: { font-weight: 600 } }
+          - { type: text, props: { value: "{{ text }}" }, style: { font-size: 13, color: $color.muted } }
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: [ { label: Targets, href: /targets }, { label: Attach } ] } }
+    - { type: include, props: { name: head-text, with: { title: Attach a target, text: "A machine running Docker and Docker Compose. ikit tests it right after attaching." } } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: stack
+          props: { gap: 16 }
+          children:
+            - type: ui-card
+              props: { title: Org }
+              children:
+                - type: ui-field
+                  props: { description: "Targets belong to an org; its workloads deploy to them." }
+                  children: [ { type: ui-select, props: { options: "{{ orgOptions }}", bind: tOrg } } ]
+            - type: ui-card
+              props: { title: Connection }
+              children:
+                - type: element
+                  style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr", "@media (max-width: 700px)": { grid-template-columns: "1fr" } }
+                  children:
+                    - { type: include, props: { name: mode-card, with: { value: ssh, icon: "it:server", heading: A VM over SSH, text: "Key-based SSH; the user must be in the docker group." } } }
+                    - { type: include, props: { name: mode-card, with: { value: local, icon: "it:laptop", heading: This machine, text: "Workloads run in this machine's Docker." } } }
+                - type: if
+                  props: { when: "{{ tMode == 'ssh' }}" }
+                  children:
+                    - type: element
+                      style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr", margin-top: 16 }
+                      children:
+                        - type: ui-field
+                          props: { label: SSH destination, description: "An alias from ~/.ssh/config (best: it carries the key), or user@host[:port]" }
+                          children: [ { type: ui-input, props: { bind: tSsh, placeholder: ikit-app } } ]
+                        - type: ui-field
+                          props: { label: Key file, description: "Optional with an alias" }
+                          children: [ { type: ui-input, props: { bind: tIdentity, placeholder: ~/.ssh/ikit-app.pem } } ]
+            - type: ui-card
+              props: { title: Name }
+              children:
+                - type: ui-field
+                  props: { description: "How workloads refer to it, e.g. ikit-app. Letters, digits, - and _." }
+                  children: [ { type: ui-input, props: { bind: tName, placeholder: ikit-app } } ]
+        - type: ui-card
+          props: { title: Summary }
+          style: { position: sticky, top: 0 }
+          children:
+            - type: ui-description-list
+              props: { divided: true }
+              children:
+                - { type: ui-description-item, props: { label: Org, value: "{{ tOrg }}" } }
+                - { type: ui-description-item, props: { label: Name, value: "{{ tName }}" } }
+                - { type: ui-description-item, props: { label: Connection, value: "{{ tMode == 'ssh' ? 'ssh ' + tSsh : 'this machine' }}" } }
+            - type: ui-button
+              props: { label: Attach and test, disabled: "{{ tName == '' || (tMode == 'ssh' && tSsh == '') }}" }
+              style: { width: 100%, margin-top: 16 }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/targets, body: { org: "{{ tOrg }}", name: "{{ tName }}", mode: "{{ tMode }}", ssh: "{{ tSsh }}", identity: "{{ tIdentity }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

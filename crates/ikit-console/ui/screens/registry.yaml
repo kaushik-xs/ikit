@@ -1,0 +1,46 @@
+# The org's service catalog, and importing one.
+# Data: org, orgOptions, services [{ name, displayName, category, description, version, image,
+#       pinned, versions, tags }], registryFile, scriptsDir (defaults from deploy/regere).
+version: 1
+state:
+  pickOrg: "{{ org }}"
+root:
+  type: stack
+  props: { gap: 16 }
+  children:
+    - type: element
+      style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: head-text, with: { title: Services, text: "The org's service catalog: images, ports, env, generated secrets, databases and the resources each needs." } } }
+        - type: ui-field
+          props: { label: Org, orientation: horizontal }
+          children:
+            - type: ui-select
+              props: { options: "{{ orgOptions }}", bind: pickOrg }
+              on: { change: { action: navigate, url: "/registry?org={{ pickOrg }}" } }
+        - { type: ui-button, props: { label: Import, icon: upload, href: "/registry/import?org={{ org }}" } }
+
+    - type: ui-card
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ services }}", rowKey: name, search: Search services, pageSize: 25, title: Services, emptyText: "No services: import a registry." }
+          children:
+            - type: ui-data-table-column
+              props: { field: name, label: Service }
+              children:
+                - type: stack
+                  props: { gap: 0 }
+                  children:
+                    - { type: text, props: { value: "{{ row.name }}" }, style: { font-weight: 500 } }
+                    - { type: text, props: { value: "{{ row.description }}" }, style: { font-size: 12, color: $color.muted } }
+            - type: ui-data-table-column
+              props: { field: category, label: Category, filter: select }
+              children: [ { type: ui-badge, props: { text: "{{ row.category }}", variant: secondary } } ]
+            - { type: ui-data-table-column, props: { field: version, label: Latest } }
+            - type: ui-data-table-column
+              props: { field: image, label: Image }
+              children: [ { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
+            - type: ui-data-table-column
+              props: { field: pinned, label: Image tag, filter: select }
+              children: [ { type: ui-status-badge, props: { status: "{{ row.pinned }}", tones: { Pinned: success, "Moving tag": warning } } } ]
+            - { type: ui-data-table-column, props: { field: versions, label: Versions, align: right, hidden: true } }
