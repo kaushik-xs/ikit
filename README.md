@@ -35,11 +35,18 @@ with `ikit up` (its prompts run in the terminal) and `U` is its dry run. It runs
 ```bash
 ikit init                                          # creates ~/.ikit; re-run after upgrading ikit
 ikit org create acme --display-name "Acme Corp"    # own state.db; registry seeded with postgres, redis, ...
-ikit org create globex --prefix gx --envs dev,uat,prod
+ikit org create globex --prefix gx --envs dev,uat,prod --color '#f97316'
+ikit org set acme --color '#22c55e' --logo https://acme.dev/logo.svg   # the console's accent and logo for it
 ikit org use acme                                  # or --org globex / IKIT_ORG=globex per command
 
 ikit registry list --category data
 ikit registry show postgres
+ikit registry search --category data               # official images on Docker Hub; or `search rabbitmq`
+ikit registry tags rabbitmq                        # its version tags, newest first (any registry)
+ikit registry add rabbitmq --category data --version 4.4.1 --image rabbitmq:4.4.1 \
+  --icon https://…/logo.png                          # the logo from `registry search -o json`
+ikit registry icons                                # fill in Docker Hub logos for services without one
+ikit registry set orders-api --description "Orders" --icon ""   # "" clears a field
 ikit registry add orders-api --category app --version 1.4.2 \
   --image ghcr.io/acme/orders-api:1.4.2 --port 8080:http \
   --env LOG_LEVEL=info --secret-env STRIPE_KEY --depends-on 'postgres@^16'
@@ -485,7 +492,7 @@ See [docs/scripts.md](docs/scripts.md) for the full design and examples.
 ### MCP
 
 `ikit mcp serve` serves one org over stdio. Read tools: `workload_list`, `workload_show`,
-`target_list`, `registry_list`, `registry_show`, `registry_outdated`, `hook_list`, `deploy_plan`,
+`target_list`, `registry_list`, `registry_show`, `registry_outdated`, `catalog_search`, `image_tags`, `hook_list`, `deploy_plan`,
 `deploy_status`, `deploy_drift`, `workload_runs`, `route_list`. Prompts: `diagnose_workload`,
 `plan_upgrades` and `review_plan`. Definition tools (`workload_create`, `service_add`,
 `service_edit`, `service_remove`, `service_set_env`, `service_publish`, `hook_add_sql`, `route_add`, `route_remove`) and deploy tools (`deploy_apply`, `deploy_destroy`) only work

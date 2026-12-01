@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", name, display_name, description, category,\n                  tags_json AS \"tags_json: Json<Vec<String>>\", owner, homepage, source,\n                  created_at AS \"created_at: DateTime<Utc>\", updated_at AS \"updated_at: DateTime<Utc>\"\n           FROM registry_services WHERE ?1 IS NULL OR name = ?1 ORDER BY name",
+  "query": "SELECT id AS \"id!\", name, display_name, description, category,\n                  tags_json AS \"tags_json: Json<Vec<String>>\", owner, homepage, icon, source,\n                  created_at AS \"created_at: DateTime<Utc>\", updated_at AS \"updated_at: DateTime<Utc>\"\n           FROM registry_services WHERE ?1 IS NULL OR name = ?1 ORDER BY name",
   "describe": {
     "columns": [
       {
@@ -44,18 +44,23 @@
         "type_info": "Text"
       },
       {
-        "name": "source",
+        "name": "icon",
         "ordinal": 8,
         "type_info": "Text"
       },
       {
-        "name": "created_at: DateTime<Utc>",
+        "name": "source",
         "ordinal": 9,
         "type_info": "Text"
       },
       {
-        "name": "updated_at: DateTime<Utc>",
+        "name": "created_at: DateTime<Utc>",
         "ordinal": 10,
+        "type_info": "Text"
+      },
+      {
+        "name": "updated_at: DateTime<Utc>",
+        "ordinal": 11,
         "type_info": "Text"
       }
     ],
@@ -71,10 +76,11 @@
       false,
       true,
       true,
+      true,
       false,
       false,
       false
     ]
   },
-  "hash": "910e0b13c4dcb126c1dd2c1b49bc3d570e3993567b30e4ba92911ce9dd1eff63"
+  "hash": "3fc71a025a79fd97aeba9a723a6661f4b7b77b9f040b27041aed55264a4ca62a"
 }

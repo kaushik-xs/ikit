@@ -20,6 +20,27 @@ pub enum OrgCmd {
         /// Environments, comma-separated (default: dev,qa,stg,prod).
         #[arg(long, value_delimiter = ',')]
         envs: Option<Vec<String>>,
+        /// The org's color, #rrggbb: the console's accent while it shows this org.
+        #[arg(long, value_name = "#RRGGBB")]
+        color: Option<String>,
+        /// The org's logo, an https:// image URL, shown by the console.
+        #[arg(long, value_name = "URL")]
+        logo: Option<String>,
+    },
+    /// Change an org's display name, color or logo (default: the active org).
+    ///
+    /// e.g. `ikit org set --color '#22c55e'`, `ikit org set globex --color ""` (clears it).
+    Set {
+        name: Option<String>,
+        /// Pass "" to clear.
+        #[arg(long)]
+        display_name: Option<String>,
+        /// #rrggbb, the console's accent for this org; pass "" to clear.
+        #[arg(long, value_name = "#RRGGBB")]
+        color: Option<String>,
+        /// https:// image URL shown by the console; pass "" to clear.
+        #[arg(long, value_name = "URL")]
+        logo: Option<String>,
     },
     /// List orgs; * marks the active one.
     #[command(alias = "ls")]
@@ -207,6 +228,8 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
             display_name,
             prefix,
             envs,
+            color,
+            logo,
         } => {
             let org = ikit_app::org_create(
                 &ctx.paths,
@@ -215,6 +238,8 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
                     display_name,
                     prefix,
                     envs,
+                    color,
+                    logo,
                 },
             )
             .await?;
@@ -238,18 +263,40 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
                 println!("No orgs yet. Create one with `ikit org create <name>`.");
                 return Ok(());
             }
-            let mut t = table(&["", "ORG", "NAME", "PREFIX", "ENVS", "WORKLOADS"]);
+            let mut t = table(&["", "ORG", "NAME", "COLOR", "PREFIX", "ENVS", "WORKLOADS"]);
             for o in &orgs {
                 t.add_row(vec![
                     if o.active { "*" } else { "" }.to_owned(),
                     o.name.clone(),
                     o.display_name.clone().unwrap_or_default(),
+                    o.color.clone().unwrap_or_default(),
                     o.prefix.clone(),
                     o.envs.join(", "),
                     o.workloads.to_string(),
                 ]);
             }
             println!("{t}");
+        }
+        OrgCmd::Set {
+            name,
+            display_name,
+            color,
+            logo,
+        } => {
+            let name = match name {
+                Some(n) => n,
+                None => ikit_app::resolve_org(&ctx.paths, ctx.org.as_deref())?,
+            };
+            let changes = ikit_app::OrgChanges {
+                display_name: display_name.map(|d| Some(d).filter(|d| !d.is_empty())),
+                color: color.map(|c| Some(c).filter(|c| !c.is_empty())),
+                logo: logo.map(|l| Some(l).filter(|l| !l.is_empty())),
+            };
+            let org = ikit_app::org_set(&ctx.paths, &name, changes).await?;
+            if ctx.output == Output::Json {
+                return print_json(&org);
+            }
+            render(&org);
         }
         OrgCmd::Show { name } => {
             let name = match name {
@@ -738,6 +785,12 @@ fn render(o: &OrgSummary) {
     ]);
     if let Some(d) = &o.display_name {
         t.add_row(vec!["name".to_owned(), d.clone()]);
+    }
+    if let Some(c) = &o.color {
+        t.add_row(vec!["color".to_owned(), c.clone()]);
+    }
+    if let Some(l) = &o.logo {
+        t.add_row(vec!["logo".to_owned(), l.clone()]);
     }
     t.add_row(vec!["prefix".to_owned(), o.prefix.clone()]);
     t.add_row(vec!["envs".to_owned(), o.envs.join(", ")]);

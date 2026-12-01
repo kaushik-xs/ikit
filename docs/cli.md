@@ -20,6 +20,19 @@ Create an org with its own state database, seeded registry and config
 - `--display-name`
 - `--prefix` Workload name prefix (default: wl-<name>, giving wl-<name>-<env>-<nnn>)
 - `--envs` Environments, comma-separated (default: dev,qa,stg,prod)
+- `--color` The org's color, #rrggbb: the console's accent while it shows this org
+- `--logo` The org's logo, an https:// image URL, shown by the console
+
+### `ikit org set`
+
+Change an org's display name, color or logo (default: the active org).
+
+e.g. `ikit org set --color '#22c55e'`, `ikit org set globex --color ""` (clears it).
+
+- `<NAME>`
+- `--display-name` Pass "" to clear
+- `--color` #rrggbb, the console's accent for this org; pass "" to clear
+- `--logo` https:// image URL shown by the console; pass "" to clear
 
 ### `ikit org list`
 
@@ -277,6 +290,7 @@ Add a service with its first version. For full specs, use `ikit registry import`
 - `--tag` Tag for filtering (repeatable)
 - `--owner`
 - `--homepage`
+- `--icon` Logo shown next to the service: an image URL (see `ikit registry search`)
 
 ### `ikit registry set`
 
@@ -287,6 +301,7 @@ Change a service's details: description, tags, category, owner, homepage
 - `--description` Pass "" to clear
 - `--owner` Pass "" to clear
 - `--homepage` Pass "" to clear
+- `--icon` Logo URL; pass "" to clear
 - `--category`
 - `--tag` Replace all tags (repeatable)
 - `--add-tag`
@@ -401,6 +416,28 @@ Show which workload services use a registry service
 Workload services on older or deprecated versions (run `registry sync` first to learn about new upstream tags). Exits 2 when any are found
 
 - `--current` Only the selected workload (--wl or the active one) instead of the whole org
+
+### `ikit registry search`
+
+Search the public image catalog (Docker Hub) for images to add, with their logos. Without a query, lists the official images of --category (or all of them).
+
+e.g. `ikit registry search postgres`, `ikit registry search --category data`.
+
+- `<QUERY>`
+- `--category` Only images that fit this category: app, platform or data
+- `--limit` How many to show
+
+### `ikit registry tags`
+
+List an image's version tags, newest first: from Docker Hub, GHCR or any registry (private ones with `ikit registry login`). e.g. `ikit registry tags postgres`
+
+- `<IMAGE>` Image without a tag, e.g. postgres or ghcr.io/acme/orders-api
+- `--pre` Include prerelease tags (e.g. 2.0.0-rc.1)
+- `--limit` Only the newest N (default: all)
+
+### `ikit registry icons`
+
+Fill in the icon of every service that has none, from the catalog logo of its image (Docker Hub images only)
 
 ### `ikit registry sync`
 

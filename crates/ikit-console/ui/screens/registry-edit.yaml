@@ -1,0 +1,235 @@
+# Edit a registry service: its details (`ikit registry set`), its versions (deprecate or
+# delete one), add a version (`registry version add`, settings copied from another), and
+# change a version in place (`registry version set`). Lists are comma separated.
+# Data: org, crumbs, service { name, displayName, description, category, owner, homepage,
+# tags, source }, versions [{ version, image, pinned, deprecated, state, env, envNames,
+# ports, notes, usedBy }] newest first, versionOptions, newest, inUse, categoryOptions.
+version: 1
+state:
+  displayName: '{{ service.displayName }}'
+  description: '{{ service.description }}'
+  category: '{{ service.category }}'
+  owner: '{{ service.owner }}'
+  homepage: '{{ service.homepage }}'
+  tags: '{{ service.tags }}'
+  icon: '{{ service.icon }}'
+  newTags: null
+  newTagStatus: ''
+  newTag: ''
+  manual: false
+  newVersion: ''
+  newImage: ''
+  newFrom: '{{ newest }}'
+  newNotes: ''
+  setVersion: '{{ newest }}'
+  setImage: ''
+  setNotes: ''
+  setEnv: ''
+  setSecretEnv: ''
+  setPorts: ''
+  setRemoveEnv: ''
+fragments:
+  deprecate:
+    type: ui-menu-item
+    props: { label: "{{ row.deprecated ? 'Undeprecate' : 'Deprecate' }} {{ row.version }}" }
+    on:
+      click:
+        - { action: submit, endpoint: /api/registry/version, body: { org: "{{ org }}", name: "{{ service.name }}", version: "{{ row.version }}", deprecated: "{{ !row.deprecated }}" }, into: resp }
+        - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: element
+      style: { display: flex, gap: 16, align-items: center, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: svc-icon, with: { src: "{{ service.icon }}", glyph: "{{ service.glyph }}", cls: "k-ico lg" } } }
+        - { type: include, props: { name: head-text, with: { title: "{{ service.displayName != '' ? service.displayName : service.name }}", text: "{{ service.name }} · {{ service.category }} · {{ versions.length }} version{{ versions.length == 1 ? '' : 's' }} · used by {{ inUse }} workload service{{ inUse == 1 ? '' : 's' }}" } } }
+        - { type: ui-button, props: { label: Delete service…, variant: destructive, href: "{{ '/delete?kind=registry&org=' + org + '&name=' + service.name }}" } }
+
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        # ── Details
+        - type: ui-card
+          props: { title: Details }
+          children:
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - type: ui-field
+                  props: { label: Display name }
+                  children: [ { type: ui-input, props: { bind: displayName } } ]
+                - type: ui-field
+                  props: { label: Description }
+                  children: [ { type: ui-input, props: { bind: description } } ]
+                - type: ui-field
+                  props: { label: Category, description: "The group it goes in when added to a workload. Services already in workloads stay where they are." }
+                  children: [ { type: ui-select, props: { options: "{{ categoryOptions }}", bind: category } } ]
+                - type: element
+                  style: { display: grid, gap: 14, grid-template-columns: "1fr 1fr" }
+                  children:
+                    - type: ui-field
+                      props: { label: Owner }
+                      children: [ { type: ui-input, props: { bind: owner } } ]
+                    - type: ui-field
+                      props: { label: Tags, description: Comma separated }
+                      children: [ { type: ui-input, props: { bind: tags } } ]
+                - type: ui-field
+                  props: { label: Homepage }
+                  children: [ { type: ui-input, props: { bind: homepage } } ]
+                - type: ui-field
+                  props: { label: Icon, description: "An https:// image address. `ikit registry icons` fills in Docker Hub logos." }
+                  children:
+                    - type: element
+                      style: { display: flex, gap: 10, align-items: center }
+                      children:
+                        - { type: include, props: { name: svc-icon, with: { src: "{{ icon }}", glyph: "{{ service.glyph }}" } } }
+                        - { type: ui-input, props: { bind: icon, placeholder: "https://…/logo.png" }, style: { flex: 1 } }
+                - type: ui-button
+                  props: { label: Save details }
+                  style: { width: 100% }
+                  on:
+                    click:
+                      - { action: submit, endpoint: /api/registry/edit, body: { org: "{{ org }}", name: "{{ service.name }}", displayName: "{{ displayName }}", description: "{{ description }}", category: "{{ category }}", owner: "{{ owner }}", homepage: "{{ homepage }}", tags: "{{ tags }}", icon: "{{ icon }}" }, into: resp }
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+        # ── Add a version: the image's tags (loaded once when the page opens), or typed
+        - type: ui-card
+          props: { title: Add a version, description: "From {{ repo }}'s tags. Its ports, env and dependencies are copied from the version you pick below." }
+          children:
+            - type: ui-live-data
+              props: { url: /api/catalog/tags, params: { org: "{{ org }}", image: "{{ repo }}", name: "{{ service.name }}" }, into: newTags, every: 3600000, paused: "{{ newTags != null || repo == '' }}", status: newTagStatus }
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - type: if
+                  props: { when: "{{ !manual && newTags == null && newTagStatus != 'error' && repo != '' }}" }
+                  children: [ { type: text, props: { value: "Listing {{ repo }}'s versions… (a few seconds for images with many tags)" }, attrs: { class: mut } } ]
+                - type: if
+                  props: { when: "{{ !manual && newTags && newTags.count > 0 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: Version, description: "{{ newTags.count }} versions it doesn't have yet{{ newTags.newer > 0 ? ', ' + newTags.newer + ' newer than ' + newest : '' }}; newest first." }
+                      children: [ { type: ui-select, props: { options: "{{ newTags.options }}", bind: newTag, placeholder: "{{ newTags.options[0].label }}" } } ]
+                - type: if
+                  props: { when: "{{ !manual && newTags && newTags.count == 0 }}" }
+                  children: [ { type: text, props: { value: "It has every version {{ repo }} tags. Type one to add another image." }, attrs: { class: mut } } ]
+                - type: if
+                  props: { when: "{{ !manual && newTagStatus == 'error' }}" }
+                  children: [ { type: ui-alert, props: { variant: warning, title: "Couldn't list its versions", description: "Its registry didn't answer (a private image needs `ikit registry login`). Type the version instead." } } ]
+                - type: if
+                  props: { when: "{{ manual || newTagStatus == 'error' || repo == '' || (newTags && newTags.count == 0) }}" }
+                  children:
+                    - type: element
+                      style: { display: grid, gap: 14, grid-template-columns: "140px minmax(0, 1fr)" }
+                      children:
+                        - type: ui-field
+                          props: { label: Version }
+                          children: [ { type: ui-input, props: { bind: newVersion, placeholder: "e.g. 1.4.3" } } ]
+                        - type: ui-field
+                          props: { label: Image with tag }
+                          children: [ { type: ui-input, props: { bind: newImage, placeholder: "{{ repo == '' ? 'ghcr.io/acme/app:1.4.3' : repo + ':1.4.3' }}" } } ]
+                - type: ui-switch
+                  props: { label: Type the version and image myself, bind: manual }
+                - type: ui-field
+                  props: { label: Copy settings from }
+                  children: [ { type: ui-select, props: { options: "{{ versionOptions }}", bind: newFrom } } ]
+                - type: ui-field
+                  props: { label: Release notes }
+                  children: [ { type: ui-input, props: { bind: newNotes, placeholder: Optional } } ]
+                - type: ui-button
+                  props: { label: Add the version, disabled: "{{ (manual || !newTags || newTags.count == 0) ? (newVersion == '' || newImage == '') : false }}" }
+                  style: { width: 100% }
+                  on:
+                    click:
+                      - { action: submit, endpoint: /api/registry/versions, body: { org: "{{ org }}", name: "{{ service.name }}", tag: "{{ (!manual && newTags && newTags.count > 0) ? (newTag != '' ? newTag : newTags.first) : '' }}", version: "{{ newVersion }}", image: "{{ newImage }}", from: "{{ newFrom }}", notes: "{{ newNotes }}" }, into: resp }
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                - type: if
+                  props: { when: "{{ !manual && newTags && newTags.newer > 1 }}" }
+                  children:
+                    - type: ui-button
+                      props: { label: "Add all {{ newTags.newer }} newer versions", variant: outline }
+                      style: { width: 100% }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/registry/sync, body: { org: "{{ org }}", name: "{{ service.name }}" }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+
+    # ── Versions
+    - type: ui-card
+      props: { title: Versions, description: "Newest first. A deprecated version is skipped by latest and ranges but still runs where pinned." }
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ versions }}", rowKey: version, pageSize: 0, pageSizes: [], columnsMenu: false, title: Versions, emptyText: No versions. }
+          children:
+            - type: ui-data-table-column
+              props: { field: version, label: Version }
+              children:
+                - type: stack
+                  props: { gap: 0 }
+                  children:
+                    - { type: text, props: { value: "{{ row.version }}" }, style: { font-weight: 500 } }
+                    - { type: text, props: { value: "{{ row.notes }}" }, style: { font-size: 12, color: $color.muted } }
+            - type: ui-data-table-column
+              props: { field: state, label: State }
+              children: [ { type: ui-status-badge, props: { status: "{{ row.state }}", tones: { Active: success, Deprecated: warning } } } ]
+            - type: ui-data-table-column
+              props: { field: image, label: Image }
+              children: [ { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
+            - { type: ui-data-table-column, props: { field: ports, label: Ports } }
+            - type: ui-data-table-column
+              props: { field: env, label: Env }
+              children: [ { type: text, props: { value: "{{ row.env }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
+            - { type: ui-data-table-column, props: { field: usedBy, label: Used by } }
+            - type: ui-data-table-column
+              props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+              children:
+                - type: ui-dropdown-menu
+                  props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                  children:
+                    - { type: include, props: { name: deprecate } }
+                    - { type: ui-menu-separator }
+                    - { type: ui-menu-item, props: { label: "Delete {{ row.version }}…", variant: destructive, href: "/delete?kind=version&org={{ org }}&name={{ service.name }}&version={{ row.version }}" } }
+
+    # ── Change a version
+    - type: ui-card
+      props: { title: Change a version, description: "Edits it in place: workloads running it pick the change up on their next deploy. Leave a field empty to keep it." }
+      children:
+        - type: element
+          style: { display: grid, gap: 14, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)", "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+          children:
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - type: ui-field
+                  props: { label: Version }
+                  children: [ { type: ui-select, props: { options: "{{ versionOptions }}", bind: setVersion } } ]
+                - type: ui-field
+                  props: { label: New image, description: "Same version, another image, e.g. a rebuilt tag." }
+                  children: [ { type: ui-input, props: { bind: setImage, placeholder: Keep } } ]
+                - type: ui-field
+                  props: { label: Release notes }
+                  children: [ { type: ui-input, props: { bind: setNotes, placeholder: Keep } } ]
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - type: ui-field
+                  props: { label: Add or change env vars, description: "NAME (required) or NAME=DEFAULT (optional)." }
+                  children: [ { type: ui-input, props: { bind: setEnv, placeholder: "LOG_LEVEL=info" } } ]
+                - type: ui-field
+                  props: { label: Add secret env vars, description: "Required secrets: every workload on it must then set them." }
+                  children: [ { type: ui-input, props: { bind: setSecretEnv, placeholder: "STRIPE_KEY" } } ]
+                - type: ui-field
+                  props: { label: Remove env vars, description: "Names; workloads with a value set for one must unset it first." }
+                  children: [ { type: ui-input, props: { bind: setRemoveEnv, placeholder: "OLD_FLAG" } } ]
+                - type: ui-field
+                  props: { label: Add ports, description: "PORT[:NAME][/udp]" }
+                  children: [ { type: ui-input, props: { bind: setPorts, placeholder: "9090:metrics" } } ]
+        - type: ui-button
+          props: { label: "Save {{ setVersion }}", disabled: "{{ setImage == '' && setNotes == '' && setEnv == '' && setSecretEnv == '' && setRemoveEnv == '' && setPorts == '' }}" }
+          style: { margin-top: 14, width: 100% }
+          on:
+            click:
+              - { action: submit, endpoint: /api/registry/version, body: { org: "{{ org }}", name: "{{ service.name }}", version: "{{ setVersion }}", image: "{{ setImage }}", notes: "{{ setNotes }}", env: "{{ setEnv }}", secretEnv: "{{ setSecretEnv }}", removeEnv: "{{ setRemoveEnv }}", ports: "{{ setPorts }}" }, into: resp }
+              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

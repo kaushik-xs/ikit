@@ -55,7 +55,11 @@ fragments:
               click:
                 - { action: set_state, key: picked, value: "{{ toggle(picked, s.name) }}" }
             children:
-              - { type: text, props: { value: "{{ s.label }}", tag: b } }
+              - type: element
+                style: { display: flex, gap: 10, align-items: center }
+                children:
+                  - { type: include, props: { name: svc-icon, with: { src: "{{ s.icon }}", glyph: "{{ s.glyph }}" } } }
+                  - { type: text, props: { value: "{{ s.label }}", tag: b } }
               - { type: text, props: { value: "{{ s.description == '' ? s.name : s.description }}", tag: small } }
               - { type: text, props: { value: "{{ s.version + (s.needs.length > 0 ? ' · asks for ' + s.needs.length + ' value' + (s.needs.length == 1 ? '' : 's') : '') }}", tag: small } }
       - type: if
@@ -65,7 +69,11 @@ fragments:
             attrs: { class: k-opt, title: "Already in this workload" }
             style: { opacity: 0.5, cursor: default }
             children:
-              - { type: text, props: { value: "{{ s.label }}", tag: b } }
+              - type: element
+                style: { display: flex, gap: 10, align-items: center }
+                children:
+                  - { type: include, props: { name: svc-icon, with: { src: "{{ s.icon }}", glyph: "{{ s.glyph }}" } } }
+                  - { type: text, props: { value: "{{ s.label }}", tag: b } }
               - { type: text, props: { value: "Already in {{ wl }}", tag: small } }
   pick-group:
     type: stack

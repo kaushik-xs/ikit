@@ -31,6 +31,7 @@ struct ServiceRow {
     tags_json: Json<Vec<String>>,
     owner: Option<String>,
     homepage: Option<String>,
+    icon: Option<String>,
     source: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -66,6 +67,7 @@ impl TryFrom<ServiceRow> for RegistryService {
             tags: r.tags_json.0,
             owner: r.owner,
             homepage: r.homepage,
+            icon: r.icon,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -94,7 +96,7 @@ async fn load(conn: &mut SqliteConnection, name: Option<&str>) -> Result<Vec<Reg
     let services = sqlx::query_as!(
         ServiceRow,
         r#"SELECT id AS "id!", name, display_name, description, category,
-                  tags_json AS "tags_json: Json<Vec<String>>", owner, homepage, source,
+                  tags_json AS "tags_json: Json<Vec<String>>", owner, homepage, icon, source,
                   created_at AS "created_at: DateTime<Utc>", updated_at AS "updated_at: DateTime<Utc>"
            FROM registry_services WHERE ?1 IS NULL OR name = ?1 ORDER BY name"#,
         name,
@@ -145,8 +147,8 @@ async fn insert_service(
     let source = source.as_str();
     let id = sqlx::query_scalar!(
         r#"INSERT INTO registry_services
-               (name, display_name, description, category, tags_json, owner, homepage, source, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               (name, display_name, description, category, tags_json, owner, homepage, icon, source, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            RETURNING id AS "id!""#,
         def.name,
         def.display_name,
@@ -155,6 +157,7 @@ async fn insert_service(
         tags,
         def.owner,
         def.homepage,
+        def.icon,
         source,
         now,
         now,
@@ -202,7 +205,7 @@ async fn update_service(conn: &mut SqliteConnection, id: i64, def: &ServiceDef) 
     let tags = Json(&def.tags);
     sqlx::query!(
         "UPDATE registry_services
-         SET display_name = ?, description = ?, category = ?, tags_json = ?, owner = ?, homepage = ?, updated_at = ?
+         SET display_name = ?, description = ?, category = ?, tags_json = ?, owner = ?, homepage = ?, icon = ?, updated_at = ?
          WHERE id = ?",
         def.display_name,
         def.description,
@@ -210,6 +213,7 @@ async fn update_service(conn: &mut SqliteConnection, id: i64, def: &ServiceDef) 
         tags,
         def.owner,
         def.homepage,
+        def.icon,
         now,
         id,
     )
@@ -260,6 +264,7 @@ fn service_changed(existing: &RegistryService, def: &ServiceDef) -> bool {
         || existing.tags != def.tags
         || existing.owner != def.owner
         || existing.homepage != def.homepage
+        || existing.icon != def.icon
 }
 
 fn version_changed(existing: &RegistryVersion, def: &VersionDef) -> bool {
@@ -559,6 +564,7 @@ mod tests {
             tags: vec![],
             owner: None,
             homepage: None,
+            icon: None,
             versions: versions
                 .iter()
                 .map(|v| {

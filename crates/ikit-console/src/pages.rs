@@ -169,10 +169,33 @@ pub async fn orgs() -> Result<Json> {
                 "workloads": o["workloads"],
                 "active": o["active"] == true,
                 "current": if o["active"] == true { "Current" } else { "" },
+                "color": o["color"].as_str().unwrap_or(""),
+                "logo": o["logo"].as_str().unwrap_or(""),
             })
         })
         .collect();
     Ok(json!({ "orgs": rows, "org": active(&orgs).unwrap_or_default() }))
+}
+
+/// Colors offered for an org, besides any other picked by hand.
+pub fn palette() -> Json {
+    json!([
+        "#0d8af0", "#6366f1", "#8b5cf6", "#ec4899", "#ef4444", "#f97316", "#f59e0b", "#22c55e",
+        "#14b8a6", "#06b6d4",
+    ])
+}
+
+/// Edit an org: its display name, color and logo.
+pub async fn org_edit(name: &str) -> Result<Json> {
+    let o = ik(&["org", "show", name]).await?;
+    Ok(json!({
+        "orgName": o["name"],
+        "displayName": o["display_name"].as_str().unwrap_or(""),
+        "color": o["color"].as_str().unwrap_or(""),
+        "logo": o["logo"].as_str().unwrap_or(""),
+        "palette": palette(),
+        "crumbs": [ { "label": "Orgs", "href": "/orgs" }, { "label": format!("Edit {}", st(&o["name"])) } ],
+    }))
 }
 
 pub async fn targets(wanted: Option<&str>) -> Result<Json> {
@@ -210,6 +233,8 @@ pub async fn registry(wanted: Option<&str>) -> Result<Json> {
                 "pinned": if latest["digest"].is_null() { "Moving tag" } else { "Pinned" },
                 "versions": versions.len(),
                 "tags": arr(&s["tags"]).iter().map(st).collect::<Vec<_>>().join(", "),
+                "icon": s["icon"].as_str().unwrap_or(""),
+                "glyph": glyph(&st(&s["category"])),
             })
         })
         .collect();
@@ -227,6 +252,36 @@ pub async fn workloads() -> Result<Json> {
     let wls = all_workloads().await;
     let orgs = orgs_list().await?;
     Ok(json!({ "workloads": wls, "org": active(&orgs).unwrap_or_default() }))
+}
+
+/// The org switcher's rows: each org with its look and what's in it, the active one first.
+fn org_menu(orgs: &[Json]) -> Vec<Json> {
+    let mut rows: Vec<Json> = orgs
+        .iter()
+        .map(|o| {
+            let name = st(&o["name"]);
+            let display = o["display_name"].as_str().filter(|d| !d.is_empty());
+            let n = o["workloads"].as_u64().unwrap_or(0);
+            let envs = arr(&o["envs"]).iter().map(st).collect::<Vec<_>>();
+            json!({
+                "name": name,
+                "label": display.unwrap_or(&name),
+                "sub": format!(
+                    "{}{} workload{} · {}",
+                    if display.is_some() { format!("{name} · ") } else { String::new() },
+                    n,
+                    if n == 1 { "" } else { "s" },
+                    envs.join(", ")
+                ),
+                "initial": name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default(),
+                "color": o["color"].as_str().unwrap_or(""),
+                "logo": o["logo"].as_str().unwrap_or(""),
+                "active": o["active"] == true,
+            })
+        })
+        .collect();
+    rows.sort_by_key(|r| r["active"] != true);
+    rows
 }
 
 /// What the frame shows on every page: search items, notifications, running jobs.
@@ -261,6 +316,7 @@ pub async fn chrome(jobs: &Jobs) -> Json {
         },
         "notifications": notifications,
         "orgSwitch": org_options(&orgs),
+        "orgMenu": org_menu(&orgs),
         "runningJobs": running,
         "currentOrg": org,
         "manageNav": crate::manage::nav(),
@@ -269,7 +325,9 @@ pub async fn chrome(jobs: &Jobs) -> Json {
 
 pub async fn org_new() -> Result<Json> {
     let orgs = orgs_list().await.unwrap_or_default();
-    Ok(json!({ "org": active(&orgs).unwrap_or_default(), "orgCount": orgs.len() }))
+    Ok(
+        json!({ "org": active(&orgs).unwrap_or_default(), "orgCount": orgs.len(), "palette": palette() }),
+    )
 }
 
 fn publish_scope(bind: &str) -> &'static str {
@@ -572,6 +630,8 @@ fn catalog(registry: &Json) -> Vec<Json> {
                 "description": s["description"].as_str().unwrap_or(""),
                 "version": v["version"],
                 "needs": needs,
+                "icon": s["icon"].as_str().unwrap_or(""),
+                "glyph": glyph(&st(&s["category"])),
             })
         })
         .collect();
@@ -1037,6 +1097,196 @@ pub async fn service_edit(org: &str, wl: &str, name: &str) -> Result<Json> {
             { "label": "Environments", "href": "/workloads" },
             { "label": wl, "href": format!("/workloads/{wl}?org={org}") },
             { "label": format!("Edit {}", st(&svc["name"])) },
+        ],
+    }))
+}
+
+// ───────────────────────────── registry: add and edit a service
+
+/// The icon kit glyph shown for a service without a logo, by category.
+pub fn glyph(category: &str) -> &'static str {
+    match category.to_ascii_lowercase().as_str() {
+        "data" => "it:database",
+        "platform" => "it:network-switch",
+        _ => "it:app-container",
+    }
+}
+
+/// A catalog search result shaped for the picker: `existing` when the registry already has
+/// a service by its name.
+pub fn catalog_rows(found: &Json, existing: &[String]) -> Vec<Json> {
+    arr(found)
+        .iter()
+        .map(|c| {
+            let name = st(&c["name"]);
+            json!({
+                "image": c["image"],
+                "name": name,
+                "title": c["title"],
+                "description": c["description"],
+                "category": c["category"],
+                "logo": c["logo"].as_str().unwrap_or(""),
+                "glyph": glyph(&st(&c["category"])),
+                "badge": if c["official"] == true { "Official" } else if c["verified"] == true { "Verified" } else { "" },
+                "stars": c["stars"],
+                "existing": existing.contains(&name),
+            })
+        })
+        .collect()
+}
+
+fn category_options() -> Json {
+    json!([
+        { "value": "app", "label": "app: your own services" },
+        { "value": "platform", "label": "platform: proxies, gateways, shared services" },
+        { "value": "data", "label": "data: databases, caches, queues" },
+    ])
+}
+
+/// Add a service to the registry: the form's choices.
+pub async fn registry_new(wanted: Option<&str>) -> Result<Json> {
+    let orgs = orgs_list().await?;
+    let org = pick_org(&orgs, wanted).ok_or_else(|| anyhow!("no org yet: create one first"))?;
+    // Official data images to start from; the search box asks for others.
+    let (b, r) = (
+        [
+            "--org",
+            org.as_str(),
+            "registry",
+            "search",
+            "--category",
+            "data",
+            "--limit",
+            "24",
+        ],
+        ["--org", org.as_str(), "registry", "list"],
+    );
+    let (browse, registry) = tokio::join!(ik(&b), json_or(&r, json!([])));
+    let existing: Vec<String> = arr(&registry).iter().map(|s| st(&s["name"])).collect();
+    let (catalog, catalog_error) = match browse {
+        Ok(found) => (catalog_rows(&found, &existing), String::new()),
+        Err(e) => (
+            vec![],
+            format!("The image catalog didn't answer ({e}); type the image instead."),
+        ),
+    };
+    Ok(json!({
+        "org": org,
+        "orgOptions": org_options(&orgs),
+        "catalog": catalog,
+        "catalogError": catalog_error,
+        "existing": existing,
+        "searchCategoryOptions": [
+            { "value": "data", "label": "Data" },
+            { "value": "platform", "label": "Platform" },
+            { "value": "app", "label": "Any" },
+        ],
+        "categoryOptions": category_options(),
+        "crumbs": [
+            { "label": "Services", "href": format!("/registry?org={org}") },
+            { "label": "Add a service" },
+        ],
+    }))
+}
+
+/// Edit a registry service: its details, and its versions (newest first) with what each
+/// declares and which workloads run it.
+pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
+    let (a, u) = (
+        ["--org", org, "registry", "show", name],
+        ["--org", org, "registry", "usage", name],
+    );
+    let (entry, usage) = tokio::join!(ik(&a), json_or(&u, json!([])));
+    let entry = entry?;
+    let usage = arr(&usage);
+    let mut versions = arr(&entry["versions"]);
+    versions.sort_by_key(|v| std::cmp::Reverse(v["id"].as_i64().unwrap_or(0)));
+    let rows: Vec<Json> = versions
+        .iter()
+        .map(|v| {
+            let version = st(&v["version"]);
+            let users: Vec<String> = usage
+                .iter()
+                .filter(|u| st(&u["version"]) == version)
+                .map(|u| format!("{}/{}", st(&u["workload"]), st(&u["service"])))
+                .collect();
+            let env: Vec<String> = arr(&v["spec"]["env"])
+                .iter()
+                .map(|e| {
+                    let n = st(&e["name"]);
+                    if e["secret"] == true {
+                        format!("{n} (secret)")
+                    } else if let Some(d) = e["default"].as_str() {
+                        format!("{n}={d}")
+                    } else {
+                        n
+                    }
+                })
+                .collect();
+            let ports: Vec<String> = arr(&v["spec"]["ports"])
+                .iter()
+                .map(|p| match p["name"].as_str() {
+                    Some(n) => format!("{}:{n}", p["container"]),
+                    None => p["container"].to_string(),
+                })
+                .collect();
+            json!({
+                "version": version,
+                "image": v["image"],
+                "pinned": if v["digest"].is_null() { "Moving tag" } else { "Pinned" },
+                "deprecated": v["deprecated"] == true,
+                "state": if v["deprecated"] == true { "Deprecated" } else { "Active" },
+                "env": env.join(", "),
+                "envNames": arr(&v["spec"]["env"]).iter().map(|e| e["name"].clone()).collect::<Vec<_>>(),
+                "ports": ports.join(", "),
+                "notes": v["release_notes"].as_str().unwrap_or(""),
+                "usedBy": users.join(", "),
+            })
+        })
+        .collect();
+    let options: Vec<Json> = rows
+        .iter()
+        .map(|r| json!({ "value": r["version"], "label": format!("{}  {}", st(&r["version"]), st(&r["image"])) }))
+        .collect();
+    let newest = rows
+        .first()
+        .map(|r| r["version"].clone())
+        .unwrap_or(Json::Null);
+    // The newest version's image without its tag or digest: where new versions come from.
+    let repo = rows
+        .first()
+        .map(|r| {
+            let image = st(&r["image"]);
+            let image = image.split('@').next().unwrap_or("").to_string();
+            match image.rsplit_once(':') {
+                Some((base, tag)) if !tag.contains('/') => base.to_string(),
+                _ => image,
+            }
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "org": org,
+        "service": {
+            "name": entry["name"],
+            "displayName": entry["display_name"].as_str().unwrap_or(""),
+            "description": entry["description"].as_str().unwrap_or(""),
+            "category": entry["category"],
+            "owner": entry["owner"].as_str().unwrap_or(""),
+            "homepage": entry["homepage"].as_str().unwrap_or(""),
+            "tags": arr(&entry["tags"]).iter().map(st).collect::<Vec<_>>().join(", "),
+            "source": entry["source"],
+            "icon": entry["icon"].as_str().unwrap_or(""),
+            "glyph": glyph(&st(&entry["category"])),
+        },
+        "versions": rows,
+        "versionOptions": options,
+        "newest": newest,
+        "repo": repo,
+        "inUse": usage.len(),
+        "categoryOptions": category_options(),
+        "crumbs": [
+            { "label": "Services", "href": format!("/registry?org={org}") },
+            { "label": st(&entry["name"]) },
         ],
     }))
 }

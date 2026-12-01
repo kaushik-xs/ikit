@@ -1,11 +1,13 @@
 # Create an org: a full-page form with a summary beside it.
-# Data: org (current), orgCount.
+# Data: org (current), orgCount, palette (colors to offer).
 version: 1
 state:
   newName: ""
   newDisplay: ""
   newPrefix: ""
   newEnvs: "dev,qa,stg,prod"
+  color: "#0d8af0"
+  logo: ""
 root:
   type: stack
   props: { gap: 20 }
@@ -30,6 +32,9 @@ root:
                     - type: ui-field
                       props: { label: Display name, description: Optional }
                       children: [ { type: ui-input, props: { bind: newDisplay, placeholder: Regere ikit test } } ]
+            - type: ui-card
+              props: { title: Look }
+              children: [ { type: include, props: { name: org-look, with: { previewName: "{{ newDisplay != '' ? newDisplay : (newName != '' ? newName : 'New org') }}" } } } ]
             - type: ui-card
               props: { title: Workloads }
               children:
@@ -56,5 +61,5 @@ root:
               style: { width: 100%, margin-top: 16 }
               on:
                 click:
-                  - { action: submit, endpoint: /api/orgs, body: { name: "{{ newName }}", displayName: "{{ newDisplay }}", prefix: "{{ newPrefix }}", envs: "{{ newEnvs }}" }, into: resp }
+                  - { action: submit, endpoint: /api/orgs, body: { name: "{{ newName }}", displayName: "{{ newDisplay }}", prefix: "{{ newPrefix }}", envs: "{{ newEnvs }}", color: "{{ color }}", logo: "{{ logo }}" }, into: resp }
                   - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

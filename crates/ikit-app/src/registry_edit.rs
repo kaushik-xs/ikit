@@ -17,6 +17,8 @@ pub struct ServiceChanges {
     pub description: Option<Option<String>>,
     pub owner: Option<Option<String>>,
     pub homepage: Option<Option<String>>,
+    /// Logo URL; `Some(None)` clears it.
+    pub icon: Option<Option<String>>,
     pub category: Option<Category>,
     /// Replaces all tags.
     pub tags: Option<Vec<String>>,
@@ -30,6 +32,7 @@ impl ServiceChanges {
             && self.description.is_none()
             && self.owner.is_none()
             && self.homepage.is_none()
+            && self.icon.is_none()
             && self.category.is_none()
             && self.tags.is_none()
             && self.add_tags.is_empty()
@@ -137,6 +140,7 @@ impl App {
             description,
             owner,
             homepage,
+            icon,
             category,
             tags,
             add_tags,
@@ -150,6 +154,9 @@ impl App {
         }
         if let Some(v) = owner {
             def.owner = v;
+        }
+        if let Some(v) = icon {
+            def.icon = v;
         }
         if let Some(v) = homepage {
             def.homepage = v;
@@ -344,6 +351,46 @@ mod tests {
                 .await,
             Err(AppError::Invalid(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn icons_are_set_cleared_and_survive_export_and_import() {
+        let (_dir, app, _) = app().await;
+        let logo = "https://cdn.example/postgres.png";
+        let set = ServiceChanges {
+            icon: Some(Some(logo.into())),
+            ..Default::default()
+        };
+        let entry = app.registry_update("postgres", set).await.unwrap();
+        assert_eq!(entry.service.icon.as_deref(), Some(logo));
+
+        // Exported YAML carries it, and importing that file into another org keeps it.
+        let file = app.registry_export().await.unwrap();
+        let yaml = serde_yaml_ng::to_string(&file).unwrap();
+        assert!(yaml.contains(&format!("icon: {logo}")), "{yaml}");
+        let (_dir2, other, _) = crate::testing::app().await;
+        let back: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(&yaml).unwrap();
+        other
+            .registry_import(&back, ikit_core::registry::ImportMode::Merge)
+            .await
+            .unwrap();
+        assert_eq!(
+            other
+                .registry_show("postgres")
+                .await
+                .unwrap()
+                .service
+                .icon
+                .as_deref(),
+            Some(logo)
+        );
+
+        let clear = ServiceChanges {
+            icon: Some(None),
+            ..Default::default()
+        };
+        let entry = app.registry_update("postgres", clear).await.unwrap();
+        assert_eq!(entry.service.icon, None);
     }
 
     #[tokio::test]

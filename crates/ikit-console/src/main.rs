@@ -229,6 +229,35 @@ async fn page(app: &App, screen: &str, nav: &str, title: &str, data: Result<Json
         let current = d.get("currentOrg").cloned().unwrap_or(Json::Null);
         d.entry("org").or_insert(current);
     }
+    // The shown org's color (the page's theme) and logo.
+    if let Json::Object(d) = &mut data {
+        let shown = d
+            .get("org")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .to_string();
+        let orgs = ikit::json_or(&["org", "list"], json!([])).await;
+        let o = orgs
+            .as_array()
+            .and_then(|a| a.iter().find(|o| o["name"] == shown.as_str()))
+            .cloned()
+            .unwrap_or(Json::Null);
+        d.insert("orgColor".into(), json!(o["color"].as_str().unwrap_or("")));
+        d.insert("orgLogo".into(), json!(o["logo"].as_str().unwrap_or("")));
+        let label = o["display_name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&shown)
+            .to_string();
+        let initial: String = shown
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase())
+            .into_iter()
+            .collect();
+        d.insert("orgLabel".into(), json!(label));
+        d.insert("orgInitial".into(), json!(initial));
+    }
     app.ui.page(screen, nav, title, data).await
 }
 
@@ -744,14 +773,22 @@ async fn job_api(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response
 // ───────────────────────────── actions
 
 async fn org_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
-    let (name, prefix, envs, display) = (
+    let (name, prefix, envs, display, color, logo) = (
         s(&b, "name"),
         s(&b, "prefix"),
         s(&b, "envs"),
         s(&b, "displayName"),
+        s(&b, "color").to_ascii_lowercase(),
+        s(&b, "logo"),
     );
     if !name_ok(&name) {
         return bad("name the org: letters, digits, - and _");
+    }
+    if !color.is_empty() && !color_ok(&color) {
+        return bad("pick a color, e.g. #0d8af0");
+    }
+    if !icon_ok(&logo) {
+        return bad("the logo must be an https:// image address");
     }
     let envs = if envs.is_empty() {
         "dev,qa,stg,prod".to_string()
@@ -772,10 +809,83 @@ async fn org_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
             if !display.is_empty() {
                 a.extend(["--display-name", display.as_str()]);
             }
+            let (c, l) = (format!("--color={color}"), format!("--logo={logo}"));
+            if !color.is_empty() {
+                a.push(&c);
+            }
+            if !logo.is_empty() {
+                a.push(&l);
+            }
             ctx.ikit(&a).await?;
             ctx.step("Select it");
             ctx.ikit(&["org", "use", &name]).await?;
             ctx.link("Targets", format!("/targets?org={name}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+/// `#rrggbb`.
+fn color_ok(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+async fn org_edit_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let name = q.get("name").map(String::as_str).unwrap_or("");
+    if !name_ok(name) {
+        return lost(&app, "There's no such org.").await;
+    }
+    let mut d = pages::org_edit(name).await;
+    // Theme the page with the org being edited.
+    if let Ok(Json::Object(m)) = &mut d {
+        m.insert("org".into(), json!(name));
+    }
+    page(&app, "org-edit", "orgs", &format!("Edit {name}"), d).await
+}
+
+/// Sets an org's display name, color and logo (`ikit org set`).
+async fn org_update(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (name, display, color, logo) = (
+        s(&b, "name"),
+        s(&b, "displayName"),
+        s(&b, "color").to_ascii_lowercase(),
+        s(&b, "logo"),
+    );
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    if !text_ok(&display) {
+        return bad("the display name is too long or has line breaks");
+    }
+    if !color.is_empty() && !color_ok(&color) {
+        return bad("pick a color, e.g. #0d8af0");
+    }
+    if !icon_ok(&logo) {
+        return bad("the logo must be an https:// image address");
+    }
+    let args: Vec<String> = vec![
+        "org".into(),
+        "set".into(),
+        name.clone(),
+        format!("--display-name={display}"),
+        format!("--color={color}"),
+        format!("--logo={logo}"),
+    ];
+    let id = app.jobs.start(
+        request_key(&("org-set", &b)),
+        &format!("Edit org {name}"),
+        "org",
+        &["Save"],
+        move |ctx| async move {
+            ctx.step("Save");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            ctx.link("Orgs", "/orgs".to_string());
+            ctx.link("Edit it again", format!("/orgs/edit?name={name}"));
             Ok(())
         },
     );
@@ -859,7 +969,9 @@ async fn manage_page(
         q.get("wl").map(String::as_str),
     )
     .await;
-    if d.as_ref().is_err_and(|e| format!("{e}").starts_with("not found")) {
+    if d.as_ref()
+        .is_err_and(|e| format!("{e}").starts_with("not found"))
+    {
         return lost(&app, &format!("There is no section called {id}.")).await;
     }
     let title = d
@@ -895,7 +1007,9 @@ async fn script_edit_page(
         q.get("lang").map(String::as_str),
     )
     .await;
-    if d.as_ref().is_err_and(|e| format!("{e}").starts_with("not found")) {
+    if d.as_ref()
+        .is_err_and(|e| format!("{e}").starts_with("not found"))
+    {
         return lost(&app, "There is no such script.").await;
     }
     let title = match q.get("name") {
@@ -1661,6 +1775,521 @@ async fn service_edit(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Res
     started(id)
 }
 
+// ───────────────────────────── registry: add and edit a service
+//
+// Free text goes as `--flag=value`, so a value starting with `-` is never read as a flag.
+
+/// A version as ikit takes them: `1.4.2`, `16` (expanded to 16.0.0), `1.0.0-rc.1+build`.
+fn version_ok(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 64
+        && v.starts_with(|c: char| c.is_ascii_digit())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+}
+
+/// An image reference: `postgres:16`, `ghcr.io/acme/api:1.4.2`, `…@sha256:…`.
+fn image_ok(i: &str) -> bool {
+    !i.is_empty()
+        && i.len() <= 255
+        && !i.starts_with('-')
+        && i.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/:@-".contains(c))
+}
+
+/// A line of text for a detail (description, owner, …): no control characters.
+fn text_ok(t: &str) -> bool {
+    t.len() <= 500 && !t.chars().any(char::is_control)
+}
+
+/// Items of a list field: comma or newline separated.
+fn items(b: &Json, k: &str) -> Vec<String> {
+    s(b, k)
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// `NAME` or `NAME=DEFAULT`.
+fn env_ok(e: &str) -> bool {
+    let (name, default) = e.split_once('=').unwrap_or((e, ""));
+    key_ok(name) && text_ok(default)
+}
+
+/// `PORT[:NAME][/udp]`.
+fn port_ok(p: &str) -> bool {
+    let p = p.strip_suffix("/udp").unwrap_or(p);
+    let (port, name) = p.split_once(':').unwrap_or((p, ""));
+    port.parse::<u16>().is_ok_and(|n| n > 0) && (name.is_empty() || name_ok(name))
+}
+
+/// `SERVICE[@CONSTRAINT]`.
+fn dep_ok(d: &str) -> bool {
+    match d.split_once('@') {
+        Some((n, c)) => name_ok(n) && constraint_ok(c),
+        None => name_ok(d),
+    }
+}
+
+/// Checks every item of list field `k` with `ok`; the error names the first bad one.
+fn checked(b: &Json, k: &str, ok: fn(&str) -> bool, what: &str) -> Result<Vec<String>, String> {
+    let v = items(b, k);
+    match v.iter().find(|x| !ok(x)) {
+        Some(x) => Err(format!("`{x}` isn't {what}")),
+        None => Ok(v),
+    }
+}
+
+/// Spec flags of `registry add` and `registry version set` from the form's list fields.
+fn spec_flags(b: &Json, args: &mut Vec<String>) -> Result<(), String> {
+    for (field, flag, ok, what) in [
+        (
+            "ports",
+            "--port",
+            port_ok as fn(&str) -> bool,
+            "a port (PORT[:NAME][/udp])",
+        ),
+        ("env", "--env", env_ok, "an env var (NAME or NAME=DEFAULT)"),
+        ("secretEnv", "--secret-env", key_ok, "an env var name"),
+        (
+            "dependsOn",
+            "--depends-on",
+            dep_ok,
+            "a dependency (SERVICE[@CONSTRAINT])",
+        ),
+    ] {
+        for x in checked(b, field, ok, what)? {
+            args.push(format!("{flag}={x}"));
+        }
+    }
+    Ok(())
+}
+
+/// An icon: an https image URL (a catalog logo), or empty for none.
+fn icon_ok(i: &str) -> bool {
+    i.is_empty()
+        || (i.starts_with("https://")
+            && i.len() <= 2048
+            && !i
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || "\"'<>`".contains(c)))
+}
+
+/// Searches the public image catalog (`ikit registry search`) for the Add a service picker.
+async fn catalog_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let get = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, query, category) = (get("org"), get("q"), get("category"));
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    if query.len() > 100 || query.chars().any(char::is_control) || query.starts_with('-') {
+        return bad("search for a name, e.g. postgres");
+    }
+    let mut args = vec!["--org", org.as_str(), "registry", "search", "--limit", "24"];
+    if !query.trim().is_empty() {
+        args.push(query.trim());
+    }
+    if ["app", "platform", "data"].contains(&category.as_str()) && category != "app" {
+        args.extend(["--category", category.as_str()]);
+    }
+    let list = ["--org", org.as_str(), "registry", "list"];
+    let (found, registry) = tokio::join!(ikit::json(&args), ikit::json_or(&list, json!([])));
+    match found {
+        Ok(found) => {
+            let existing: Vec<String> = registry
+                .as_array()
+                .map(|a| a.iter().map(|s| pages::st(&s["name"])).collect())
+                .unwrap_or_default();
+            AxJson(json!({ "items": pages::catalog_rows(&found, &existing) })).into_response()
+        }
+        Err(e) => bad(e),
+    }
+}
+
+/// The version tags of an image (`ikit registry tags`), as options whose value is
+/// `<version> <image>`.
+async fn catalog_tags_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let get = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, image, name) = (get("org"), get("image"), get("name"));
+    let repo = image.split('@').next().unwrap_or("");
+    if !name_ok(&org) || !image_ok(repo) {
+        return bad("give an image, e.g. postgres or ghcr.io/acme/api");
+    }
+    if !name.is_empty() && !name_ok(&name) {
+        return bad("no such service");
+    }
+    // With `name`: leave out the versions that service already has, and mark newer ones.
+    let (have, newest): (Vec<String>, Option<semver::Version>) = if name.is_empty() {
+        (vec![], None)
+    } else {
+        let show = ["--org", org.as_str(), "registry", "show", name.as_str()];
+        let e = ikit::json_or(&show, Json::Null).await;
+        let have: Vec<String> = e["versions"]
+            .as_array()
+            .map(|a| a.iter().map(|v| pages::st(&v["version"])).collect())
+            .unwrap_or_default();
+        let newest = have.iter().filter_map(|v| v.parse().ok()).max();
+        (have, newest)
+    };
+    let tags = match ikit::json(&["--org", &org, "registry", "tags", repo]).await {
+        Ok(t) => t,
+        Err(e) => return bad(e),
+    };
+    let mut newer = 0;
+    let mut options: Vec<Json> = Vec::new();
+    for t in tags.as_array().into_iter().flatten() {
+        let (v, i) = (pages::st(&t["version"]), pages::st(&t["image"]));
+        if have.contains(&v) {
+            continue;
+        }
+        let is_newer = match (&newest, v.parse::<semver::Version>()) {
+            (Some(n), Ok(x)) => x > *n,
+            _ => false,
+        };
+        newer += usize::from(is_newer);
+        let mark = if is_newer { "  · newer" } else { "" };
+        options.push(json!({ "value": format!("{v} {i}"), "label": format!("{v}   ({i}){mark}") }));
+    }
+    let first = options
+        .first()
+        .map(|o| o["value"].clone())
+        .unwrap_or(json!(""));
+    AxJson(json!({ "options": options, "first": first, "count": options.len(), "newer": newer }))
+        .into_response()
+}
+
+/// Runs one `ikit registry …` command as a job, then links back to the service.
+fn registry_job(
+    app: &App,
+    b: &Json,
+    title: String,
+    args: Vec<String>,
+    org: String,
+    name: String,
+) -> Response {
+    let id = app.jobs.start(
+        request_key(&("registry", b)),
+        &title,
+        "registry",
+        &["Save"],
+        move |ctx| async move {
+            ctx.step("Save");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            ctx.link(
+                "Open the service",
+                format!("/registry/edit?org={org}&name={name}"),
+            );
+            ctx.link("Back to Services", format!("/registry?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn registry_new_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = pages::registry_new(q.get("org").map(String::as_str)).await;
+    page(&app, "registry-new", "registry", "Add a service", d).await
+}
+
+/// Adds a service with its first version (`ikit registry add`).
+async fn registry_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name, category, mut version, mut image, icon) = (
+        s(&b, "org"),
+        s(&b, "name"),
+        s(&b, "category"),
+        s(&b, "version"),
+        s(&b, "image"),
+        s(&b, "icon"),
+    );
+    // A tag picked from the list: `<version> <image>`.
+    if let Some((v, i)) = s(&b, "tag").split_once(' ') {
+        (version, image) = (v.to_string(), i.to_string());
+    }
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    if !icon_ok(&icon) {
+        return bad("the icon must be an https:// image address");
+    }
+    if !name_ok(&name) {
+        return bad("name it with letters, digits and dashes, e.g. orders-api");
+    }
+    if !["app", "platform", "data"].contains(&category.as_str()) {
+        return bad("pick a category");
+    }
+    if !version_ok(&version) {
+        return bad("give a version such as 1.4.2");
+    }
+    if !image_ok(&image) {
+        return bad("give an image such as ghcr.io/acme/orders-api:1.4.2");
+    }
+    let mut args: Vec<String> = ["--org", &org, "registry", "add", &name]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    args.extend([
+        format!("--category={category}"),
+        format!("--version={version}"),
+        format!("--image={image}"),
+    ]);
+    if !icon.is_empty() {
+        args.push(format!("--icon={icon}"));
+    }
+    for (field, flag) in [
+        ("displayName", "--display-name"),
+        ("description", "--description"),
+        ("owner", "--owner"),
+        ("homepage", "--homepage"),
+    ] {
+        let v = s(&b, field);
+        if !text_ok(&v) {
+            return bad(format!("{field} is too long or has line breaks"));
+        }
+        if !v.is_empty() {
+            args.push(format!("{flag}={v}"));
+        }
+    }
+    match checked(&b, "tags", name_ok, "a tag") {
+        Ok(tags) => args.extend(tags.into_iter().map(|t| format!("--tag={t}"))),
+        Err(e) => return bad(e),
+    }
+    if let Err(e) = spec_flags(&b, &mut args) {
+        return bad(e);
+    }
+    registry_job(
+        &app,
+        &b,
+        format!("Add {name} to the {org} registry"),
+        args,
+        org,
+        name,
+    )
+}
+
+async fn registry_edit_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    let (org, name) = (g("org"), g("name"));
+    if !name_ok(org) || !name_ok(name) {
+        return lost(&app, "There's no such service in the registry.").await;
+    }
+    let d = pages::registry_edit(org, name).await;
+    page(
+        &app,
+        "registry-edit",
+        "registry",
+        &format!("Edit {name}"),
+        d,
+    )
+    .await
+}
+
+/// Changes a service's details (`ikit registry set`): only what differs from now.
+async fn registry_update(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name) = (s(&b, "org"), s(&b, "name"));
+    if !name_ok(&org) || !name_ok(&name) {
+        return bad("no such service");
+    }
+    let now = match ikit::json(&["--org", &org, "registry", "show", &name]).await {
+        Ok(e) => e,
+        Err(e) => return bad(e),
+    };
+    let mut args: Vec<String> = ["--org", &org, "registry", "set", &name]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    for (field, key, flag) in [
+        ("displayName", "display_name", "--display-name"),
+        ("description", "description", "--description"),
+        ("owner", "owner", "--owner"),
+        ("homepage", "homepage", "--homepage"),
+    ] {
+        let v = s(&b, field);
+        if !text_ok(&v) {
+            return bad(format!("{field} is too long or has line breaks"));
+        }
+        if v != now[key].as_str().unwrap_or("") {
+            args.push(format!("{flag}={v}"));
+        }
+    }
+    let icon = s(&b, "icon");
+    if !icon_ok(&icon) {
+        return bad("the icon must be an https:// image address");
+    }
+    if icon != now["icon"].as_str().unwrap_or("") {
+        args.push(format!("--icon={icon}"));
+    }
+    let category = s(&b, "category");
+    if !["app", "platform", "data"].contains(&category.as_str()) {
+        return bad("pick a category");
+    }
+    if now["category"] != category.as_str() {
+        args.push(format!("--category={category}"));
+    }
+    let tags = match checked(&b, "tags", name_ok, "a tag") {
+        Ok(t) => t,
+        Err(e) => return bad(e),
+    };
+    let had: Vec<String> = now["tags"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    args.extend(
+        tags.iter()
+            .filter(|t| !had.contains(t))
+            .map(|t| format!("--add-tag={t}")),
+    );
+    args.extend(
+        had.iter()
+            .filter(|t| !tags.contains(t))
+            .map(|t| format!("--remove-tag={t}")),
+    );
+    if args.len() == 5 {
+        return bad("nothing changed");
+    }
+    registry_job(
+        &app,
+        &b,
+        format!("Edit {name} in the {org} registry"),
+        args,
+        org,
+        name,
+    )
+}
+
+/// Adds a version (`ikit registry version add`), its spec copied from `from` (default:
+/// the newest version).
+async fn registry_version_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name, version, image, from, notes) = (
+        s(&b, "org"),
+        s(&b, "name"),
+        s(&b, "version"),
+        s(&b, "image"),
+        s(&b, "from"),
+        s(&b, "notes"),
+    );
+    let (mut version, mut image) = (version, image);
+    // A tag picked from the image's list: `<version> <image>`.
+    if let Some((v, i)) = s(&b, "tag").split_once(' ') {
+        (version, image) = (v.to_string(), i.to_string());
+    }
+    if !name_ok(&org) || !name_ok(&name) {
+        return bad("no such service");
+    }
+    if !version_ok(&version) {
+        return bad("give a version such as 1.4.3");
+    }
+    if !image_ok(&image) {
+        return bad("give an image such as ghcr.io/acme/orders-api:1.4.3");
+    }
+    if !from.is_empty() && !version_ok(&from) {
+        return bad("pick the version to copy the settings from");
+    }
+    if !text_ok(&notes) {
+        return bad("the notes are too long or have line breaks");
+    }
+    let mut args: Vec<String> = ["--org", &org, "registry", "version", "add", &name, &version]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    args.push(format!("--image={image}"));
+    if !from.is_empty() {
+        args.push(format!("--from={from}"));
+    }
+    if !notes.is_empty() {
+        args.push(format!("--notes={notes}"));
+    }
+    registry_job(&app, &b, format!("Add {name} {version}"), args, org, name)
+}
+
+/// Adds every version of the image newer than the service's newest one (`ikit registry
+/// sync --add`), each with the newest one's settings.
+async fn registry_sync_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name) = (s(&b, "org"), s(&b, "name"));
+    if !name_ok(&org) || !name_ok(&name) {
+        return bad("no such service");
+    }
+    let args: Vec<String> = ["--org", &org, "registry", "sync", &name, "--add"]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    registry_job(
+        &app,
+        &b,
+        format!("Add the newer versions of {name}"),
+        args,
+        org,
+        name,
+    )
+}
+
+/// Changes a version in place (`ikit registry version set --yes`): image, notes,
+/// deprecation, env vars and ports. Workloads on it get the change on their next deploy.
+async fn registry_version_set(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name, version, image, notes) = (
+        s(&b, "org"),
+        s(&b, "name"),
+        s(&b, "version"),
+        s(&b, "image"),
+        s(&b, "notes"),
+    );
+    if !name_ok(&org) || !name_ok(&name) || !version_ok(&version) {
+        return bad("pick a version");
+    }
+    let mut args: Vec<String> = [
+        "--org", &org, "registry", "version", "set", &name, &version, "--yes",
+    ]
+    .iter()
+    .map(|x| x.to_string())
+    .collect();
+    let base = args.len();
+    if !image.is_empty() {
+        if !image_ok(&image) {
+            return bad("give an image such as ghcr.io/acme/orders-api:1.4.3");
+        }
+        args.push(format!("--image={image}"));
+    }
+    if !notes.is_empty() {
+        if !text_ok(&notes) {
+            return bad("the notes are too long or have line breaks");
+        }
+        args.push(format!("--notes={notes}"));
+    }
+    match &b["deprecated"] {
+        Json::Bool(true) => args.push("--deprecate".into()),
+        Json::Bool(false) => args.push("--undeprecate".into()),
+        _ => {}
+    }
+    if let Err(e) = spec_flags(&b, &mut args) {
+        return bad(e);
+    }
+    match checked(&b, "removeEnv", key_ok, "an env var name") {
+        Ok(v) => args.extend(v.into_iter().map(|x| format!("--remove-env={x}"))),
+        Err(e) => return bad(e),
+    }
+    if args.len() == base {
+        return bad("nothing to change");
+    }
+    let title = match &b["deprecated"] {
+        Json::Bool(true) => format!("Deprecate {name} {version}"),
+        Json::Bool(false) => format!("Undeprecate {name} {version}"),
+        _ => format!("Change {name} {version}"),
+    };
+    registry_job(&app, &b, title, args, org, name)
+}
+
 // ───────────────────────────── delete
 
 /// A route is `host` or `host/path`.
@@ -1944,6 +2573,17 @@ fn router(app: Shared) -> Router {
         .route("/workloads/new", get(workload_new))
         .route("/workloads/{name}", get(workload))
         .route("/secrets/new", get(secret_new))
+        .route("/orgs/edit", get(org_edit_page))
+        .route("/api/orgs/edit", post(org_update))
+        .route("/registry/new", get(registry_new_page))
+        .route("/registry/edit", get(registry_edit_page))
+        .route("/api/registry", post(registry_create))
+        .route("/api/catalog", get(catalog_api))
+        .route("/api/catalog/tags", get(catalog_tags_api))
+        .route("/api/registry/edit", post(registry_update))
+        .route("/api/registry/versions", post(registry_version_add))
+        .route("/api/registry/sync", post(registry_sync_add))
+        .route("/api/registry/version", post(registry_version_set))
         .route("/services/new", get(service_new))
         .route("/services/edit", get(service_edit_page))
         .route("/api/services", post(service_add))
@@ -1969,8 +2609,14 @@ fn router(app: Shared) -> Router {
         .route("/manage", get(manage_index))
         .route("/manage/{id}", get(manage_page))
         .route("/api/manage", post(manage_api))
-        .route("/scripts", get(|| async { axum::response::Redirect::to("/manage/scripts") }))
-        .route("/backups", get(|| async { axum::response::Redirect::to("/manage/backups") }))
+        .route(
+            "/scripts",
+            get(|| async { axum::response::Redirect::to("/manage/scripts") }),
+        )
+        .route(
+            "/backups",
+            get(|| async { axum::response::Redirect::to("/manage/backups") }),
+        )
         .route("/scripts/edit", get(script_edit_page))
         .route("/api/scripts", post(script_save))
         .route("/console.css", get(css))

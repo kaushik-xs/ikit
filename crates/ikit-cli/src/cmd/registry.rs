@@ -64,6 +64,34 @@ pub enum RegistryCmd {
         #[arg(long)]
         current: bool,
     },
+    /// Search the public image catalog (Docker Hub) for images to add, with their logos.
+    /// Without a query, lists the official images of --category (or all of them).
+    ///
+    /// e.g. `ikit registry search postgres`, `ikit registry search --category data`.
+    Search {
+        query: Option<String>,
+        /// Only images that fit this category: app, platform or data.
+        #[arg(long)]
+        category: Option<Category>,
+        /// How many to show.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// List an image's version tags, newest first: from Docker Hub, GHCR or any registry
+    /// (private ones with `ikit registry login`). e.g. `ikit registry tags postgres`.
+    Tags {
+        /// Image without a tag, e.g. postgres or ghcr.io/acme/orders-api.
+        image: String,
+        /// Include prerelease tags (e.g. 2.0.0-rc.1).
+        #[arg(long)]
+        pre: bool,
+        /// Only the newest N (default: all).
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
+    /// Fill in the icon of every service that has none, from the catalog logo of its image
+    /// (Docker Hub images only).
+    Icons,
     /// Find image tags newer than a service's newest version (and add them with --add).
     Sync {
         name: String,
@@ -112,6 +140,9 @@ pub struct AddArgs {
     owner: Option<String>,
     #[arg(long)]
     homepage: Option<String>,
+    /// Logo shown next to the service: an image URL (see `ikit registry search`).
+    #[arg(long, value_name = "URL")]
+    icon: Option<String>,
 }
 
 /// Spec fields that can be given as flags. Anything richer goes through `registry import`.
@@ -165,6 +196,9 @@ pub struct SetArgs {
     /// Pass "" to clear.
     #[arg(long)]
     homepage: Option<String>,
+    /// Logo URL; pass "" to clear.
+    #[arg(long, value_name = "URL")]
+    icon: Option<String>,
     #[arg(long)]
     category: Option<Category>,
     /// Replace all tags (repeatable).
@@ -388,6 +422,7 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 tags: args.tags,
                 owner: args.owner,
                 homepage: args.homepage,
+                icon: args.icon.filter(|i| !i.is_empty()),
                 versions: vec![VersionDef::new(
                     args.version,
                     args.image,
@@ -494,6 +529,7 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 description: clearable(args.description),
                 owner: clearable(args.owner),
                 homepage: clearable(args.homepage),
+                icon: clearable(args.icon),
                 category: args.category,
                 tags: args.tags,
                 add_tags: args.add_tags,
@@ -625,6 +661,68 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 );
             }
             println!("Pinned {name}@{version} to {digest}.");
+        }
+        RegistryCmd::Search {
+            query,
+            category,
+            limit,
+        } => {
+            let found = app
+                .catalog_search(query.as_deref().unwrap_or(""), category, limit)
+                .await?;
+            if ctx.output == Output::Json {
+                return print_json(&found);
+            }
+            if found.is_empty() {
+                println!("Nothing found.");
+                return Ok(());
+            }
+            let mut t = table(&["IMAGE", "CATEGORY", "STARS", "", "DESCRIPTION"]);
+            for i in &found {
+                let badge = if i.official {
+                    "official"
+                } else if i.verified {
+                    "verified"
+                } else {
+                    ""
+                };
+                t.add_row(vec![
+                    i.image.clone(),
+                    i.category.to_string(),
+                    i.stars.to_string(),
+                    badge.to_owned(),
+                    i.description.clone(),
+                ]);
+            }
+            println!("{t}");
+            println!("See its versions with `ikit registry tags <image>`.");
+        }
+        RegistryCmd::Tags { image, pre, limit } => {
+            let tags = app.image_tags(&image, pre, limit).await?;
+            if ctx.output == Output::Json {
+                return print_json(&tags);
+            }
+            if tags.is_empty() {
+                println!("{image} has no version tags.");
+                return Ok(());
+            }
+            let mut t = table(&["VERSION", "IMAGE"]);
+            for tag in &tags {
+                t.add_row(vec![tag.version.to_string(), tag.image.clone()]);
+            }
+            println!("{t}");
+        }
+        RegistryCmd::Icons => {
+            let set = app.registry_fill_icons().await?;
+            if ctx.output == Output::Json {
+                return print_json(&set);
+            }
+            if set.is_empty() {
+                println!("No new icons: services without one have no Docker Hub logo.");
+            }
+            for (name, icon) in &set {
+                println!("{name}: {icon}");
+            }
         }
         RegistryCmd::Sync { name, add, pre } => {
             let report = app.registry_sync(&name, add, pre).await?;
@@ -786,6 +884,7 @@ fn render_entry(ctx: &Ctx, e: &RegistryEntry) -> anyhow::Result<()> {
         ("description", &s.description),
         ("owner", &s.owner),
         ("homepage", &s.homepage),
+        ("icon", &s.icon),
     ] {
         if let Some(v) = v {
             t.add_row(vec![k.to_owned(), v.clone()]);

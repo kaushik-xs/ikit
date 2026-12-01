@@ -129,6 +129,8 @@ const READ_TOOLS: &[&str] = &[
     "registry_list",
     "registry_show",
     "registry_outdated",
+    "catalog_search",
+    "image_tags",
     "hook_list",
     "deploy_plan",
     "deploy_status",
@@ -179,6 +181,22 @@ pub struct RegistryListArgs {
     /// Only services with this tag.
     #[serde(default)]
     pub tag: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CatalogSearchArgs {
+    /// Image name to look for, e.g. `rabbitmq`; leave out to list official images.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Only images that fit this category: app, platform or data.
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ImageTagsArgs {
+    /// Image without a tag, e.g. `postgres` or `ghcr.io/acme/api`.
+    pub image: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -615,6 +633,36 @@ impl IkitServer {
             .map_err(|e| e.to_string())?;
         usage.retain(|u| scope.allows(&u.workload));
         json(&serde_json::json!({ "service": entry, "used_by": usage }))
+    }
+
+    #[tool(
+        description = "Search the public image catalog (Docker Hub) for images to add to the registry: name, description, official or verified, stars, logo URL and the ikit category it fits. Without a query, lists official images (of `category`, if given)."
+    )]
+    async fn catalog_search(&self, Parameters(args): Parameters<CatalogSearchArgs>) -> ToolResult {
+        let app = self.app().await?;
+        let category = args
+            .category
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|e: ikit_core::UnknownVariant| e.to_string())?;
+        json(
+            &app.catalog_search(args.query.as_deref().unwrap_or(""), category, 20)
+                .await
+                .map_err(err)?,
+        )
+    }
+
+    #[tool(
+        description = "An image's version tags, newest first, with the registry version each makes (e.g. tag v3.2.3 is version 3.2.3): from Docker Hub, GHCR or any registry the org has a login for."
+    )]
+    async fn image_tags(&self, Parameters(args): Parameters<ImageTagsArgs>) -> ToolResult {
+        let app = self.app().await?;
+        json(
+            &app.image_tags(&args.image, false, Some(100))
+                .await
+                .map_err(err)?,
+        )
     }
 
     #[tool(
@@ -1458,6 +1506,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "catalog_search",
                 "deploy_apply",
                 "deploy_destroy",
                 "deploy_drift",
@@ -1465,6 +1514,7 @@ mod tests {
                 "deploy_status",
                 "hook_add_sql",
                 "hook_list",
+                "image_tags",
                 "registry_list",
                 "registry_outdated",
                 "registry_show",

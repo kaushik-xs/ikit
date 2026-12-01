@@ -565,6 +565,7 @@ mod tests {
                     tags: vec![],
                     owner: None,
                     homepage: None,
+                    icon: None,
                     versions: vec![VersionDef::new(
                         version.clone(),
                         "postgres:16.4".into(),

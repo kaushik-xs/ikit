@@ -16,6 +16,7 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 | Cmd | Use | When |
 |---|---|---|
 | `org create acme [--prefix gx --envs dev,uat,prod]` | New org with its own state.db and seeded registry | New client or project |
+| `org set [org] --color '#22c55e' --logo URL [--display-name]` | The org's accent color and logo in the console ("" clears) | Telling orgs apart |
 | `org list` / `show` / `use <org>` | Pick the active org | Switching context (or pass `--org` / `IKIT_ORG`) |
 | `org add-env <name>` | Add an environment name to the org | Before `wl create` in a new env |
 | `org rm` | Delete the org folder and keychain entries | Org retired. Refused while workloads exist |
@@ -33,9 +34,11 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 | Cmd | Use | When |
 |---|---|---|
 | `registry list` / `show <svc>` | Browse services | Before adding services to a workload |
-| `registry add <svc> --image --port --env --depends-on` | New service plus its first version | Onboarding your own app |
+| `registry search [query] [--category data]` / `tags <image>` | Find images on Docker Hub (with logos) and list their version tags | Picking what to add instead of typing it |
+| `registry add <svc> --image --port --env --depends-on [--icon]` | New service plus its first version | Onboarding your own app |
 | `registry import file.yaml [--replace]` / `export -f` | Full specs in bulk | Complex specs, backup, copying to another org |
-| `registry set` | Edit metadata (desc, tags, owner) | Housekeeping |
+| `registry set` | Edit metadata (desc, tags, owner, icon) | Housekeeping |
+| `registry icons` | Fill in Docker Hub logos for services without an icon | After importing or seeding |
 | `registry version add` / `set` / `pin` | New version; needs/env-from; pin to a digest | New release. **`pin` is required for prod** |
 | `registry sync <svc> [--add]` | Finds newer image tags | Before upgrades |
 | `registry outdated` | Lists services behind the registry (exits 2) | CI or cron upgrade alerts |

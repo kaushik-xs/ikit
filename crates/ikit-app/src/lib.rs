@@ -10,6 +10,7 @@ use ikit_state::{SqliteStore, StateError, StateStore};
 mod age_store;
 mod aws_shared;
 mod backup;
+mod catalog;
 mod context;
 mod deploy;
 mod dns;
@@ -48,6 +49,7 @@ mod workloads;
 mod zerotier;
 
 pub use backup::BackupReport;
+pub use catalog::{CatalogImage, ImageTag};
 pub use context::resolve_org;
 pub use deploy::{ApplyOptions, ApplyReport, ContainerStatus, DeployPlan, PulledImage};
 pub use doctor::{ContainerHealth, Problem, Severity, WorkloadHealth, platform_of};
@@ -69,8 +71,8 @@ pub use org_secrets::{
     secrets_revoke, secrets_split,
 };
 pub use orgs::{
-    NewOrg, OrgSummary, find_org_for_workload, org_add_env, org_config, org_create, org_list,
-    org_remove, org_show, org_use,
+    NewOrg, OrgChanges, OrgSummary, find_org_for_workload, org_add_env, org_config, org_create,
+    org_list, org_remove, org_set, org_show, org_use,
 };
 pub use paths::{OrgPaths, Paths};
 pub use ports::{PortEntry, PortReport};

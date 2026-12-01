@@ -18,7 +18,8 @@ root:
             - type: ui-select
               props: { options: "{{ orgOptions }}", bind: pickOrg }
               on: { change: { action: navigate, url: "/registry?org={{ pickOrg }}" } }
-        - { type: ui-button, props: { label: Import, icon: upload, href: "/registry/import?org={{ org }}" } }
+        - { type: ui-button, props: { label: Import, icon: upload, variant: outline, href: "/registry/import?org={{ org }}" } }
+        - { type: ui-button, props: { label: Add service, icon: add, href: "/registry/new?org={{ org }}" } }
 
     - type: ui-card
       children:
@@ -26,9 +27,10 @@ root:
           props: { when: "{{ !services || services.length == 0 }}" }
           children:
             - type: ui-empty
-              props: { illustration: no-results, title: No services in the registry, description: "Import a registry file to say which services you deploy, with their images and settings." }
+              props: { illustration: no-results, title: No services in the registry, description: "Add the services you deploy one by one, or import a registry file." }
               children:
-                - { type: ui-button, props: { label: Import a registry, href: "{{ '/registry/import?org=' + org }}" } }
+                - { type: ui-button, props: { label: Add a service, href: "{{ '/registry/new?org=' + org }}" } }
+                - { type: ui-button, props: { label: Import a registry, variant: outline, href: "{{ '/registry/import?org=' + org }}" } }
         - type: if
           props: { when: "{{ services.length > 0 }}" }
           children:
@@ -38,11 +40,15 @@ root:
                 - type: ui-data-table-column
                   props: { field: name, label: Service }
                   children:
-                    - type: stack
-                      props: { gap: 0 }
+                    - type: element
+                      style: { display: flex, gap: 10, align-items: center }
                       children:
-                        - { type: text, props: { value: "{{ row.name }}" }, style: { font-weight: 500 } }
-                        - { type: text, props: { value: "{{ row.description }}" }, style: { font-size: 12, color: $color.muted } }
+                      - { type: include, props: { name: svc-icon, with: { src: "{{ row.icon }}", glyph: "{{ row.glyph }}" } } }
+                      - type: stack
+                        props: { gap: 0 }
+                        children:
+                          - { type: element, props: { tag: a }, attrs: { href: "/registry/edit?org={{ org }}&name={{ row.name }}" }, style: { font-weight: 500, color: inherit, text-decoration: none, ":hover": { color: $color.primary } }, children: [ { type: text, props: { value: "{{ row.name }}" } } ] }
+                          - { type: text, props: { value: "{{ row.description }}" }, style: { font-size: 12, color: $color.muted } }
                 - type: ui-data-table-column
                   props: { field: category, label: Category, filter: select }
                   children: [ { type: ui-badge, props: { text: "{{ row.category }}", variant: secondary } } ]
@@ -60,5 +66,8 @@ root:
                     - type: ui-dropdown-menu
                       props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
                       children:
+                        - { type: ui-menu-item, props: { label: "Edit {{ row.name }}…", href: "/registry/edit?org={{ org }}&name={{ row.name }}" } }
+                        - { type: ui-menu-item, props: { label: "Add a version…", href: "/registry/edit?org={{ org }}&name={{ row.name }}" } }
+                        - { type: ui-menu-separator }
                         - { type: ui-menu-item, props: { label: "Delete version {{ row.version }}…", variant: destructive, href: "/delete?kind=version&org={{ org }}&name={{ row.name }}&version={{ row.version }}" } }
                         - { type: ui-menu-item, props: { label: Delete service…, variant: destructive, href: "/delete?kind=registry&org={{ org }}&name={{ row.name }}" } }

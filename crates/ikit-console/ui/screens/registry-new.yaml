@@ -1,0 +1,257 @@
+# Add a service to the org's registry with its first version (`ikit registry add`).
+#  1. Pick an image from the public catalog (`ikit registry search`, Docker Hub: official
+#     data images to start with, or search), or type one (a private image too). Picking
+#     fills in its name, category, description and logo, and lists its version tags
+#     (`ikit registry tags`, via /api/catalog/tags) to choose from.
+#  2. Check the details and what it needs (ports, env, dependencies: comma separated lists),
+#     then add it. Anything richer (healthchecks, volumes, resources) goes through Import.
+# Data: org, orgOptions, catalog [{ image, name, title, description, category, logo, glyph,
+# badge, stars, existing }], catalogError, existing (registry names), searchCategoryOptions,
+# categoryOptions, crumbs.
+version: 1
+state:
+  q: ''
+  searchCat: data
+  found: null
+  repo: ''
+  tags: null
+  loadingTags: false
+  tag: ''
+  name: ''
+  category: app
+  version: ''
+  image: ''
+  icon: ''
+  displayName: ''
+  description: ''
+  owner: ''
+  homepage: ''
+  labels: ''
+  ports: ''
+  env: ''
+  secretEnv: ''
+  dependsOn: ''
+fragments:
+  # One catalog image: pick it, or (already in the registry) open it.
+  catalog-card:
+    type: stack
+    props: { gap: 0 }
+    style: { display: contents }
+    children:
+      - type: if
+        props: { when: "{{ !c.existing }}" }
+        children:
+          - type: element
+            props: { tag: button }
+            attrs:
+              type: button
+              class: "{{ repo == c.image ? 'k-opt on' : 'k-opt' }}"
+              aria-pressed: "{{ repo == c.image }}"
+            on:
+              click:
+                - { action: set_state, key: repo, value: "{{ c.image }}" }
+                - { action: set_state, key: name, value: "{{ c.name }}" }
+                - { action: set_state, key: category, value: "{{ c.category }}" }
+                - { action: set_state, key: displayName, value: "{{ c.title }}" }
+                - { action: set_state, key: description, value: "{{ c.description }}" }
+                - { action: set_state, key: icon, value: "{{ c.logo }}" }
+                - { action: set_state, key: tags, value: null }
+                - { action: set_state, key: loadingTags, value: true }
+                - { action: submit, method: GET, endpoint: /api/catalog/tags, body: { org: "{{ org }}", image: "{{ c.image }}" }, into: tags }
+                - { action: set_state, key: loadingTags, value: false }
+                - { action: set_state, key: tag, value: "{{ tags && tags.first ? tags.first : '' }}" }
+            children:
+              - type: element
+                style: { display: flex, gap: 10, align-items: center, width: 100% }
+                children:
+                  - { type: include, props: { name: svc-icon, with: { src: "{{ c.logo }}", glyph: "{{ c.glyph }}" } } }
+                  - type: stack
+                    props: { gap: 0 }
+                    style: { min-width: 0 }
+                    children:
+                      - { type: text, props: { value: "{{ c.title }}", tag: b } }
+                      - { type: text, props: { value: "{{ c.image }}", tag: small }, style: { font-family: "ui-monospace, monospace" } }
+                  - type: if
+                    props: { when: "{{ c.badge != '' }}" }
+                    children: [ { type: ui-badge, props: { text: "{{ c.badge }}", variant: secondary }, style: { margin-left: auto } } ]
+              - { type: text, props: { value: "{{ c.description == '' ? 'No description' : c.description }}", tag: small } }
+      - type: if
+        props: { when: "{{ c.existing }}" }
+        children:
+          - type: element
+            props: { tag: a }
+            attrs: { class: k-opt, href: "/registry/edit?org={{ org }}&name={{ c.name }}", title: "Already in the registry: add a version from its page" }
+            style: { opacity: 0.6, text-decoration: none }
+            children:
+              - type: element
+                style: { display: flex, gap: 10, align-items: center, width: 100% }
+                children:
+                  - { type: include, props: { name: svc-icon, with: { src: "{{ c.logo }}", glyph: "{{ c.glyph }}" } } }
+                  - type: stack
+                    props: { gap: 0 }
+                    children:
+                      - { type: text, props: { value: "{{ c.title }}", tag: b } }
+                      - { type: text, props: { value: "In the registry · add a version", tag: small } }
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - { type: include, props: { name: head-text, with: { title: Add a service, text: "Pick an image from the catalog, or type your own, then choose its version. Add more versions later from its page." } } }
+
+    # ── 1. The image
+    - type: ui-card
+      props: { title: "1. Pick the image" }
+      children:
+        - type: stack
+          props: { gap: 14 }
+          children:
+            - type: element
+              style: { display: grid, gap: 10, grid-template-columns: "minmax(0, 1fr) 160px auto", align-items: end, "@media (max-width: 700px)": { grid-template-columns: "minmax(0, 1fr)" } }
+              children:
+                - type: ui-field
+                  props: { label: Search Docker Hub }
+                  children: [ { type: ui-input, props: { bind: q, placeholder: "postgres, rabbitmq, minio, grafana…" } } ]
+                - type: ui-field
+                  props: { label: Kind }
+                  children: [ { type: ui-select, props: { options: "{{ searchCategoryOptions }}", bind: searchCat } } ]
+                - type: ui-button
+                  props: { label: Search, icon: search, variant: outline }
+                  on:
+                    click:
+                      - { action: submit, method: GET, endpoint: /api/catalog, body: { org: "{{ org }}", q: "{{ q }}", category: "{{ searchCat }}" }, into: found }
+            - type: if
+              props: { when: "{{ catalogError != '' && !found }}" }
+              children: [ { type: ui-alert, props: { variant: warning, title: Catalog unavailable, description: "{{ catalogError }}" } } ]
+            - type: if
+              props: { when: "{{ found && found.error }}" }
+              children: [ { type: ui-alert, props: { variant: warning, title: Search failed, description: "{{ found.error }}" } } ]
+            - { type: text, props: { value: "{{ found && found.items ? found.items.length + ' found' : 'Official data images' }}", tag: div }, attrs: { class: k-cat } }
+            - type: element
+              attrs: { class: k-pick }
+              children:
+                - type: list
+                  props: { items: "{{ found && found.items ? found.items : catalog }}", as: c }
+                  style: { display: contents }
+                  children: [ { type: include, props: { name: catalog-card } } ]
+            - type: if
+              props: { when: "{{ found && found.items && found.items.length == 0 }}" }
+              children: [ { type: text, props: { value: "Nothing found. Try another name, or type the image below." }, attrs: { class: mut } } ]
+            - type: element
+              style: { display: grid, gap: 10, grid-template-columns: "minmax(0, 1fr) auto", align-items: end, border-top: 1px solid $color.border, padding-top: 14 }
+              children:
+                - type: ui-field
+                  props: { label: Or type an image, description: "Your own or a private one (log in with `ikit registry login`), without a tag." }
+                  children: [ { type: ui-input, props: { bind: repo, placeholder: "ghcr.io/acme/orders-api" } } ]
+                - type: ui-button
+                  props: { label: List its versions, variant: outline, disabled: "{{ repo == '' }}" }
+                  on:
+                    click:
+                      - { action: set_state, key: tags, value: null }
+                      - { action: set_state, key: loadingTags, value: true }
+                      - { action: submit, method: GET, endpoint: /api/catalog/tags, body: { org: "{{ org }}", image: "{{ repo }}" }, into: tags }
+                      - { action: set_state, key: loadingTags, value: false }
+                      - { action: set_state, key: tag, value: "{{ tags && tags.first ? tags.first : '' }}" }
+
+    # ── 2. Version and details
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-card
+          props: { title: "2. Version and details" }
+          children:
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - type: element
+                  style: { display: flex, gap: 12, align-items: center }
+                  children:
+                    - { type: include, props: { name: svc-icon, with: { src: "{{ icon }}", glyph: "{{ category == 'data' ? 'it:database' : (category == 'platform' ? 'it:network-switch' : 'it:app-container') }}", cls: "k-ico lg" } } }
+                    - type: stack
+                      props: { gap: 2 }
+                      children:
+                        - { type: text, props: { value: "{{ name == '' ? 'New service' : name }}", tag: b } }
+                        - { type: text, props: { value: "{{ repo == '' ? 'Pick or type an image above' : repo }}" }, attrs: { class: mut }, style: { font-family: "ui-monospace, monospace", font-size: 12 } }
+                - type: if
+                  props: { when: "{{ loadingTags }}" }
+                  children: [ { type: text, props: { value: "Listing its versions… (a few seconds for images with many tags)" }, attrs: { class: mut } } ]
+                - type: if
+                  props: { when: "{{ tags && tags.count > 0 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: Version, description: "{{ tags.count }} version tags, newest first." }
+                      children: [ { type: ui-select, props: { options: "{{ tags.options }}", bind: tag } } ]
+                - type: if
+                  props: { when: "{{ tags && tags.error }}" }
+                  children: [ { type: ui-alert, props: { variant: warning, title: "Couldn't list its versions", description: "{{ tags.error }}" } } ]
+                - type: if
+                  props: { when: "{{ !loadingTags && (!tags || !(tags.count > 0)) }}" }
+                  children:
+                    - type: element
+                      style: { display: grid, gap: 14, grid-template-columns: "140px minmax(0, 1fr)" }
+                      children:
+                        - type: ui-field
+                          props: { label: Version }
+                          children: [ { type: ui-input, props: { bind: version, placeholder: "e.g. 1.0.0" } } ]
+                        - type: ui-field
+                          props: { label: Image with tag }
+                          children: [ { type: ui-input, props: { bind: image, placeholder: "e.g. ghcr.io/acme/api:1.0.0" } } ]
+                - type: ui-field
+                  props: { label: Name, description: "Lowercase letters, digits and dashes. It can't be changed later." }
+                  children: [ { type: ui-input, props: { bind: name, placeholder: "e.g. orders-api" } } ]
+                - type: ui-field
+                  props: { label: Category, description: "Which group of a workload it goes in by default." }
+                  children: [ { type: ui-select, props: { options: "{{ categoryOptions }}", bind: category } } ]
+                - type: ui-field
+                  props: { label: Display name }
+                  children: [ { type: ui-input, props: { bind: displayName, placeholder: "e.g. Orders API" } } ]
+                - type: ui-field
+                  props: { label: Description }
+                  children: [ { type: ui-input, props: { bind: description, placeholder: "What it does, in a line" } } ]
+                - type: ui-field
+                  props: { label: Icon, description: "An https:// image address; the catalog's logo when picked from it." }
+                  children: [ { type: ui-input, props: { bind: icon, placeholder: "https://…/logo.png" } } ]
+                - type: element
+                  style: { display: grid, gap: 14, grid-template-columns: "1fr 1fr" }
+                  children:
+                    - type: ui-field
+                      props: { label: Owner }
+                      children: [ { type: ui-input, props: { bind: owner, placeholder: "e.g. team-orders" } } ]
+                    - type: ui-field
+                      props: { label: Tags, description: Comma separated }
+                      children: [ { type: ui-input, props: { bind: labels, placeholder: "e.g. http, orders" } } ]
+                - type: ui-field
+                  props: { label: Homepage }
+                  children: [ { type: ui-input, props: { bind: homepage, placeholder: "https://…" } } ]
+        - type: stack
+          props: { gap: 20 }
+          children:
+            - type: ui-card
+              props: { title: What it needs, description: "All optional and comma separated. Change them later per version." }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: ui-field
+                      props: { label: Ports, description: "Container ports: PORT[:NAME][/udp]. Name the web one http so routes find it." }
+                      children: [ { type: ui-input, props: { bind: ports, placeholder: "e.g. 8080:http" } } ]
+                    - type: ui-field
+                      props: { label: Env vars, description: "NAME (required) or NAME=DEFAULT (optional)." }
+                      children: [ { type: ui-input, props: { bind: env, placeholder: "e.g. LOG_LEVEL=info, DATABASE_URL" } } ]
+                    - type: ui-field
+                      props: { label: Secret env vars, description: "Required secrets; each workload's are kept in its keychain." }
+                      children: [ { type: ui-input, props: { bind: secretEnv, placeholder: "e.g. API_KEY" } } ]
+                    - type: ui-field
+                      props: { label: Depends on, description: "SERVICE[@CONSTRAINT]: added with it to workloads." }
+                      children: [ { type: ui-input, props: { bind: dependsOn, placeholder: "e.g. postgres@^16, redis" } } ]
+            - type: ui-button
+              props: { label: Add the service, disabled: "{{ name == '' || ((!tags || !(tags.count > 0)) && (version == '' || image == '')) }}" }
+              style: { width: 100% }
+              on:
+                click:
+                  - action: submit
+                    endpoint: /api/registry
+                    body: { org: "{{ org }}", name: "{{ name }}", category: "{{ category }}", tag: "{{ tags && tags.count > 0 ? tag : '' }}", version: "{{ version }}", image: "{{ image }}", icon: "{{ icon }}", displayName: "{{ displayName }}", description: "{{ description }}", owner: "{{ owner }}", homepage: "{{ homepage }}", tags: "{{ labels }}", ports: "{{ ports }}", env: "{{ env }}", secretEnv: "{{ secretEnv }}", dependsOn: "{{ dependsOn }}" }
+                    into: resp
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+            - { type: text, props: { value: "Healthchecks, volumes, buckets and queues: use Import with a registry file." }, attrs: { class: mut } }

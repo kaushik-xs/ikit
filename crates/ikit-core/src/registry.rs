@@ -298,6 +298,9 @@ pub struct RegistryService {
     pub tags: Vec<String>,
     pub owner: Option<String>,
     pub homepage: Option<String>,
+    /// Logo shown next to the service: an image URL (e.g. Docker Hub's, set when the service
+    /// is picked from the catalog) or a `data:` URL.
+    pub icon: Option<String>,
     pub source: Source,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -360,6 +363,9 @@ pub struct ServiceDef {
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub homepage: Option<String>,
+    /// Logo URL shown next to the service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub versions: Vec<VersionDef>,
 }
 
@@ -526,6 +532,7 @@ impl From<&RegistryEntry> for ServiceDef {
             tags: s.tags.clone(),
             owner: s.owner.clone(),
             homepage: s.homepage.clone(),
+            icon: s.icon.clone(),
             versions: e
                 .versions
                 .iter()

@@ -256,6 +256,30 @@ pub static SECTIONS: &[Section] = &[
         hint: "3. The services workloads can run, with their versions and images.",
         actions: &[
             act('\n', "show", &["registry", "show", "{sel}"]),
+            act('f', "find image", &["registry", "search", "{0?}", "--category={1}"])
+                .inputs(&[
+                    "Image to look for on Docker Hub (blank: official images)",
+                    "Category: app, platform or data (blank: any)",
+                ]),
+            act('t', "image versions", &["registry", "tags", "{0}"])
+                .inputs(&["Image without a tag, e.g. postgres or ghcr.io/acme/api"]),
+            act('a', "add", &["registry", "add", "{0}", "--category", "{1}", "--version", "{2}", "--image", "{3}", "--icon={4}"])
+                .inputs(&[
+                    "Name, e.g. orders-api",
+                    "Category: app, platform or data",
+                    "First version, e.g. 1.4.2",
+                    "Image with tag, e.g. ghcr.io/acme/orders-api:1.4.2",
+                    "Icon URL (optional; `I` fills Docker Hub logos)",
+                ]),
+            act('e', "edit details", &["registry", "set", "{sel}", "--description={0}", "--category={1}", "--icon={2}"])
+                .inputs(&[
+                    "Description (blank: keep)",
+                    "Category: app, platform or data (blank: keep)",
+                    "Icon URL (blank: keep)",
+                ]),
+            act('v', "add version", &["registry", "version", "add", "{sel}", "{0}", "--image", "{1}"])
+                .inputs(&["Version, e.g. 1.4.3", "Image with tag, e.g. ghcr.io/acme/api:1.4.3"]),
+            act('I', "fill icons", &["registry", "icons"]),
             act('u', "usage", &["registry", "usage", "{sel}"]),
             act('s', "sync", &["registry", "sync", "{sel}"]),
             act('O', "outdated", &["registry", "outdated"]),

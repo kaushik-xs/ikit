@@ -977,6 +977,7 @@ mod tests {
             tags: vec![],
             owner: None,
             homepage: None,
+            icon: None,
             versions: vec![api],
         })
         .await
@@ -1288,6 +1289,7 @@ mod tests {
             tags: vec![],
             owner: None,
             homepage: None,
+            icon: None,
             versions: vec![one, two],
         })
         .await

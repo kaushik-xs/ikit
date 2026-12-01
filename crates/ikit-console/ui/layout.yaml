@@ -34,6 +34,166 @@ state:
   opened: null
   switchOrg: '{{ currentOrg }}'
 fragments:
+  # An org's look, for the org forms: preset color swatches, a custom color and a logo
+  # URL, with a preview. Uses the screen's state keys `color` and `logo`, and `palette`.
+  org-look:
+    type: stack
+    props:
+      gap: 14
+    children:
+    - type: ui-field
+      props:
+        label: Color
+        description: The console's accent while it shows this org, so orgs are told apart at a glance.
+      children:
+      - type: element
+        style:
+          display: flex
+          gap: 8
+          flex-wrap: wrap
+          align-items: center
+        children:
+        - type: list
+          props:
+            items: '{{ palette }}'
+            as: p
+          style:
+            display: contents
+          children:
+          - type: element
+            props:
+              tag: button
+            attrs:
+              type: button
+              class: '{{ color == p ? ''k-swatch-btn on'' : ''k-swatch-btn'' }}'
+              aria-label: '{{ p }}'
+              aria-pressed: '{{ color == p }}'
+              title: '{{ p }}'
+            style:
+              background: '{{ p }}'
+            'on':
+              click:
+              - action: set_state
+                key: color
+                value: '{{ p }}'
+        - type: ui-input
+          props:
+            bind: color
+            type: color
+          attrs:
+            aria-label: Pick any color
+          style:
+            width: 44px
+            height: 32px
+            padding: 2px
+        - type: ui-input
+          props:
+            bind: color
+            placeholder: '#0d8af0'
+          style:
+            width: 110px
+            font-family: ui-monospace, monospace
+        - type: ui-button
+          props:
+            label: No color
+            variant: ghost
+            size: sm
+            disabled: '{{ color == '''' }}'
+          'on':
+            click:
+            - action: set_state
+              key: color
+              value: ''
+    - type: ui-field
+      props:
+        label: Logo
+        description: An https:// image address (a square PNG or SVG works best). Shown in the org switcher.
+      children:
+      - type: ui-input
+        props:
+          bind: logo
+          placeholder: https://acme.com/logo.svg
+    - type: element
+      attrs:
+        class: k-org-preview
+      style:
+        border-color: '{{ color == '''' ? ''#16344d'' : color }}'
+      children:
+      - type: element
+        attrs:
+          class: k-ico lg
+        style:
+          background: '{{ color == '''' ? ''#0b2236'' : color }}'
+        children:
+        - type: if
+          props:
+            when: '{{ logo != '''' }}'
+          children:
+          - type: element
+            props:
+              tag: img
+            attrs:
+              src: '{{ logo }}'
+              alt: ''
+              referrerpolicy: no-referrer
+      - type: stack
+        props:
+          gap: 2
+        children:
+        - type: text
+          props:
+            value: '{{ previewName }}'
+            tag: b
+        - type: text
+          props:
+            value: '{{ color == '''' ? ''Default blue'' : color }}'
+          attrs:
+            class: mut
+  # A service's icon: its logo (`src`, an image URL) or, without one, an icon kit glyph:
+  # `glyph` is it:database, it:network-switch or (anything else) it:app-container (icons
+  # are drawn on the server, so the name can't come from data). `cls` sizes it: k-ico
+  # (32px) or "k-ico lg" (48px).
+  svc-icon:
+    type: element
+    attrs:
+      class: "{{ cls ? cls : 'k-ico' }}"
+    children:
+    - type: if
+      props:
+        when: "{{ src && src != '' }}"
+      children:
+      - type: element
+        props:
+          tag: img
+        attrs:
+          src: "{{ src }}"
+          alt: ""
+          loading: lazy
+          referrerpolicy: no-referrer
+    - type: if
+      props:
+        when: "{{ (!src || src == '') && glyph == 'it:database' }}"
+      children:
+      - type: ui-icon
+        props:
+          name: it:database
+          size: 18
+    - type: if
+      props:
+        when: "{{ (!src || src == '') && glyph == 'it:network-switch' }}"
+      children:
+      - type: ui-icon
+        props:
+          name: it:network-switch
+          size: 18
+    - type: if
+      props:
+        when: "{{ (!src || src == '') && glyph != 'it:database' && glyph != 'it:network-switch' }}"
+      children:
+      - type: ui-icon
+        props:
+          name: it:app-container
+          size: 18
   head-text:
     type: stack
     props:
@@ -118,58 +278,195 @@ root:
           props:
             value: Infrastructure console
             tag: small
+    # The org switcher: the shown org (logo, or its initial on its color) and a menu of
+    # every org with its look and what's in it.
     - type: if
       props:
-        when: '{{ search.orgs.length > 0 }}'
+        when: '{{ orgMenu && orgMenu.length > 0 }}'
       children:
       - type: element
         props:
-          tag: div
+          tag: button
         attrs:
+          type: button
           class: k-org
+          popovertarget: k-org-menu
+          aria-label: 'Org: {{ orgLabel }}. Switch org'
+          title: Switch org
         children:
+        - type: element
+          attrs:
+            class: k-org-ico
+          style:
+            background: '{{ orgColor != "" ? orgColor : "#0b2236" }}'
+          children:
+          - type: if
+            props:
+              when: '{{ orgLogo != "" }}'
+            children:
+            - type: element
+              props:
+                tag: img
+              attrs:
+                src: '{{ orgLogo }}'
+                alt: ''
+                referrerpolicy: no-referrer
+          - type: if
+            props:
+              when: '{{ orgLogo == "" }}'
+            children:
+            - type: text
+              props:
+                value: '{{ orgInitial }}'
+        - type: element
+          attrs:
+            class: k-org-name
+          children:
+          - type: text
+            props:
+              value: '{{ orgLabel }}'
+              tag: b
+          - type: text
+            props:
+              value: '{{ orgMenu.length }} org{{ orgMenu.length == 1 ? "" : "s" }} · switch'
+              tag: small
         - type: element
           props:
             tag: svg
           attrs:
-            width: '15'
-            height: '15'
+            width: '14'
+            height: '14'
             viewBox: 0 0 24 24
             fill: none
             stroke: currentColor
-            stroke-width: '1.8'
+            stroke-width: '2'
             stroke-linecap: round
             stroke-linejoin: round
             aria-hidden: 'true'
+            class: chev
           children:
           - type: element
             props:
               tag: path
             attrs:
-              d: '{{ I[''org''] }}'
-        - type: ui-select
+              d: m6 9 6 6 6-6
+      - type: element
+        attrs:
+          id: k-org-menu
+          popover: auto
+          class: k-org-menu
+        children:
+        - type: text
           props:
-            options: '{{ orgSwitch }}'
-            bind: switchOrg
+            value: Switch org
+            tag: div
           attrs:
-            aria-label: Current org
+            class: k-cat
+        - type: list
+          props:
+            items: '{{ orgMenu }}'
+            as: o
           style:
-            background: transparent
-            color: inherit
-            border: 0
-            height: 32px
-            min-width: 120px
-            font-size: 13px
-            box-shadow: 0 0 0 transparent
-          'on':
-            change:
-            - action: submit
-              endpoint: /api/orgs/use
-              body:
-                name: '{{ switchOrg }}'
-              into: resp
-            - action: navigate
-              url: '{{ resp.ok ? ''/'' : ''#notice'' }}'
+            display: contents
+          children:
+          - type: element
+            props:
+              tag: button
+            attrs:
+              type: button
+              class: '{{ o.name == org ? "k-orgrow on" : "k-orgrow" }}'
+              aria-current: '{{ o.name == org }}'
+            'on':
+              click:
+              - action: submit
+                endpoint: /api/orgs/use
+                body:
+                  name: '{{ o.name }}'
+                into: resp
+              - action: navigate
+                url: '{{ resp.ok ? "/" : "#notice" }}'
+            children:
+            - type: element
+              attrs:
+                class: k-org-ico
+              style:
+                background: '{{ o.color != "" ? o.color : "#0b2236" }}'
+              children:
+              - type: if
+                props:
+                  when: '{{ o.logo != "" }}'
+                children:
+                - type: element
+                  props:
+                    tag: img
+                  attrs:
+                    src: '{{ o.logo }}'
+                    alt: ''
+                    loading: lazy
+                    referrerpolicy: no-referrer
+              - type: if
+                props:
+                  when: '{{ o.logo == "" }}'
+                children:
+                - type: text
+                  props:
+                    value: '{{ o.initial }}'
+            - type: element
+              attrs:
+                class: k-org-name
+              children:
+              - type: text
+                props:
+                  value: '{{ o.label }}'
+                  tag: b
+              - type: text
+                props:
+                  value: '{{ o.sub }}'
+                  tag: small
+            - type: if
+              props:
+                when: '{{ o.active }}'
+              children:
+              - type: element
+                props:
+                  tag: span
+                attrs:
+                  class: k-org-tag
+                children:
+                - type: text
+                  props:
+                    value: Active
+        - type: element
+          attrs:
+            class: k-org-foot
+          children:
+          - type: element
+            props:
+              tag: a
+            attrs:
+              href: /orgs/edit?name={{ org }}
+            children:
+            - type: text
+              props:
+                value: Edit {{ orgLabel }}
+          - type: element
+            props:
+              tag: a
+            attrs:
+              href: /orgs
+            children:
+            - type: text
+              props:
+                value: All orgs
+          - type: element
+            props:
+              tag: a
+            attrs:
+              href: /orgs/new
+            children:
+            - type: text
+              props:
+                value: + Create org
     - type: element
       props:
         tag: button

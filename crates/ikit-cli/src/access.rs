@@ -56,7 +56,10 @@ impl Command {
                     | SecretsCmd::Merge { .. } => Write,
                 },
                 // Restore rewrites the local copy, which the write session then pushes.
-                OrgCmd::Restore { .. } | OrgCmd::Push | OrgCmd::AddEnv { .. } => Write,
+                OrgCmd::Restore { .. }
+                | OrgCmd::Push
+                | OrgCmd::AddEnv { .. }
+                | OrgCmd::Set { .. } => Write,
                 OrgCmd::Create { .. }
                 | OrgCmd::List
                 | OrgCmd::Show { .. }
@@ -81,6 +84,8 @@ impl Command {
                 | RegistryCmd::Export { .. }
                 | RegistryCmd::Usage { .. }
                 | RegistryCmd::Outdated { .. }
+                | RegistryCmd::Search { .. }
+                | RegistryCmd::Tags { .. }
                 | RegistryCmd::Logins => Read,
                 RegistryCmd::Add(_)
                 | RegistryCmd::Set(_)
@@ -88,6 +93,7 @@ impl Command {
                 | RegistryCmd::Rm { .. }
                 | RegistryCmd::Import { .. }
                 | RegistryCmd::Sync { .. }
+                | RegistryCmd::Icons
                 | RegistryCmd::Login { .. }
                 | RegistryCmd::Logout { .. } => Write,
             },
