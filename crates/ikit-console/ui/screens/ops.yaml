@@ -156,6 +156,9 @@ root:
             - { type: ui-data-table-column, props: { field: target, label: Target } }
             - { type: ui-data-table-column, props: { field: bad, label: Need attention, align: right } }
             - { type: ui-data-table-column, props: { field: lastRun, label: Last deploy } }
+            - type: ui-data-table-column
+              props: { field: backup, label: Stalest backup }
+              children: [ { type: text, props: { value: "{{ row.backup }}" }, style: { color: "{{ row.backupStale ? '#f5a524' : 'inherit' }}" } } ]
             - { type: ui-data-table-column, props: { field: lastError, label: Last error } }
             - type: ui-data-table-column
               props: { id: menu, label: "", width: 56, sortable: false, hideable: false }

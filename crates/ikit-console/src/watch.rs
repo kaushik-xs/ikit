@@ -176,6 +176,67 @@ struct Inner {
     ready: bool,
     docker_error: String,
     disk_free: u64,
+    /// Each database's newest backup, read every few minutes (`backup list` per workload).
+    backups: Vec<BackupAge>,
+    backups_at: Option<Instant>,
+}
+
+/// How old a database service's newest backup is.
+#[derive(Clone, Debug)]
+pub struct BackupAge {
+    pub org: String,
+    pub wl: String,
+    pub short: String,
+    pub service: String,
+    pub hours: i64,
+}
+
+/// How often backup ages are read again.
+const BACKUPS_EVERY: Duration = Duration::from_secs(600);
+
+/// Newest backup per database service of each deployed workload.
+async fn backup_ages(wls: &[Workload]) -> Vec<BackupAge> {
+    let now = chrono::Utc::now();
+    let mut out = Vec::new();
+    for w in wls.iter().filter(|w| w.status == "applied") {
+        let args = [
+            "--org",
+            w.org.as_str(),
+            "--wl",
+            w.name.as_str(),
+            "backup",
+            "list",
+        ];
+        let mut newest: BTreeMap<String, chrono::DateTime<chrono::Utc>> = BTreeMap::new();
+        for b in json_or(&args, json!([]))
+            .await
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let (Some(svc), Some(at)) = (b["service"].as_str(), b["created_at"].as_str()) else {
+                continue;
+            };
+            let Ok(at) = chrono::DateTime::parse_from_rfc3339(at) else {
+                continue;
+            };
+            let at = at.with_timezone(&chrono::Utc);
+            let e = newest.entry(svc.to_string()).or_insert(at);
+            if at > *e {
+                *e = at;
+            }
+        }
+        for (service, at) in newest {
+            out.push(BackupAge {
+                org: w.org.clone(),
+                wl: w.name.clone(),
+                short: w.short(),
+                service,
+                hours: (now - at).num_hours(),
+            });
+        }
+    }
+    out
 }
 
 #[derive(Clone)]
@@ -623,6 +684,18 @@ impl Watch {
             i.docker_error = docker_error;
             i.ready = true;
         }
+        let due = self
+            .inner
+            .lock()
+            .unwrap()
+            .backups_at
+            .is_none_or(|t| t.elapsed() > BACKUPS_EVERY);
+        if due {
+            let ages = backup_ages(&workloads).await;
+            let mut i = self.inner.lock().unwrap();
+            i.backups = ages;
+            i.backups_at = Some(Instant::now());
+        }
         if !watched {
             return;
         }
@@ -696,12 +769,31 @@ impl Watch {
 
     /// Everything that needs someone, worst first: one sentence, why, and what to do.
     pub fn problems(&self) -> Vec<Json> {
-        problems(
+        let mut out = problems(
             &self.workloads(),
             &self.targets(),
             self.samples().last().copied(),
             self.disk_free(),
-        )
+        );
+        let limit = crate::alerts::load().backup_hours as i64;
+        for b in self.backups().iter().filter(|b| b.hours >= limit) {
+            out.push(json!({
+                "id": format!("backup:{}/{}/{}", b.org, b.wl, b.service),
+                "dot": "a",
+                "title": format!("{}: {}'s newest backup is {} old.", b.short, b.service, age_text(b.hours)),
+                "detail": format!("Backups older than {limit} h count as stale (set on Alerts)."),
+                "show": format!("/manage/backups?org={}&wl={}", b.org, b.wl),
+                "org": b.org, "wl": b.wl, "svc": b.service,
+                "fix": "Back it up", "fixHref": format!("/manage/backups?org={}&wl={}", b.org, b.wl),
+                "action": "",
+            }));
+        }
+        out
+    }
+
+    /// Each database's newest backup (empty until first read).
+    pub fn backups(&self) -> Vec<BackupAge> {
+        self.inner.lock().unwrap().backups.clone()
     }
 
     /// The header's line.
@@ -863,6 +955,14 @@ fn plain(w: &Workload) -> (String, String) {
         ("The last run failed.".into(), String::new())
     } else {
         (first, String::new())
+    }
+}
+
+fn age_text(hours: i64) -> String {
+    if hours < 48 {
+        format!("{hours} h")
+    } else {
+        format!("{} days", hours / 24)
     }
 }
 

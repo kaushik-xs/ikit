@@ -184,7 +184,9 @@ impl Ui {
         let html = page.document(&format!("{title} · ikit console"));
         let html = html.replacen("<head>", &format!("<head><link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"/console.css\">{org_style}"), 1);
         let html = html.replacen("<head>", &format!("<head>{SIDE_EARLY}"), 1);
-        Ok(html.replacen("<body>", &format!("<body>{LOADER}"), 1).replacen("</body>", &format!("{SIDE}</body>"), 1))
+        Ok(html
+            .replacen("<body>", &format!("<body>{LOADER}"), 1)
+            .replacen("</body>", &format!("{SIDE}</body>"), 1))
     }
 
     pub async fn page(&self, screen: &str, nav: &str, title: &str, data: Json) -> Response {

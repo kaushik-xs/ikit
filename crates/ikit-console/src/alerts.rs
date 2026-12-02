@@ -7,7 +7,6 @@
 //! `~/.ikit-console/alerts.json`; the URL is a secret (it lets anyone post), so the page
 //! never shows it back. What was sent is kept in memory (the last 50).
 
-use crate::ikit::json_or;
 use crate::watch::Watch;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -163,58 +162,16 @@ pub async fn send(s: &Settings, log: &Log, event: &str, title: &str, detail: &st
     log.push(title, r);
 }
 
-/// Databases (workload/service) whose newest backup is older than the limit, in every org.
-async fn stale_backups(watch: &Watch, hours: u64) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let now = chrono::Utc::now();
-    for w in watch.workloads() {
-        let args = [
-            "--org",
-            w.org.as_str(),
-            "--wl",
-            w.name.as_str(),
-            "backup",
-            "list",
-        ];
-        let list = json_or(&args, json!([])).await;
-        let mut newest: BTreeMap<String, chrono::DateTime<chrono::Utc>> = BTreeMap::new();
-        for b in list.as_array().into_iter().flatten() {
-            let (Some(svc), Some(at)) = (b["service"].as_str(), b["created_at"].as_str()) else {
-                continue;
-            };
-            let Ok(at) = chrono::DateTime::parse_from_rfc3339(at) else {
-                continue;
-            };
-            let at = at.with_timezone(&chrono::Utc);
-            let e = newest.entry(svc.to_string()).or_insert(at);
-            if at > *e {
-                *e = at;
-            }
-        }
-        for (svc, at) in newest {
-            let age = (now - at).num_hours();
-            if age >= hours as i64 {
-                out.insert(
-                    format!("{}/{}/{svc}", w.org, w.name),
-                    format!("{}: {svc}'s newest backup is {age} h old.", w.short()),
-                );
-            }
-        }
-    }
-    out
-}
-
-/// Watches for changes once a minute (backups every 10 minutes) and posts them.
+/// Watches the problems once a minute and posts what started and what got fixed. Stale
+/// backups are problems too (`backup:` ids, read by the watcher every 10 minutes); they
+/// follow the backups switch instead of the problems one.
 pub fn spawn(watch: Watch, log: Log) {
     tokio::spawn(async move {
         // What was already wrong when the console started isn't news.
         let mut known: Option<HashSet<String>> = None;
         let mut titles: BTreeMap<String, String> = BTreeMap::new();
-        let mut stale: Option<BTreeMap<String, String>> = None;
-        let mut tick: u64 = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
-            tick += 1;
             let s = load();
             if !watch.ready() {
                 continue;
@@ -224,28 +181,38 @@ pub fn spawn(watch: Watch, log: Log) {
                 .iter()
                 .filter_map(|p| p["id"].as_str().map(String::from))
                 .collect();
+            let wanted = |id: &str| {
+                if id.starts_with("backup:") {
+                    s.backups
+                } else {
+                    s.problems
+                }
+            };
             if let Some(before) = &known
                 && s.enabled
             {
-                if s.problems {
-                    for p in problems
-                        .iter()
-                        .filter(|p| p["id"].as_str().is_some_and(|i| !before.contains(i)))
-                    {
-                        let href = p["show"].as_str().unwrap_or("");
-                        send(
-                            &s,
-                            &log,
-                            "problem",
-                            p["title"].as_str().unwrap_or(""),
-                            p["detail"].as_str().unwrap_or(""),
-                            href,
-                        )
-                        .await;
+                for p in &problems {
+                    let Some(id) = p["id"].as_str() else { continue };
+                    if before.contains(id) || !wanted(id) {
+                        continue;
                     }
+                    let event = if id.starts_with("backup:") {
+                        "backup"
+                    } else {
+                        "problem"
+                    };
+                    send(
+                        &s,
+                        &log,
+                        event,
+                        p["title"].as_str().unwrap_or(""),
+                        p["detail"].as_str().unwrap_or(""),
+                        p["show"].as_str().unwrap_or(""),
+                    )
+                    .await;
                 }
                 if s.resolved {
-                    for id in before.difference(&now) {
+                    for id in before.difference(&now).filter(|i| wanted(i)) {
                         let t = titles.get(id).cloned().unwrap_or_else(|| id.clone());
                         send(&s, &log, "resolved", &format!("Fixed: {t}"), "", "").await;
                     }
@@ -257,30 +224,6 @@ pub fn spawn(watch: Watch, log: Log) {
                 }
             }
             known = Some(now);
-            if s.backups && (tick % 10 == 1) {
-                let found = stale_backups(&watch, s.backup_hours.max(1)).await;
-                if let Some(before) = &stale
-                    && s.enabled
-                {
-                    for (k, t) in &found {
-                        if !before.contains_key(k) {
-                            send(
-                                &s,
-                                &log,
-                                "backup",
-                                t,
-                                &format!(
-                                    "Back it up from Backups; the limit is {} h.",
-                                    s.backup_hours
-                                ),
-                                "/manage/backups",
-                            )
-                            .await;
-                        }
-                    }
-                }
-                stale = Some(found);
-            }
         }
     });
 }

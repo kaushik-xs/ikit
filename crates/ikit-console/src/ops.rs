@@ -82,6 +82,8 @@ fn up_text(secs: Option<i64>) -> String {
 pub async fn page(watch: &Watch) -> Result<Json> {
     let wls = watch.workloads();
     let targets = watch.targets();
+    let backups = watch.backups();
+    let limit = crate::alerts::load().backup_hours as i64;
     let mut rows = Vec::new();
     let mut envs = Vec::new();
     for w in &wls {
@@ -153,7 +155,14 @@ pub async fn page(watch: &Watch) -> Result<Json> {
                 "timelineHref": format!("/timeline?org={}&wl={}", w.org, w.name),
             }));
         }
+        // Its stalest database: of each database's newest backup, the oldest.
+        let worst = backups
+            .iter()
+            .filter(|b| b.org == w.org && b.wl == w.name)
+            .max_by_key(|b| b.hours);
         envs.push(json!({
+            "backup": worst.map(|b| format!("{} h ago ({})", b.hours, b.service)).unwrap_or_else(|| "none".into()),
+            "backupStale": worst.is_some_and(|b| b.hours >= limit),
             "org": w.org, "wl": w.name, "short": w.short(), "env": w.env, "target": w.target,
             "status": w.status, "services": svcs.len(), "bad": bad, "reachable": reachable,
             "lastRun": if w.last_run.is_empty() { "never".to_string() } else { ago(&w.last_run) },
