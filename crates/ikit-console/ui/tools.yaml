@@ -364,7 +364,7 @@ sections:
           - { name: name, label: Name, required: true }
           - { name: api, label: API, kind: select, options: [s3, sqs], required: true }
           - { name: provider, label: Provider, default: aws }
-          - { name: profile, label: AWS profile, kind: select, source: profiles }
+          - { name: profile, label: ikit AWS profile, kind: select, source: "profiles:aws", empty: "none yet: add one under Settings › Profiles", help: "An ikit profile of kind aws (Settings › Profiles), which can point at a profile in ~/.aws. Blank: credentials from the environment" }
           - { name: region, label: Region }
           - { name: endpoint, label: Compatible server, placeholder: "http://minio.lan:9000" }
           - { name: keys, label: An IAM user and key per service (AWS), kind: switch }
@@ -445,11 +445,11 @@ sections:
         args: [net, zt, create, "{name}", "--profile={profile}", "--cidr={cidr}", "--link={link}", "--no-link?{nolink}"]
         inputs:
           - { name: name, label: Name, required: true }
-          - { name: profile, label: ZeroTier profile, kind: select, source: profiles, required: true }
+          - { name: profile, label: ZeroTier profile, kind: select, source: "profiles:zerotier", required: true, empty: "none yet: add one under Settings › Profiles" }
           - { name: cidr, label: CIDR, help: "Blank: a free 10.147.x.0/24" }
           - { name: link, label: Link a workload, kind: select, source: workloads }
           - { name: nolink, label: Link no workload, kind: switch }
-      - { id: attach, label: Register an existing network, args: [net, zt, attach, "{name}", "{id}", "--profile={profile}", "--link={link}"], inputs: [{ name: name, label: Name, required: true }, { name: id, label: Network id (16 digits), required: true }, { name: profile, label: ZeroTier profile, kind: select, source: profiles, required: true }, { name: link, label: Link a workload, kind: select, source: workloads }] }
+      - { id: attach, label: Register an existing network, args: [net, zt, attach, "{name}", "{id}", "--profile={profile}", "--link={link}"], inputs: [{ name: name, label: Name, required: true }, { name: id, label: Network id (16 digits), required: true }, { name: profile, label: ZeroTier profile, kind: select, source: "profiles:zerotier", required: true, empty: "none yet: add one under Settings › Profiles" }, { name: link, label: Link a workload, kind: select, source: workloads }] }
       - { id: status, label: Node status, args: [net, zt, status, "--target={target}"], inputs: [{ name: target, label: Target, kind: select, source: targets, help: "Blank: this machine" }] }
       - { id: unlink, label: Unlink a workload…, args: ["--wl={on}", net, zt, unlink], inputs: [{ name: on, label: Workload, kind: select, source: workloads, required: true }] }
       - { id: sidecar, label: Workload sidecar…, args: ["--wl={on}", net, zt, sidecar, "{state}"], inputs: [{ name: on, label: Workload, kind: select, source: workloads, required: true }, { name: state, label: Sidecar, kind: select, options: ["on", "off"], required: true }] }

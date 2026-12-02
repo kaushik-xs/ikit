@@ -83,6 +83,8 @@ pub struct Input {
     pub ext: Option<String>,
     /// Required once this other input (a switch, or any field) is set.
     pub needed_with: Option<String>,
+    /// For a select with a `source`: what its blank choice says when the source has nothing.
+    pub empty: Option<String>,
 }
 
 fn text_kind() -> String {
@@ -254,6 +256,14 @@ fn rows(kind: &str, v: Json) -> Vec<Json> {
 async fn source(name: &str, org: &str, wl: &str) -> Vec<Json> {
     let o = ["--org", org];
     let w = ["--org", org, "--wl", wl];
+    // `profiles:<kind>`: only that kind's profiles, e.g. `profiles:aws`.
+    if let Some(kind) = name.strip_prefix("profiles:") {
+        return array(ikit::json_or(&[&o[..], &["profile", "list"]].concat(), json!([])).await)
+            .iter()
+            .filter(|p| text(&p["kind"]) == kind)
+            .map(|p| json!({ "value": p["name"], "label": p["name"] }))
+            .collect();
+    }
     let (args, field): (Vec<&str>, &str) = match name {
         "workloads" => ([&o[..], &["wl", "list"]].concat(), "name"),
         "targets" => ([&o[..], &["target", "list"]].concat(), "name"),
@@ -298,6 +308,19 @@ async fn source(name: &str, org: &str, wl: &str) -> Vec<Json> {
             json!({ "value": v, "label": v })
         })
         .collect()
+}
+
+/// The blank choice ahead of a sourced select's options: for an optional one, or to say
+/// (with `empty`) that the source has nothing yet.
+fn blank_choice(i: &Input, found: &[Json]) -> Option<Json> {
+    if i.required && !found.is_empty() {
+        return None;
+    }
+    let label = match &i.empty {
+        Some(e) if found.is_empty() => format!("— {e}"),
+        _ => "—".into(),
+    };
+    Some(json!({ "value": "", "label": label }))
 }
 
 /// The page's data: the section, its rows, its actions and the forms they need.
@@ -390,10 +413,9 @@ pub async fn page(id: &str, wanted_org: Option<&str>, wanted_wl: Option<&str>) -
                     })
                     .collect();
                 if let Some(s) = &i.source {
-                    if !i.required {
-                        options.push(json!({ "value": "", "label": "—" }));
-                    }
-                    options.extend(sources.get(s).cloned().unwrap_or_default());
+                    let found = sources.get(s).cloned().unwrap_or_default();
+                    options.extend(blank_choice(i, &found));
+                    options.extend(found);
                 }
                 let default = match (&i.default, i.kind.as_str()) {
                     (Some(d), _) => d.clone(),
@@ -1165,5 +1187,22 @@ mod tests {
         assert_eq!(err.to_string(), "Boundary is needed with Per-service keys");
         assert!(check_needed_with(&inputs, &with(true, "arn:aws:iam::1:policy/b")).is_ok());
         assert!(check_needed_with(&inputs, &with(false, "")).is_ok());
+    }
+
+    #[test]
+    fn a_sourced_select_says_when_it_has_nothing() {
+        let i: Input = serde_yaml_ng::from_str(
+            "{ name: profile, label: P, kind: select, source: \"profiles:aws\", empty: \"none yet\" }",
+        )
+        .unwrap();
+        let aws = [json!({ "value": "aws", "label": "aws" })];
+        assert_eq!(blank_choice(&i, &[]).unwrap()["label"], "— none yet");
+        assert_eq!(blank_choice(&i, &aws).unwrap()["label"], "—");
+        let req = Input {
+            required: true,
+            ..i
+        };
+        assert!(blank_choice(&req, &aws).is_none());
+        assert_eq!(blank_choice(&req, &[]).unwrap()["label"], "— none yet");
     }
 }
