@@ -27,8 +27,8 @@ root:
                   style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
                   children:
                     - type: ui-field
-                      props: { label: Name, description: "Letters, digits, - and _. e.g. regere-ikit-test" }
-                      children: [ { type: ui-input, props: { bind: newName, placeholder: regere-ikit-test } } ]
+                      props: { label: Name, description: "Letters, digits, - and _. e.g. acme" }
+                      children: [ { type: ui-input, props: { bind: newName, placeholder: acme } } ]
                     - type: ui-field
                       props: { label: Display name, description: Optional }
                       children: [ { type: ui-input, props: { bind: newDisplay, placeholder: Regere ikit test } } ]
@@ -43,7 +43,7 @@ root:
                   children:
                     - type: ui-field
                       props: { label: Workload prefix, description: "Default wl-<name>; unique on shared targets" }
-                      children: [ { type: ui-input, props: { bind: newPrefix, placeholder: wl-regere-ikit } } ]
+                      children: [ { type: ui-input, props: { bind: newPrefix, placeholder: "{{ 'wl-' + (newName != '' ? newName : 'acme') }}" } } ]
                     - type: ui-field
                       props: { label: Environments, description: Comma separated }
                       children: [ { type: ui-input, props: { bind: newEnvs } } ]

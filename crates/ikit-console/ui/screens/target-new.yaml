@@ -62,16 +62,16 @@ root:
                       children:
                         - type: ui-field
                           props: { label: SSH destination, description: "An alias from ~/.ssh/config (best: it carries the key), or user@host[:port]" }
-                          children: [ { type: ui-input, props: { bind: tSsh, placeholder: ikit-app } } ]
+                          children: [ { type: ui-input, props: { bind: tSsh, placeholder: my-server } } ]
                         - type: ui-field
                           props: { label: Key file, description: "Optional with an alias" }
-                          children: [ { type: ui-input, props: { bind: tIdentity, placeholder: ~/.ssh/ikit-app.pem } } ]
+                          children: [ { type: ui-input, props: { bind: tIdentity, placeholder: ~/.ssh/my-server.pem } } ]
             - type: ui-card
               props: { title: Name }
               children:
                 - type: ui-field
-                  props: { description: "How workloads refer to it, e.g. ikit-app. Letters, digits, - and _." }
-                  children: [ { type: ui-input, props: { bind: tName, placeholder: ikit-app }, attrs: { aria-label: Name } } ]
+                  props: { description: "How workloads refer to it, e.g. my-server. Letters, digits, - and _." }
+                  children: [ { type: ui-input, props: { bind: tName, placeholder: my-server }, attrs: { aria-label: Name } } ]
         - type: ui-card
           props: { title: Summary }
           style: { position: sticky, top: 0 }

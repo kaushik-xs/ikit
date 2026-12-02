@@ -156,11 +156,11 @@ root:
                           style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
                           children:
                             - type: ui-field
-                              props: { label: Name, description: "e.g. regere-ikit-test" }
-                              children: [ { type: ui-input, props: { bind: newOrg, placeholder: regere-ikit-test } } ]
+                              props: { label: Name, description: "e.g. acme" }
+                              children: [ { type: ui-input, props: { bind: newOrg, placeholder: acme } } ]
                             - type: ui-field
                               props: { label: Workload prefix, description: "Default wl-<name>" }
-                              children: [ { type: ui-input, props: { bind: newPrefix, placeholder: wl-regere-ikit } } ]
+                              children: [ { type: ui-input, props: { bind: newPrefix, placeholder: "{{ 'wl-' + (newOrg != '' ? newOrg : 'acme') }}" } } ]
                             - type: ui-field
                               props: { label: Environments, span: full }
                               children: [ { type: ui-input, props: { bind: newEnvs } } ]
@@ -206,10 +206,10 @@ root:
                           children:
                             - type: ui-field
                               props: { label: Platform workload, description: "Its hooks and service groups are removed first" }
-                              children: [ { type: ui-input, props: { bind: reusePlatform, placeholder: wl-regere-ikit-qa-001 } } ]
+                              children: [ { type: ui-input, props: { bind: reusePlatform, placeholder: wl-acme-dev-001 } } ]
                             - type: ui-field
                               props: { label: App workload }
-                              children: [ { type: ui-input, props: { bind: reuseApp, placeholder: wl-regere-ikit-qa-002 } } ]
+                              children: [ { type: ui-input, props: { bind: reuseApp, placeholder: wl-acme-dev-002 } } ]
                     - type: ui-field
                       props: { label: How the app reaches platform-gw }
                       children:
