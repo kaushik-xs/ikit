@@ -24,7 +24,8 @@ state:
   ghcrUser: ''
   buckets: auto
   awsProfile: '{{ awsByOrg && awsByOrg[org] ? awsByOrg[org] : '''' }}'
-  region: ''
+  # The picked ~/.aws profile's region, if it has one.
+  region: '{{ awsByOrg && awsByOrg[org] && awsRegionOf[awsByOrg[org]] ? awsRegionOf[awsByOrg[org]] : '''' }}'
   s3Endpoint: ''
   sqsEndpoint: ''
   accessKey: ''
@@ -667,6 +668,9 @@ root:
                   - action: set_state
                     key: awsProfile
                     value: '{{ awsByOrg && awsByOrg[org] ? awsByOrg[org] : '''' }}'
+                  - action: set_state
+                    key: region
+                    value: '{{ awsRegionOf[awsProfile] ? awsRegionOf[awsProfile] : region }}'
         - type: if
           props:
             when: '{{ firstRun }}'
@@ -910,10 +914,17 @@ root:
                 props:
                   when: '{{ awsProfiles.length > 0 }}'
                 children:
-                - type: ui-select
+                - type: ui-combobox
                   props:
                     options: '{{ awsProfiles }}'
                     bind: awsProfile
+                    placeholder: Pick a profile
+                    noOptionsText: No such profile in ~/.aws
+                  'on':
+                    change:
+                      action: set_state
+                      key: region
+                      value: '{{ awsRegionOf[awsProfile] ? awsRegionOf[awsProfile] : region }}'
               - type: if
                 props:
                   when: '{{ awsProfiles.length == 0 }}'
@@ -933,12 +944,12 @@ root:
               - type: text
                 props:
                   value: Region
-              - type: input
+              - type: ui-combobox
                 props:
+                  options: '{{ awsRegionOptions }}'
                   bind: region
-                  placeholder: ap-south-1
-                attrs:
-                  autocomplete: 'off'
+                  placeholder: Pick a region
+                  noOptionsText: No such region
         - type: if
           props:
             when: '{{ buckets == ''endpoint'' }}'

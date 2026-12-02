@@ -312,19 +312,94 @@ pub fn ssh_hosts() -> Vec<String> {
     )
 }
 
-/// The profiles in `~/.aws/config` and `~/.aws/credentials`, sorted, `default` first.
-pub fn aws_profiles() -> Vec<String> {
+/// The text of `~/.aws/config` and `~/.aws/credentials`.
+fn aws_files() -> String {
     let Ok(home) = std::env::var("HOME") else {
-        return vec![];
+        return String::new();
     };
     let read = |f: &str| std::fs::read_to_string(Path::new(&home).join(".aws").join(f));
-    parse_aws_profiles(&format!(
+    format!(
         "{}\n{}",
         read("config").unwrap_or_default(),
         read("credentials").unwrap_or_default()
-    ))
+    )
 }
 
+/// Each profile's `region`, where it has one.
+fn parse_aws_regions(text: &str) -> serde_json::Map<String, Json> {
+    let mut out = serde_json::Map::new();
+    let mut at: Option<String> = None;
+    for l in text.lines().map(str::trim) {
+        if let Some(h) = l.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            let h = h.trim();
+            let h = h.strip_prefix("profile ").unwrap_or(h).trim();
+            at = (!h.contains(' ')).then(|| h.to_string());
+        } else if let (Some(p), Some((k, v))) = (&at, l.split_once('='))
+            && k.trim() == "region"
+            && !v.trim().is_empty()
+        {
+            out.entry(p.clone()).or_insert(json!(v.trim()));
+        }
+    }
+    out
+}
+
+/// AWS's public regions with their names, for the Region picker.
+const AWS_REGIONS: &[(&str, &str)] = &[
+    ("us-east-1", "US East (N. Virginia)"),
+    ("us-east-2", "US East (Ohio)"),
+    ("us-west-1", "US West (N. California)"),
+    ("us-west-2", "US West (Oregon)"),
+    ("af-south-1", "Africa (Cape Town)"),
+    ("ap-east-1", "Asia Pacific (Hong Kong)"),
+    ("ap-east-2", "Asia Pacific (Taipei)"),
+    ("ap-south-1", "Asia Pacific (Mumbai)"),
+    ("ap-south-2", "Asia Pacific (Hyderabad)"),
+    ("ap-southeast-1", "Asia Pacific (Singapore)"),
+    ("ap-southeast-2", "Asia Pacific (Sydney)"),
+    ("ap-southeast-3", "Asia Pacific (Jakarta)"),
+    ("ap-southeast-4", "Asia Pacific (Melbourne)"),
+    ("ap-southeast-5", "Asia Pacific (Malaysia)"),
+    ("ap-southeast-6", "Asia Pacific (New Zealand)"),
+    ("ap-southeast-7", "Asia Pacific (Thailand)"),
+    ("ap-northeast-1", "Asia Pacific (Tokyo)"),
+    ("ap-northeast-2", "Asia Pacific (Seoul)"),
+    ("ap-northeast-3", "Asia Pacific (Osaka)"),
+    ("ca-central-1", "Canada (Central)"),
+    ("ca-west-1", "Canada West (Calgary)"),
+    ("eu-central-1", "Europe (Frankfurt)"),
+    ("eu-central-2", "Europe (Zurich)"),
+    ("eu-west-1", "Europe (Ireland)"),
+    ("eu-west-2", "Europe (London)"),
+    ("eu-west-3", "Europe (Paris)"),
+    ("eu-south-1", "Europe (Milan)"),
+    ("eu-south-2", "Europe (Spain)"),
+    ("eu-north-1", "Europe (Stockholm)"),
+    ("il-central-1", "Israel (Tel Aviv)"),
+    ("me-south-1", "Middle East (Bahrain)"),
+    ("me-central-1", "Middle East (UAE)"),
+    ("mx-central-1", "Mexico (Central)"),
+    ("sa-east-1", "South America (São Paulo)"),
+    ("us-gov-east-1", "AWS GovCloud (US-East)"),
+    ("us-gov-west-1", "AWS GovCloud (US-West)"),
+];
+
+/// The Region picker's options: every region by name and code, plus any a profile uses
+/// that the list doesn't know yet.
+fn region_options(profile_regions: &serde_json::Map<String, Json>) -> Vec<Json> {
+    let mut out: Vec<Json> = AWS_REGIONS
+        .iter()
+        .map(|(code, name)| json!({ "value": code, "label": name, "badge": code, "keywords": code }))
+        .collect();
+    for r in profile_regions.values().filter_map(Json::as_str) {
+        if !AWS_REGIONS.iter().any(|(c, _)| *c == r) {
+            out.push(json!({ "value": r, "label": r, "badge": r, "keywords": r }));
+        }
+    }
+    out
+}
+
+/// The profiles in `~/.aws/config` and `~/.aws/credentials`, sorted, `default` first.
 fn parse_aws_profiles(text: &str) -> Vec<String> {
     let mut out: Vec<String> = text
         .lines()
@@ -403,7 +478,9 @@ pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Js
         serde_json::Map::new(),
     );
     let all_wls = watch.workloads();
-    let local_aws = aws_profiles();
+    let aws_text = aws_files();
+    let local_aws = parse_aws_profiles(&aws_text);
+    let aws_regions = parse_aws_regions(&aws_text);
     for o in &list {
         let name = st(&o["name"]);
         let here = places_of(&name, watch).await;
@@ -473,7 +550,10 @@ pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Js
         "serversByOrg": servers,
         "wlsByOrg": wls,
         // Buckets on AWS: the profiles in ~/.aws, and per org the one to pick first.
-        "awsProfiles": local_aws.iter().map(|p| json!({ "value": p, "label": p })).collect::<Vec<_>>(),
+        "awsProfiles": local_aws.iter().map(|p| json!({ "value": p, "label": p, "badge": aws_regions.get(p).cloned().unwrap_or(json!("")) })).collect::<Vec<_>>(),
+        // Each ~/.aws profile's region, picked when the profile is.
+        "awsRegionOf": aws_regions,
+        "awsRegionOptions": region_options(&aws_regions),
         "awsByOrg": aws,
     }))
 }
@@ -1665,6 +1745,15 @@ mod tests {
         let local: Vec<String> = parse_aws_profiles(text);
         assert_eq!(aws_pick(&org, &local), "rg2k");
         assert_eq!(aws_pick(&json!([]), &local), "default");
+        let regions = parse_aws_regions(
+            "[default]\nregion = eu-west-1\n[profile a]\noutput=json\nregion=ap-south-1\n[b]\n[profile odd]\nregion = xx-new-9\n",
+        );
+        assert_eq!(regions["default"], "eu-west-1");
+        assert_eq!(regions["a"], "ap-south-1");
+        assert!(!regions.contains_key("b"));
+        let opts = region_options(&regions);
+        assert!(opts.iter().any(|o| o["value"] == "ap-south-1" && o["label"] == "Asia Pacific (Mumbai)"));
+        assert_eq!(opts.last().unwrap()["value"], "xx-new-9");
     }
 
     #[test]
