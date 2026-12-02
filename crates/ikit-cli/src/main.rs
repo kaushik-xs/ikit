@@ -483,3 +483,107 @@ mod reference {
         );
     }
 }
+
+/// The console's Manage catalog (`crates/ikit-console/ui/tools.yaml`) runs these commands:
+/// every subcommand and flag it names must exist, so a rename here can't quietly break a
+/// button there.
+#[cfg(test)]
+mod console_catalog {
+    use clap::CommandFactory;
+
+    fn has_flag(cmd: &clap::Command, root: &clap::Command, flag: &str) -> bool {
+        let matches = |a: &clap::Arg| match flag.strip_prefix("--") {
+            Some(long) => {
+                a.get_long() == Some(long)
+                    || a.get_all_aliases().is_some_and(|al| al.contains(&long))
+            }
+            None => flag.len() == 2 && a.get_short() == flag.chars().nth(1),
+        };
+        cmd.get_arguments().any(matches)
+            || root
+                .get_arguments()
+                .any(|a| a.is_global_set() && matches(a))
+    }
+
+    /// Checks one argument template; the problems found.
+    fn check(root: &clap::Command, args: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cmd = root.clone();
+        let mut path = String::from("ikit");
+        let mut i = 0;
+        while i < args.len() {
+            let t = args[i].as_str();
+            i += 1;
+            // The rest is the script's (`--`), or a command ikit itself suggested (doctor's fix).
+            if t.contains("fix_args") {
+                return out;
+            }
+            if t == "--" {
+                break;
+            }
+            if t.starts_with('-') {
+                let flag = t.split(['?', '*', '=']).next().unwrap_or(t);
+                if !has_flag(&cmd, root, flag) {
+                    out.push(format!("`{path}` has no {flag}"));
+                }
+                continue;
+            }
+            if t.starts_with('{') {
+                continue;
+            }
+            if let Some(sub) = cmd.find_subcommand(t).cloned() {
+                path.push(' ');
+                path.push_str(t);
+                cmd = sub;
+            } else if cmd.has_subcommands() {
+                out.push(format!("`{path}` has no subcommand {t}"));
+                break;
+            }
+        }
+        if cmd.has_subcommands() && out.is_empty() {
+            out.push(format!("`{path}` needs a subcommand"));
+        }
+        out
+    }
+
+    #[test]
+    fn every_command_the_console_runs_exists() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../ikit-console/ui/tools.yaml");
+        let text = std::fs::read_to_string(file).unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).unwrap();
+        let root = crate::Cli::command();
+        let strings = |v: &serde_yaml_ng::Value| -> Vec<String> {
+            v.as_sequence()
+                .map(|s| {
+                    s.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut problems = Vec::new();
+        for s in doc["sections"].as_sequence().unwrap() {
+            let id = s["id"].as_str().unwrap_or("?");
+            for p in check(&root, &strings(&s["list"])) {
+                problems.push(format!("{id} (list): {p}"));
+            }
+            for a in s["actions"].as_sequence().into_iter().flatten() {
+                let aid = a["id"].as_str().unwrap_or("?");
+                let mut lists = vec![strings(&a["args"])];
+                for st in a["steps"].as_sequence().into_iter().flatten() {
+                    lists.push(strings(&st["args"]));
+                }
+                for l in lists.iter().filter(|l| !l.is_empty()) {
+                    for p in check(&root, l) {
+                        problems.push(format!("{id}.{aid}: {p}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "ui/tools.yaml and the CLI disagree:\n{}",
+            problems.join("\n")
+        );
+    }
+}
