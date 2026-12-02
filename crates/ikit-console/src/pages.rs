@@ -557,6 +557,11 @@ pub async fn launch(wanted: Option<&str>) -> Result<Json> {
         .and_then(|e| e.get(0))
         .cloned()
         .unwrap_or(json!("qa"));
+    let aws_profiles: Vec<String> = arr(&profiles)
+        .iter()
+        .filter(|p| p["kind"] == "aws")
+        .map(|p| st(&p["name"]))
+        .collect();
     Ok(json!({
         "org": org,
         "orgOptions": org_options(&orgs),
@@ -565,7 +570,9 @@ pub async fn launch(wanted: Option<&str>) -> Result<Json> {
         "firstEnv": first_env,
         "targetOptions": arr(&targets).iter().map(|t| json!({ "value": t["name"], "label": format!("{} · {}", st(&t["name"]), connection(t)) })).collect::<Vec<_>>(),
         "firstTarget": first_target,
-        "profiles": arr(&profiles).iter().filter(|p| p["kind"] == "aws").map(|p| st(&p["name"])).collect::<Vec<_>>().join(", "),
+        "profiles": aws_profiles.join(", "),
+        // The org's own aws profile, so the launch reuses it instead of adding a second one.
+        "firstAwsProfile": aws_profiles.first().cloned().unwrap_or_default(),
         "registryFile": deploy.join("registry.yaml").to_string_lossy(),
         "scriptsDir": deploy.join("scripts").to_string_lossy(),
         "deployFound": deploy.join("registry.yaml").is_file(),

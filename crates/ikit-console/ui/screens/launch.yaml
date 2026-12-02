@@ -1,5 +1,5 @@
 # Launch environment: the regere app + platform pair, end to end (src/launch.rs).
-# Data: org, orgOptions, hasOrgs, firstEnv, targetOptions, firstTarget, profiles,
+# Data: org, orgOptions, hasOrgs, firstEnv, targetOptions, firstTarget, profiles, firstAwsProfile,
 #       registryFile, scriptsDir, deployFound.
 version: 1
 state:
@@ -37,7 +37,7 @@ state:
   ghcrUser: ""
   ghcrToken: ""
   backends: aws
-  profileName: regere
+  profileName: "{{ firstAwsProfile != '' ? firstAwsProfile : 'regere' }}"
   awsProfile: regere
   region: ap-south-1
   s3Endpoint: ""
@@ -359,7 +359,7 @@ root:
                             - type: ui-field
                               props: { label: Region }
                               children: [ { type: ui-input, props: { bind: region } } ]
-                        - { type: include, props: { name: hint, with: { text: "Existing aws profiles in {{ org }}: {{ profiles == '' ? 'none' : profiles }}. Services receive this profile's credentials." } } }
+                        - { type: include, props: { name: hint, with: { text: "Existing aws profiles in {{ org }}: {{ profiles == '' ? 'none' : profiles }}. An existing one is used as it is; the ~/.aws profile and region here only set up a new one. Services receive this profile's credentials." } } }
                     - type: else
                       props: { when: "{{ backends == 'endpoint' }}" }
                       children:
