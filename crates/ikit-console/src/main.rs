@@ -763,12 +763,13 @@ async fn not_found(State(app): State<Shared>) -> Response {
     lost(&app, "That page doesn't exist.").await
 }
 
-async fn launch_page(
-    State(app): State<Shared>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    let d = pages::launch(q.get("org").map(String::as_str)).await;
-    page(&app, "launch", "launch", "Launch environment", d).await
+/// The full launch form became part of New environment's Advanced section.
+async fn launch_page(Query(q): Query<HashMap<String, String>>) -> Response {
+    let to = match q.get("org").filter(|o| name_ok(o)) {
+        Some(o) => format!("/new?org={o}"),
+        None => "/new".into(),
+    };
+    axum::response::Redirect::to(&to).into_response()
 }
 
 async fn jobs_page(State(app): State<Shared>) -> Response {
@@ -2693,31 +2694,6 @@ async fn secret_reveal(Query(q): Query<HashMap<String, String>>) -> Response {
     }
 }
 
-async fn launch_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
-    let key = request_key(&("launch", &b));
-    let req: launch::Launch = match serde_json::from_value(b) {
-        Ok(r) => r,
-        Err(e) => return bad(format!("bad request: {e}")),
-    };
-    if let Err(e) = req.validate() {
-        return bad(e);
-    }
-    let steps = req.steps();
-    let title = format!(
-        "Launch {} in {}",
-        req.env.trim(),
-        if req.org_mode == "new" {
-            req.new_org.trim()
-        } else {
-            req.org.trim()
-        }
-    );
-    let id = app.jobs.start(key, &title, "launch", &steps, move |ctx| {
-        launch::run(ctx, req)
-    });
-    started(id)
-}
-
 async fn css() -> impl IntoResponse {
     let css = render::Files::from_env()
         .read("console.css")
@@ -2828,7 +2804,6 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/targets/edge", post(target_edge))
         .route("/api/registry/import", post(registry_import))
         .route("/api/workloads/action", post(workload_action))
-        .route("/api/launch", post(launch_api))
         .route("/api/jobs/{id}/cleanup", post(job_cleanup))
         .route("/orgs/new", get(org_new))
         .route("/targets/new", get(target_new))

@@ -48,6 +48,32 @@ pub struct New {
     pub secret_key: String,
     pub tenant: String,
     pub tenant_name: String,
+    /// Two servers: the app's target when it isn't `target` (which then runs the
+    /// platform). With loopback ports the app reaches the gateway over the private network.
+    pub app_target: String,
+    pub platform_ip: String,
+    pub app_ip: String,
+    pub gw_port: String,
+    pub rt_net_port: String,
+    /// A web push (VAPID) pair to reuse, so existing push subscriptions keep working.
+    /// Empty: a new pair is generated.
+    pub vapid_public: String,
+    pub vapid_private: String,
+    /// Re-run on these existing workloads (after a failed launch, say) instead of
+    /// creating new ones. Their hooks and service groups are removed first; they are
+    /// never on the undo list.
+    pub reuse_platform: String,
+    pub reuse_app: String,
+}
+
+impl New {
+    /// The app's target: `app_target`, or the one target.
+    fn app_on(&self, target: &str) -> String {
+        match self.app_target.trim() {
+            "" => target.to_string(),
+            t => t.to_string(),
+        }
+    }
 }
 
 pub fn env_ok(s: &str) -> bool {
@@ -299,6 +325,15 @@ fn parse_ssh_hosts(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// A launch check's message as a sentence.
+fn launch_sentence(e: &str) -> String {
+    let mut c = e.chars();
+    match c.next() {
+        Some(f) => format!("{}{}.", f.to_uppercase(), c.as_str().trim_end_matches('.')),
+        None => String::new(),
+    }
+}
+
 /// The page's data: orgs, and for each the places to run and its names.
 pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Json> {
     let orgs = ik(&["org", "list"]).await?;
@@ -315,14 +350,65 @@ pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Js
         .unwrap_or(active);
     let mut places = serde_json::Map::new();
     let mut envs = serde_json::Map::new();
+    // For Advanced: the app's server (two servers), workloads to re-run on, and the org's
+    // own aws profile, so buckets on AWS reuse it instead of adding a second one.
+    let (mut servers, mut wls, mut aws) = (
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+    );
+    let all_wls = watch.workloads();
     for o in &list {
         let name = st(&o["name"]);
-        places.insert(name.clone(), json!(places_of(&name, watch).await));
+        let here = places_of(&name, watch).await;
+        servers.insert(
+            name.clone(),
+            json!(
+                std::iter::once(json!({ "value": "", "label": "The same server" }))
+                    .chain(
+                        here.iter()
+                            .filter(|p| p["value"] != "local")
+                            .map(|p| json!({ "value": p["value"], "label": p["title"] }))
+                    )
+                    .collect::<Vec<_>>()
+            ),
+        );
+        wls.insert(
+            name.clone(),
+            json!(
+                std::iter::once(json!({ "value": "", "label": "New workloads" }))
+                    .chain(
+                        all_wls
+                            .iter()
+                            .filter(|w| w.org == name)
+                            .map(|w| json!({ "value": w.name, "label": format!("{} · {} on {}", w.name, w.env, w.target) }))
+                    )
+                    .collect::<Vec<_>>()
+            ),
+        );
+        let profiles = json_or(&["--org", &name, "profile", "list"], json!([])).await;
+        let first_aws = profiles
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["kind"] == "aws")
+            .map(|p| st(&p["name"]))
+            .unwrap_or_default();
+        aws.insert(name.clone(), json!(first_aws));
+        places.insert(name.clone(), json!(here));
         envs.insert(name, o["envs"].clone());
     }
     if list.is_empty() {
         places.insert(String::new(), json!([local_place()]));
         envs.insert(String::new(), json!([]));
+        servers.insert(
+            String::new(),
+            json!([{ "value": "", "label": "The same server" }]),
+        );
+        wls.insert(
+            String::new(),
+            json!([{ "value": "", "label": "New workloads" }]),
+        );
     }
     let first = places
         .get(&org)
@@ -344,6 +430,9 @@ pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Js
         "firstPlace": first,
         "sshHosts": ssh_hosts().into_iter().filter(|h| !attached.contains(h)).map(|h| json!({ "value": h, "label": h })).collect::<Vec<_>>(),
         "takes": takes(jobs),
+        "serversByOrg": servers,
+        "wlsByOrg": wls,
+        "awsByOrg": aws,
     }))
 }
 
@@ -486,6 +575,60 @@ pub async fn ready(n: &New, watch: &Watch) -> Json {
             ),
             None => row("b", "Server", "unknown".into(), "Pick where it runs.", true),
         }
+    }
+    let app_t = n.app_on(&n.target);
+    if app_t != n.target {
+        let known = watch
+            .targets()
+            .into_iter()
+            .find(|t| t.org == org && t.name == app_t);
+        match known {
+            Some(t) if t.ok => row("", "App server", format!("{} answers", t.name), "", false),
+            Some(t) => row(
+                "b",
+                "App server",
+                "not answering".into(),
+                &format!("{} isn't answering: start it, or pick another.", t.name),
+                true,
+            ),
+            None => row(
+                "b",
+                "App server",
+                "unknown".into(),
+                "Pick the app's server under Advanced.",
+                true,
+            ),
+        }
+        if n.access != "team" {
+            if n.platform_ip.trim().parse::<std::net::IpAddr>().is_err()
+                || n.app_ip.trim().is_empty()
+            {
+                row(
+                    "n",
+                    "Private network",
+                    "waiting".into(),
+                    "Enter the platform host's private IP and the app host's IP under Advanced.",
+                    true,
+                );
+            } else {
+                row(
+                    "",
+                    "Private network",
+                    format!("{} ← {}", n.platform_ip.trim(), n.app_ip.trim()),
+                    "",
+                    false,
+                );
+            }
+        }
+    }
+    if !n.reuse_platform.trim().is_empty() || !n.reuse_app.trim().is_empty() {
+        row(
+            "a",
+            "Workloads",
+            "re-run".into(),
+            "Re-runs on the workloads you named: their hooks and service groups are replaced.",
+            false,
+        );
     }
     if let Some(u) = &f.ghcr {
         row(
@@ -696,6 +839,17 @@ pub async fn ready(n: &New, watch: &Watch) -> Json {
     } else {
         row("", "Email password", "given".into(), "", false);
     }
+    // Last, the same rules the launch itself checks, for what the rows above don't cover.
+    let t = if local {
+        "laptop".to_string()
+    } else {
+        n.target.clone()
+    };
+    let check = as_launch(n, &org, &t, &[1024, 1025, 1026]).and_then(|l| l.validate());
+    if let (true, Err(e)) = (stop.is_empty(), check) {
+        stop = launch_sentence(&e.to_string());
+        items.push(json!({ "dot": "b", "label": "Check", "value": "not ready", "sub": stop }));
+    }
     let port = |typed: &str, i: usize| {
         typed
             .trim()
@@ -769,6 +923,8 @@ fn as_launch(n: &New, org: &str, target: &str, ports: &[u16]) -> Result<Launch> 
         }
     };
     let team = n.access == "team";
+    let app_target = n.app_on(target);
+    let two = app_target != target;
     let buckets = match n.buckets.as_str() {
         "aws" | "endpoint" => n.buckets.as_str(),
         _ => "keep",
@@ -776,7 +932,11 @@ fn as_launch(n: &New, org: &str, target: &str, ports: &[u16]) -> Result<Launch> 
     let deploy = launch::deploy_dir();
     let mut v = json!({
         "orgMode": "existing", "org": org, "env": n.name.trim(),
-        "platformTarget": target, "appTarget": target, "gateway": "bridge",
+        "platformTarget": target, "appTarget": app_target,
+        "gateway": if two && !team { "private" } else { "bridge" },
+        "platformIp": n.platform_ip.trim(), "appIp": n.app_ip.trim(),
+        "gwPort": n.gw_port.trim(), "rtNetPort": n.rt_net_port.trim(),
+        "reusePlatform": n.reuse_platform.trim(), "reuseApp": n.reuse_app.trim(),
         "expose": if team { "domains" } else { "loopback" },
         "uiPort": ports.first(), "apiPort": ports.get(1), "rtPort": ports.get(2),
         "uiHost": n.ui_host, "apiHost": n.api_host, "gwHost": n.gw_host, "acmeEmail": n.acme_email,
@@ -784,7 +944,9 @@ fn as_launch(n: &New, org: &str, target: &str, ports: &[u16]) -> Result<Launch> 
         "backends": buckets, "profileName": or(&n.aws_profile, "storage"), "awsProfile": n.aws_profile, "region": or(&n.region, "us-east-1"),
         "s3Endpoint": n.s3_endpoint, "sqsEndpoint": n.sqs_endpoint, "accessKey": n.access_key, "secretKey": n.secret_key,
         "smtpPass": if n.smtp_pass.is_empty() && !team { SMTP_LATER } else { n.smtp_pass.as_str() },
-        "vapidMode": "generate", "apply": true,
+        "vapidMode": if n.vapid_public.trim().is_empty() && n.vapid_private.trim().is_empty() { "generate" } else { "provide" },
+        "vapidPublic": n.vapid_public.trim(), "vapidPrivate": n.vapid_private.trim(),
+        "apply": true,
         "registryFile": deploy.join("registry.yaml").to_string_lossy(),
     });
     if !n.tenant.trim().is_empty() {
@@ -797,7 +959,7 @@ fn as_launch(n: &New, org: &str, target: &str, ports: &[u16]) -> Result<Launch> 
 }
 
 pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> Result<()> {
-    for s in [&n.smtp_pass, &n.secret_key, &n.ghcr_token] {
+    for s in [&n.smtp_pass, &n.secret_key, &n.ghcr_token, &n.vapid_private] {
         ctx.secret(s);
     }
     ctx.step("Get ready");
@@ -864,7 +1026,16 @@ pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> R
     let deploy = launch::deploy_dir();
     let mut ports = vec![];
     if n.access != "team" {
-        ports = free_ports(&org, &target, local).await;
+        // The UI and launchpad are published on the app's host, realtime on the platform's.
+        let app_t = n.app_on(&target);
+        ports = free_ports(&org, &app_t, local && app_t == target).await;
+        if app_t != target {
+            let pf = free_ports(&org, &target, local).await;
+            ports.truncate(2);
+            if let Some(p) = pf.into_iter().find(|p| !ports.contains(p)) {
+                ports.push(p);
+            }
+        }
         for (i, typed) in [&n.ui_port, &n.api_port, &n.rt_port].iter().enumerate() {
             if let Ok(p) = typed.trim().parse() {
                 if ports.len() > i {
@@ -1472,5 +1643,80 @@ mod tests {
         let l = as_launch(&n, "o", "laptop", &[10010, 10011, 10012]).unwrap();
         l.validate().unwrap();
         assert!(steps(&n).contains(&"Deploy app"));
+    }
+
+    #[test]
+    fn two_servers_reach_the_gateway_privately() {
+        let mut n = New {
+            name: "demo".into(),
+            org: "o".into(),
+            target: "pf".into(),
+            app_target: "app".into(),
+            access: "me".into(),
+            ..Default::default()
+        };
+        let l = as_launch(&n, "o", "pf", &[10010, 10011, 10012]).unwrap();
+        assert_eq!(
+            (
+                l.platform_target.as_str(),
+                l.app_target.as_str(),
+                l.gateway.as_str()
+            ),
+            ("pf", "app", "private")
+        );
+        // Without the private IPs the launch says so (and so does the ready check).
+        assert!(l.validate().unwrap_err().to_string().contains("private IP"));
+        n.platform_ip = "172.31.0.226".into();
+        n.app_ip = "172.31.9.210".into();
+        as_launch(&n, "o", "pf", &[10010, 10011, 10012])
+            .unwrap()
+            .validate()
+            .unwrap();
+        // With domains the gateway is reached by its name: no private network needed.
+        let team = New {
+            access: "team".into(),
+            platform_ip: String::new(),
+            app_ip: String::new(),
+            ui_host: "ui.example.com".into(),
+            api_host: "api.example.com".into(),
+            gw_host: "gw.example.com".into(),
+            acme_email: "ops@example.com".into(),
+            smtp_pass: "x".into(),
+            ..n
+        };
+        let l = as_launch(&team, "o", "pf", &[]).unwrap();
+        assert_eq!(l.gateway, "bridge");
+        l.validate().unwrap();
+    }
+
+    #[test]
+    fn push_keys_and_rerun_pass_through() {
+        let n = New {
+            name: "demo".into(),
+            org: "o".into(),
+            access: "me".into(),
+            vapid_public: "pub".into(),
+            vapid_private: "priv".into(),
+            reuse_platform: "wl-o-demo-001".into(),
+            reuse_app: "wl-o-demo-002".into(),
+            ..Default::default()
+        };
+        let l = as_launch(&n, "o", "laptop", &[10010, 10011, 10012]).unwrap();
+        assert_eq!(l.vapid_mode, "provide");
+        assert_eq!(
+            (l.reuse_platform.as_str(), l.reuse_app.as_str()),
+            ("wl-o-demo-001", "wl-o-demo-002")
+        );
+        l.validate().unwrap();
+        let only_one = New {
+            vapid_private: String::new(),
+            ..n
+        };
+        assert!(
+            as_launch(&only_one, "o", "laptop", &[10010, 10011, 10012])
+                .unwrap()
+                .validate()
+                .is_err()
+        );
     }
 }

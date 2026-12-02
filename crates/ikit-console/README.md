@@ -46,7 +46,7 @@ Runbooks, Timeline, Alerts) is for whoever is on call. Everything that creates s
 |---|---|
 | **Top bar** | Org switcher, search (Ctrl+K), one line saying whether anything needs you, running jobs, **+ Create** (quick actions: New environment, Create a workload, Set a secret or value, Attach a target, Import a registry, Create an org) |
 | **Home** | Its panels are tiles: drag one by its title to move it, by its corner to resize it; the layout is kept in this browser (Reset layout puts it back). **Getting started** until the org has something deployed: create an org → attach a target → import the registry → create a workload → add services and their secrets → deploy, the next step highlighted with its button. Then what's wrong first, in a sentence, with a button that fixes it. A live map of how things connect, status, this machine's CPU / memory / disk (24 h trend, only while the console runs), services, events, environments, and **Ask**: answers from what ikit knows (no AI, nothing leaves the machine) |
-| **New environment** | Three answers (name, where, who opens it) beside a ready check; the rest is worked out (below) |
+| **New environment** (`/new`) | Three answers (name, where, who opens it) beside a ready check; the rest is worked out (below), and Advanced has the rest: two servers, ports, buckets, images, email, push keys, tenant, re-run on existing workloads. The one place to start an environment (`/launch`, the old full form, leads here) |
 | **Building** | A launch, live: the map lights up as parts start. At the end: link, login, password. On failure: one sentence, **Retry from here** or **Undo** |
 | **Environments** | Every org's workloads. One's page: Summary, Services (Add services; per service Edit, Change env values, Remove), Network, Secrets, Hooks, Activity, Settings (Destroy, Remove; both need the name typed) |
 | **Connect** | Points an app at a platform on the same machine (gateway, key, seed) and deploys |
@@ -86,16 +86,29 @@ Runbooks, Timeline, Alerts) is for whoever is on call. Everything that creates s
 - **Email password**: can wait; a placeholder is stored, so mail fails until it's set.
 - What the org's registry and scripts have is left as it is; only missing parts are imported.
 
+Under **Advanced**, for what the three answers don't cover:
+
+- **Two servers**: the platform on the server picked above, the app on a second one. With
+  Just me, the app reaches platform-gw over the private network: the platform host's private
+  IP, the app host's IP (the only one allowed to use the gateway key) and the two ports to
+  allow between them. With My team, through the gateway's domain.
+- **Web push keys**: empty makes a new pair; a pair given is reused, so existing push
+  subscriptions keep working.
+- **Re-run on existing workloads**: a platform and an app workload of the org (after a failed
+  launch, say) get set up again instead of new ones: their hooks and service groups are
+  removed first, as `env-up.sh --reset` does. They are never on Undo's list.
+- **Buckets on AWS** start from the org's own aws profile, so a second one isn't added.
+
+The ready check runs the launch's own rules too, so what would stop it is said before it starts.
+
 **Stop and undo** waits for the current ikit call, then removes what the launch made (the
 name stays in `envs:`). **Retry from here** deploys again when both parts are set up; earlier
 failures remove what was made and start over with the same answers, which are kept in memory
 only (they hold secrets), so not across a restart.
 
-### Launch environment (full form, `/launch`)
+### The launch
 
-A six-step wizard, then one job doing what `deploy/regere/env-up.sh` does, for one target or
-two. It can re-run on existing workloads (after a failed launch, say): their hooks and service
-groups are removed first, as `env-up.sh --reset` does.
+One job doing what `deploy/regere/env-up.sh` does, for one target or two (`src/launch.rs`):
 
 1. **Pre-flight**: the targets answer, the org and env exist. Nothing changes if this fails.
 2. **Org**: an existing one, or a new one (the chosen targets are copied into it).

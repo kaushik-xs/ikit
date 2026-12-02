@@ -23,7 +23,7 @@ state:
   rtPort: ''
   ghcrUser: ''
   buckets: auto
-  awsProfile: ''
+  awsProfile: '{{ awsByOrg && awsByOrg[org] ? awsByOrg[org] : '''' }}'
   region: ''
   s3Endpoint: ''
   sqsEndpoint: ''
@@ -34,6 +34,17 @@ state:
   smtpPass: ''
   ghcrToken: ''
   secretKey: ''
+  # Two servers (the platform on `target`, the app on `appTarget`), a push key pair to
+  # reuse, and existing workloads to re-run on: all under Advanced.
+  appTarget: ''
+  platformIp: ''
+  appIp: ''
+  gwPort: ''
+  rtNetPort: ''
+  vapidPublic: ''
+  vapidPrivate: ''
+  reusePlatform: ''
+  reuseApp: ''
 root:
   type: element
   props:
@@ -71,6 +82,15 @@ root:
         smtpPass: '{{ smtpPass == '''' ? '''' : ''x'' }}'
         ghcrToken: '{{ ghcrToken == '''' ? '''' : ''x'' }}'
         secretKey: '{{ secretKey == '''' ? '''' : ''x'' }}'
+        appTarget: '{{ appTarget }}'
+        platformIp: '{{ platformIp }}'
+        appIp: '{{ appIp }}'
+        gwPort: '{{ gwPort }}'
+        rtNetPort: '{{ rtNetPort }}'
+        vapidPublic: '{{ vapidPublic }}'
+        reusePlatform: '{{ reusePlatform }}'
+        reuseApp: '{{ reuseApp }}'
+        vapidPrivate: '{{ vapidPrivate == '''' ? '''' : ''x'' }}'
   - type: element
     props:
       tag: div
@@ -601,7 +621,7 @@ root:
         children:
         - type: text
           props:
-            value: 'Advanced: org, ports, buckets, images, email, tenant'
+            value: 'Advanced: org, two servers, ports, buckets, images, email, push keys, tenant, re-run'
             tag: summary
         - type: if
           props:
@@ -632,9 +652,21 @@ root:
                   bind: org
                 'on':
                   change:
-                    action: set_state
+                  - action: set_state
                     key: target
                     value: local
+                  - action: set_state
+                    key: appTarget
+                    value: ''
+                  - action: set_state
+                    key: reusePlatform
+                    value: ''
+                  - action: set_state
+                    key: reuseApp
+                    value: ''
+                  - action: set_state
+                    key: awsProfile
+                    value: '{{ awsByOrg && awsByOrg[org] ? awsByOrg[org] : '''' }}'
         - type: if
           props:
             when: '{{ firstRun }}'
@@ -664,6 +696,109 @@ root:
                   placeholder: acme
                 attrs:
                   autocomplete: 'off'
+        - type: text
+          props:
+            value: Two servers
+            tag: h4
+        - type: text
+          props:
+            value: 'The platform runs on the server picked above; the app can run on a second one.'
+          attrs:
+            class: lab
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-fields
+          children:
+          - type: element
+            props:
+              tag: label
+            attrs:
+              class: k-f
+            children:
+            - type: text
+              props:
+                value: App server
+            - type: ui-select
+              props:
+                options: '{{ serversByOrg[org] }}'
+                bind: appTarget
+        - type: if
+          props:
+            when: '{{ appTarget != '''' && appTarget != target && access == ''me'' }}'
+          children:
+          - type: element
+            props:
+              tag: div
+            attrs:
+              class: k-fields
+            children:
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Platform host private IP
+              - type: input
+                props:
+                  bind: platformIp
+                  placeholder: 172.31.0.226
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: App host IP or CIDR
+              - type: input
+                props:
+                  bind: appIp
+                  placeholder: 172.31.9.210
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Gateway port
+              - type: input
+                props:
+                  bind: gwPort
+                  placeholder: '18080'
+                attrs:
+                  autocomplete: 'off'
+            - type: element
+              props:
+                tag: label
+              attrs:
+                class: k-f
+              children:
+              - type: text
+                props:
+                  value: Realtime port (network)
+              - type: input
+                props:
+                  bind: rtNetPort
+                  placeholder: '16003'
+                attrs:
+                  autocomplete: 'off'
+          - type: text
+            props:
+              value: 'The app reaches platform-gw over the private network, with a key only the app host can use. Allow those two ports on the platform host from the app host only (AWS: its security group).'
+            attrs:
+              class: lab
         - type: if
           props:
             when: '{{ access == ''me'' }}'
@@ -932,6 +1067,52 @@ root:
                 autocomplete: 'off'
         - type: text
           props:
+            value: Web push keys
+            tag: h4
+        - type: text
+          props:
+            value: 'Empty: a new pair. Reuse a pair to keep existing push subscriptions working.'
+          attrs:
+            class: lab
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-fields
+          children:
+          - type: element
+            props:
+              tag: label
+            attrs:
+              class: k-f
+            children:
+            - type: text
+              props:
+                value: Public key
+            - type: input
+              props:
+                bind: vapidPublic
+                placeholder: ''
+              attrs:
+                autocomplete: 'off'
+          - type: element
+            props:
+              tag: label
+            attrs:
+              class: k-f
+            children:
+            - type: text
+              props:
+                value: Private key
+            - type: input
+              props:
+                bind: vapidPrivate
+                placeholder: ''
+                type: password
+              attrs:
+                autocomplete: 'off'
+        - type: text
+          props:
             value: Tenant
             tag: h4
         - type: element
@@ -970,25 +1151,47 @@ root:
                 placeholder: Siemens Energy
               attrs:
                 autocomplete: 'off'
-        - type: element
+        - type: text
           props:
-            tag: p
+            value: Re-run on existing workloads
+            tag: h4
+        - type: text
+          props:
+            value: 'After a launch that failed, say. Their hooks and service groups are replaced; they are never removed by Undo.'
           attrs:
             class: lab
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: k-fields
           children:
-          - type: text
-            props:
-              value: 'Two servers on a private network, or your own web push keys? '
           - type: element
             props:
-              tag: a
+              tag: label
             attrs:
-              href: /launch
-              class: blue
+              class: k-f
             children:
             - type: text
               props:
-                value: Use the full form
+                value: Platform workload
+            - type: ui-select
+              props:
+                options: '{{ wlsByOrg[org] }}'
+                bind: reusePlatform
+          - type: element
+            props:
+              tag: label
+            attrs:
+              class: k-f
+            children:
+            - type: text
+              props:
+                value: App workload
+            - type: ui-select
+              props:
+                options: '{{ wlsByOrg[org] }}'
+                bind: reuseApp
       - type: element
         props:
           tag: div
@@ -1034,6 +1237,15 @@ root:
                 smtpPass: '{{ smtpPass }}'
                 ghcrToken: '{{ ghcrToken }}'
                 secretKey: '{{ secretKey }}'
+                appTarget: '{{ appTarget }}'
+                platformIp: '{{ platformIp }}'
+                appIp: '{{ appIp }}'
+                gwPort: '{{ gwPort }}'
+                rtNetPort: '{{ rtNetPort }}'
+                vapidPublic: '{{ vapidPublic }}'
+                reusePlatform: '{{ reusePlatform }}'
+                reuseApp: '{{ reuseApp }}'
+                vapidPrivate: '{{ vapidPrivate }}'
               into: resp
             - action: set_state
               key: sending

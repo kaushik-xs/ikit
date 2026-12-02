@@ -526,62 +526,6 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
     }))
 }
 
-pub async fn launch(wanted: Option<&str>) -> Result<Json> {
-    let orgs = orgs_list().await?;
-    let org = pick_org(&orgs, wanted).unwrap_or_default();
-    let (ta, pa) = (
-        ["--org", org.as_str(), "target", "list"],
-        ["--org", org.as_str(), "profile", "list"],
-    );
-    let (targets, profiles) = tokio::join!(json_or(&ta, json!([])), json_or(&pa, json!([])));
-    let deploy = crate::launch::deploy_dir();
-    // One that answered its last test, if any.
-    let all = arr(&targets);
-    let first_target = all
-        .iter()
-        .find(|t| t["status"] == "ready")
-        .or(all.first())
-        .map(|t| t["name"].clone())
-        .unwrap_or(json!(""));
-    let envs_by_org: serde_json::Map<String, Json> = orgs
-        .iter()
-        .map(|o| {
-            (
-                st(&o["name"]),
-                json!(arr(&o["envs"]).iter().map(st).collect::<Vec<_>>()),
-            )
-        })
-        .collect();
-    let first_env = envs_by_org
-        .get(&org)
-        .and_then(|e| e.get(0))
-        .cloned()
-        .unwrap_or(json!("qa"));
-    let recipe = crate::launch::recipe_defaults(&deploy);
-    let aws_profiles: Vec<String> = arr(&profiles)
-        .iter()
-        .filter(|p| p["kind"] == "aws")
-        .map(|p| st(&p["name"]))
-        .collect();
-    Ok(json!({
-        "org": org,
-        "orgOptions": org_options(&orgs),
-        "hasOrgs": !orgs.is_empty(),
-        "envsByOrg": envs_by_org,
-        "firstEnv": first_env,
-        "targetOptions": arr(&targets).iter().map(|t| json!({ "value": t["name"], "label": format!("{} · {}", st(&t["name"]), connection(t)) })).collect::<Vec<_>>(),
-        "firstTarget": first_target,
-        "profiles": aws_profiles.join(", "),
-        // The org's own aws profile, so the launch reuses it instead of adding a second one.
-        "firstAwsProfile": aws_profiles.first().cloned().unwrap_or_default(),
-        // The recipe's first-tenant answers, as `ikit up` and env-up.sh use them.
-        "recipe": { "tenant": recipe.tenant, "tenantName": recipe.tenant_name, "logoUrl": recipe.logo_url },
-        "registryFile": deploy.join("registry.yaml").to_string_lossy(),
-        "scriptsDir": deploy.join("scripts").to_string_lossy(),
-        "deployFound": deploy.join("registry.yaml").is_file(),
-    }))
-}
-
 // ───────────────────────────── getting started, create workload, set a value
 
 /// The env vars a service's newest registry version has, shaped for the forms.
