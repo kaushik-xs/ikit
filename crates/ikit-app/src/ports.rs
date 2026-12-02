@@ -197,6 +197,8 @@ pub(crate) struct HostPorts {
     pub policy: PortDefaults,
     /// Why the host's listeners are not (fully) known, if they are not.
     pub notes: Vec<String>,
+    /// The host's own addresses, when the probe could list them (empty: not known).
+    pub addrs: Vec<String>,
 }
 
 /// Which workloads count when collecting claims.
@@ -224,6 +226,40 @@ impl HostPorts {
                 .claims
                 .iter()
                 .any(|c| c.port.host == port && c.port.udp == udp)
+    }
+
+    /// Why `bind` can't be published on, if it can't: it isn't one of the host's addresses.
+    /// Every address, loopback, and anything when the addresses aren't known, can be.
+    ///
+    /// On a host running Docker natively, an address on Docker's private range 172.16.0.0/12
+    /// may be the gateway of a network Compose creates on `up`, so it isn't held against it.
+    pub(crate) fn missing_address(&self, bind: &str) -> Option<String> {
+        use std::net::IpAddr;
+        let ip: IpAddr = bind.trim_matches(['[', ']']).parse().ok()?;
+        if self.addrs.is_empty() || ip.is_unspecified() || ip.is_loopback() {
+            return None;
+        }
+        let parsed = || self.addrs.iter().filter_map(|a| a.parse::<IpAddr>().ok());
+        if parsed().any(|a| a == ip) {
+            return None;
+        }
+        let docker_range = |a: &IpAddr| match a {
+            IpAddr::V4(v) => v.octets()[0] == 172 && (16..32).contains(&v.octets()[1]),
+            IpAddr::V6(_) => false,
+        };
+        if docker_range(&ip) && parsed().any(|a| docker_range(&a)) {
+            return None;
+        }
+        let why = if bind == "172.17.0.1" {
+            " (it is Docker's bridge on a Linux host; under Docker Desktop, OrbStack or Colima \
+             the engine runs in a VM and the host has no such address)"
+        } else {
+            ""
+        };
+        Some(format!(
+            "{bind} is not an address of `{}`{why}",
+            self.target
+        ))
     }
 
     /// The first port in `range` that ikit may hand out.
@@ -310,6 +346,7 @@ impl App {
         }
         let policy = self.config()?.ports;
         let mut notes = Vec::new();
+        let mut addrs = Vec::new();
         if scope.probe && policy.probe && !matches!(t.connection, Connection::K8s { .. }) {
             match self.probe_listeners(&t).await {
                 Ok(found) => {
@@ -328,10 +365,11 @@ impl App {
                     }
                     if found.no_ss {
                         notes.push(format!(
-                            "`ss` is not installed on `{target}`, so only container ports were checked; \
+                            "neither `ss` nor `lsof` is installed on `{target}`, so only container ports were checked; \
                              install iproute2 to see every listening port"
                         ));
                     }
+                    addrs = found.addrs;
                     for l in found.listeners {
                         let same = |p: &PublishedPort| p.host == l.port && p.udp == l.udp;
                         // The excluded workload's running containers, and sockets that may be
@@ -375,6 +413,7 @@ impl App {
             claims,
             policy,
             notes,
+            addrs,
         })
     }
 
@@ -602,7 +641,38 @@ mod tests {
                 ..PortDefaults::default()
             },
             notes: vec![],
+            addrs: vec![],
         }
+    }
+
+    #[test]
+    fn bind_addresses_must_be_on_the_host() {
+        let mut p = ports(vec![], vec![]);
+        // Not known: nothing is held against it.
+        assert_eq!(p.missing_address("172.17.0.1"), None);
+        // A Mac under Docker Desktop: no bridge address.
+        p.addrs = vec!["127.0.0.1".into(), "::1".into(), "192.168.1.20".into()];
+        let why = p.missing_address("172.17.0.1").unwrap();
+        assert!(
+            why.contains("not an address of `box`") && why.contains("Docker Desktop"),
+            "{why}"
+        );
+        assert!(p.missing_address("10.0.0.9").is_some());
+        for ok in [
+            "127.0.0.1",
+            "0.0.0.0",
+            "::",
+            "[::1]",
+            "192.168.1.20",
+            "localhost",
+        ] {
+            assert_eq!(p.missing_address(ok), None, "{ok}");
+        }
+        // Linux with Docker: the bridge is there, and other Docker gateways may come with `up`.
+        p.addrs = vec!["127.0.0.1".into(), "10.0.0.4".into(), "172.17.0.1".into()];
+        assert_eq!(p.missing_address("172.17.0.1"), None);
+        assert_eq!(p.missing_address("172.18.0.1"), None);
+        assert!(p.missing_address("10.0.0.5").is_some());
     }
 
     fn svc(p: &str) -> Claim {

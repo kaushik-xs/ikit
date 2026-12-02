@@ -261,10 +261,43 @@ pub(crate) fn failed(what: &str, out: &ExecOutput) -> AppError {
     let tail = tail[tail.len().saturating_sub(15)..].join("\n");
     let detail = if out.timed_out {
         "timed out".to_owned()
+    } else if let Some(hint) = bind_hint(&out.stderr).or_else(|| bind_hint(&out.stdout)) {
+        format!("{hint}\n{tail}")
     } else {
         tail
     };
     AppError::Invalid(format!("{what} failed: {detail}"))
+}
+
+/// What Docker means by `listen tcp4 172.17.0.1:10001: bind: can't assign requested address`:
+/// a port is published on an address the host doesn't have.
+fn bind_hint(text: &str) -> Option<String> {
+    let line = text.lines().find(|l| {
+        let l = l.to_ascii_lowercase();
+        l.contains("assign requested address")
+    })?;
+    // `listen tcp4 IP:PORT:` or `listen udp IP:PORT:`; `[v6]:PORT` too.
+    let addr = line
+        .split("listen ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().nth(1))
+        .map(|a| a.trim_end_matches(':'));
+    let Some((ip, port)) = addr.and_then(|a| a.rsplit_once(':')) else {
+        return Some(
+            "a port is published on an address the target's host doesn't have (bind IP not present on host)"
+                .into(),
+        );
+    };
+    let ip = ip.trim_matches(['[', ']']);
+    let why = if ip == "172.17.0.1" {
+        " It is Docker's bridge on a Linux host; under Docker Desktop, OrbStack or Colima the engine runs in a VM and the host has no such address."
+    } else {
+        ""
+    };
+    Some(format!(
+        "bind IP not present on host: port {port} is published on {ip}, which isn't an address of the target's host.{why} \
+         Publish it on 127.0.0.1 instead (`ikit svc publish <service> 127.0.0.1:{port}:<container port> --remove {port}`)."
+    ))
 }
 
 /// `docker compose ps --format json` prints one object per line (newer) or one array (older).
@@ -671,6 +704,20 @@ impl App {
                         "`{}` publishes {p}, but host port {} is reserved in config.yaml (ports.reserved: {r}); \
                          move it with `ikit svc publish {} <port>:{} --remove {} --wl {}`",
                         s.name, p.host, s.name, p.container, p.host, wl.name,
+                    ));
+                    continue;
+                }
+                if let Some(why) = p.bind.as_deref().and_then(|b| ports.missing_address(b)) {
+                    clashes.push(format!(
+                        "`{}` publishes {p}, but {why}, so Docker can't bind it; \
+                         publish it on loopback with `ikit svc publish {} 127.0.0.1:{}:{}{} --remove {} --wl {}`",
+                        s.name,
+                        s.name,
+                        p.host,
+                        p.container,
+                        if p.udp { "/udp" } else { "" },
+                        p.host,
+                        wl.name,
                     ));
                     continue;
                 }
@@ -1751,6 +1798,30 @@ mod tests {
         assert!(
             err.to_string().contains("changed since it was planned"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn bind_failures_say_the_address_is_missing() {
+        let err = "Error response from daemon: ports are not available: exposing port TCP 172.17.0.1:10001 -> 127.0.0.1:0: \
+                   listen tcp4 172.17.0.1:10001: bind: can't assign requested address";
+        let hint = bind_hint(err).unwrap();
+        assert!(hint.starts_with("bind IP not present on host"), "{hint}");
+        assert!(
+            hint.contains("port 10001 is published on 172.17.0.1"),
+            "{hint}"
+        );
+        assert!(hint.contains("Docker Desktop"), "{hint}");
+        let v6 =
+            bind_hint("listen tcp6 [fd00::5]:8080: bind: cannot assign requested address").unwrap();
+        assert!(
+            v6.contains("published on fd00::5") && !v6.contains("Docker Desktop"),
+            "{v6}"
+        );
+        assert!(bind_hint("bind: cannot assign requested address").is_some());
+        assert_eq!(
+            bind_hint("Bind for 0.0.0.0:80 failed: port is already allocated"),
+            None
         );
     }
 
