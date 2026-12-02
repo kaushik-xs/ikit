@@ -312,6 +312,51 @@ pub fn ssh_hosts() -> Vec<String> {
     )
 }
 
+/// The profiles in `~/.aws/config` and `~/.aws/credentials`, sorted, `default` first.
+pub fn aws_profiles() -> Vec<String> {
+    let Ok(home) = std::env::var("HOME") else {
+        return vec![];
+    };
+    let read = |f: &str| std::fs::read_to_string(Path::new(&home).join(".aws").join(f));
+    parse_aws_profiles(&format!(
+        "{}\n{}",
+        read("config").unwrap_or_default(),
+        read("credentials").unwrap_or_default()
+    ))
+}
+
+fn parse_aws_profiles(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix('[')?.strip_suffix(']'))
+        .map(|h| h.trim())
+        .map(|h| h.strip_prefix("profile ").unwrap_or(h).trim().to_string())
+        // `[sso-session x]` and `[services x]` aren't profiles.
+        .filter(|h| !h.is_empty() && !h.contains(' '))
+        .collect();
+    out.sort();
+    out.dedup();
+    if let Some(i) = out.iter().position(|p| p == "default") {
+        let d = out.remove(i);
+        out.insert(0, d);
+    }
+    out
+}
+
+/// The ~/.aws profile to pick first for an org: the one its ikit `aws` profile uses,
+/// else `default`, else the first.
+fn aws_pick(org_profiles: &Json, local: &[String]) -> String {
+    org_profiles
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["kind"] == "aws")
+        .map(|p| st(&p["config"]["aws_profile"]))
+        .find(|p| local.contains(p))
+        .or_else(|| local.first().cloned())
+        .unwrap_or_default()
+}
+
 fn parse_ssh_hosts(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| {
@@ -358,6 +403,7 @@ pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Js
         serde_json::Map::new(),
     );
     let all_wls = watch.workloads();
+    let local_aws = aws_profiles();
     for o in &list {
         let name = st(&o["name"]);
         let here = places_of(&name, watch).await;
@@ -387,18 +433,12 @@ pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Js
             ),
         );
         let profiles = json_or(&["--org", &name, "profile", "list"], json!([])).await;
-        let first_aws = profiles
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|p| p["kind"] == "aws")
-            .map(|p| st(&p["name"]))
-            .unwrap_or_default();
-        aws.insert(name.clone(), json!(first_aws));
+        aws.insert(name.clone(), json!(aws_pick(&profiles, &local_aws)));
         places.insert(name.clone(), json!(here));
         envs.insert(name, o["envs"].clone());
     }
     if list.is_empty() {
+        aws.insert(String::new(), json!(aws_pick(&Json::Null, &local_aws)));
         places.insert(String::new(), json!([local_place()]));
         envs.insert(String::new(), json!([]));
         servers.insert(
@@ -432,6 +472,8 @@ pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Js
         "takes": takes(jobs),
         "serversByOrg": servers,
         "wlsByOrg": wls,
+        // Buckets on AWS: the profiles in ~/.aws, and per org the one to pick first.
+        "awsProfiles": local_aws.iter().map(|p| json!({ "value": p, "label": p })).collect::<Vec<_>>(),
         "awsByOrg": aws,
     }))
 }
@@ -1051,6 +1093,17 @@ pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> R
     }
     let mut req = as_launch(&n, &org, &target, &ports)?;
     req.import_registry = !f.missing().is_empty();
+    if req.backends == "aws" {
+        let profiles = ctx
+            .ikit_json(&["--org", &org, "profile", "list"])
+            .await
+            .unwrap_or(Json::Null);
+        if let Some(p) = profiles.as_array().into_iter().flatten().find(|p| {
+            p["kind"] == "aws" && p["config"]["aws_profile"] == n.aws_profile.trim()
+        }) {
+            req.profile_name = st(&p["name"]);
+        }
+    }
     if f.scripts_missing() {
         req.scripts_dir = deploy.join("scripts").to_string_lossy().to_string();
     }
@@ -1602,6 +1655,16 @@ mod tests {
             "services:\n- name: a\n  env:\n  - name: z\n",
             "z"
         ));
+    }
+
+    #[test]
+    fn aws_profiles_from_config_and_credentials() {
+        let text = "[default]\nregion=x\n[profile ikit-regere]\n[sso-session corp]\n[rg2k]\n[ikit-regere]\n";
+        assert_eq!(parse_aws_profiles(text), ["default", "ikit-regere", "rg2k"]);
+        let org = json!([{ "kind": "aws", "name": "storage", "config": { "aws_profile": "rg2k" } }]);
+        let local: Vec<String> = parse_aws_profiles(text);
+        assert_eq!(aws_pick(&org, &local), "rg2k");
+        assert_eq!(aws_pick(&json!([]), &local), "default");
     }
 
     #[test]

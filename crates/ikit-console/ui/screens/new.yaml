@@ -906,12 +906,24 @@ root:
               - type: text
                 props:
                   value: ~/.aws profile
-              - type: input
+              - type: if
                 props:
-                  bind: awsProfile
-                  placeholder: ''
-                attrs:
-                  autocomplete: 'off'
+                  when: '{{ awsProfiles.length > 0 }}'
+                children:
+                - type: ui-select
+                  props:
+                    options: '{{ awsProfiles }}'
+                    bind: awsProfile
+              - type: if
+                props:
+                  when: '{{ awsProfiles.length == 0 }}'
+                children:
+                - type: input
+                  props:
+                    bind: awsProfile
+                    placeholder: 'No profiles in ~/.aws: type one'
+                  attrs:
+                    autocomplete: 'off'
             - type: element
               props:
                 tag: label
