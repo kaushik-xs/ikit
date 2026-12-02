@@ -3002,6 +3002,7 @@ dependencies = [
  "irender-html",
  "irender-icon-kit",
  "irender-ui-kit",
+ "reqwest",
  "semver",
  "serde",
  "serde_json",

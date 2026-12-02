@@ -54,6 +54,8 @@ sections:
           - { name: tail, label: Lines from the end, kind: number, default: "200" }
           - { name: since, label: Only newer than, placeholder: "10m, 2h or 2026-11-28T10:00:00" }
           - { name: ts, label: Timestamps, kind: switch }
+      - { id: restart, label: Restart, row: true, args: [restart, "{row}"], confirm: "Restart {row}'s container? Same image and env; it's briefly down." }
+      - { id: restart-all, label: Restart every container…, args: [restart], confirm: "Restart every container of {wl}? Each is briefly down." }
       - { id: pull-one, label: Pull and recreate, row: true, args: [apply, -y, "--pull", "{row}"], confirm: "Pull {row}'s image and recreate it if it changed?" }
 
   - id: services

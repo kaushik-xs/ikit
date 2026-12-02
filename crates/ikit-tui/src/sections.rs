@@ -500,6 +500,8 @@ pub static SECTIONS: &[Section] = &[
                 .confirm("Pull {sel}'s image and recreate it if it changed?"),
             act('l', "logs", &["logs", "{sel}", "--tail", "200"]),
             act('F', "follow logs", &["logs", "{sel}", "--follow", "--tail", "50"]).terminal(),
+            act('R', "restart service", &["restart", "{sel}"])
+                .confirm("Restart {sel}'s container (same image and env)?"),
             act('r', "render", &["render"]),
             act('d', "drift", &["status", "--drift"]),
             act('D', "drift (all)", &["status", "--drift", "--all"]),

@@ -137,6 +137,13 @@ enum Command {
         #[arg(long, short)]
         timestamps: bool,
     },
+    /// Restart the workload's containers on its target (all of them, or these services), without
+    /// recreating them: the same image, env and volumes. For a stuck service; `apply --force`
+    /// recreates instead.
+    Restart {
+        /// Services to restart (default: all of them).
+        services: Vec<String>,
+    },
     /// Stop and remove the workload's containers; the definition is kept.
     Destroy {
         /// Also delete its volumes (all data).
@@ -353,6 +360,7 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
         Command::Status { drift: false, .. } => cmd::deploy::status(ctx).await,
         Command::Status { drift: true, all } => cmd::deploy::drift(ctx, all).await,
         Command::Destroy { volumes, yes } => cmd::deploy::destroy(ctx, volumes, yes).await,
+        Command::Restart { services } => cmd::deploy::restart(ctx, &services).await,
         Command::Logs {
             services,
             follow,

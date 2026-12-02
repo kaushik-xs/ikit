@@ -37,7 +37,8 @@ problem.
 ## What's in it
 
 The sidebar is grouped by what you do: **Home**; **Build** (Environments, Services, Targets);
-**Run** (Activity, Backups, Scripts); **Settings** (Orgs, Manage). Everything that creates something is in the top bar's
+**Run** (Activity, Backups, Scripts); **Settings** (Orgs, Manage). **Operate** (Operations,
+Runbooks, Timeline, Alerts) is for whoever is on call. Everything that creates something is in the top bar's
 **+ Create** menu and in search.
 
 | Page | Does |
@@ -58,6 +59,11 @@ The sidebar is grouped by what you do: **Home**; **Build** (Environments, Servic
 | **Edit a service** (`/services/edit`) | Move a service to another group and/or switch its version constraint (its range, `latest`, `^N` per major, or a pinned version), and deploy if asked. Runs `svc edit` and `apply`. Reached from the ⋯ menu of a service on the workload page |
 | **Set a secret or value** (`/secrets/new`) | Every setting of a workload's services with whether it's set; set, generate or unset one (`svc set`), and deploy so it takes effect |
 | **Targets**, **Services**, **Orgs**, **Activity** | Machines, the registry (each service with its logo, or a category icon; Add service, Import), orgs, every job with its log. Empty ones say what to do first |
+| **Operations** (`/ops`) | Every service of every environment in every org, worst first: state, restarts, how long it's been up, version. Per service: live log (this machine), search its log, last 300 lines (any target), restart (`ikit restart`), pull and recreate, roll back to the version it ran before, redeploy the environment; each asks first and runs as a job. The previous version comes from the workload's history (each successful apply records `image "old" → "new"`): when the registry has it, roll back pins it (`svc upgrade --to`) and applies, needing no image registry; otherwise `svc deploy` registers it and puts the current one back if it fails. Also what needs someone, with its fix, and every environment |
+| **Search logs** (`/ops/logs`) | The recent log of an environment's services (on this machine or a server, through `ikit logs`), merged by time, filtered by text, errors marked; downloadable |
+| **Runbooks** (`/runbooks`) | The org's scripts as forms: pick the environment, override a value (each field says where its default comes from; secrets stay in ikit), add arguments, Preview (`script run --dry-run`) or Run (the preview, then the run). History per runbook with each run's output |
+| **Timeline** (`/timeline`) | What happened to an environment (or all of them), newest first: deploys with what each changed, destroys, backups, restores, scripts and hooks (from any machine, with who ran them), and this console's jobs |
+| **Alerts** (`/alerts`) | Posts to a Slack incoming webhook (or any URL taking JSON) when a problem starts and when it's fixed (failed deploys, containers restarting or down, targets not answering, a full disk), and when a database's newest backup is older than a limit. Checked every minute (backups every 10) while the console runs; what's already wrong when it starts isn't news. Settings owner-only in `~/.ikit-console/alerts.json`; the URL is never shown back |
 | **Manage** (`/manage`) | Every other ikit command, by area, as the TUI has them: each section lists what's there (`ikit … -o json`) with the CLI's commands as buttons and ⋯ menu items. Run: Deploy, Services, Service groups, Hooks, Runs. Data: Backups, Storage, Scripts, Buckets and queues, Backends. Network: Routes, ZeroTier, Docker networks, Workload links. Build: Workloads, Registry, Image registry logins, Targets, Environments. Settings: Profiles, MCP, Secrets and sync, Problems, Orgs. Each command is a form (one dialog), runs as a job, and asks for the name typed back before anything it can't undo. Described in `ui/tools.yaml` |
 | **Backups** (`/manage/backups`) | A workload's database backups: back up now (`backup run`, with a storage and how many to keep), restore one (name typed back), prune, and the crontab line for a schedule (`backup schedule`; your crontab isn't changed). Storage holds where they go: add, test, list objects |
 | **Scripts** (`/manage/scripts`, `/scripts/edit`) | The org's script library: the whole file (its `# ikit:` header and body) edited in the browser, or a new one from an example per language; saved with `ikit script add` from `~/.ikit-console/scripts/<org>/` (owner-only), or, when you switch it on, written back to the file it was added from. Shows where it runs, the values it reads and the hooks using it. Run it against a workload (a dry run first, showing what it runs with), see its history, remove it |
@@ -138,6 +144,10 @@ src/launch.rs   Launch environment: validation and the job
 src/jobs.rs     jobs: steps, log, masking, history file
 src/ikit.rs     running ikit
 src/watch.rs    the background snapshot: containers, problems, map, trend, Ask
+src/ops.rs      Operations and Search logs: every service, and restart / roll back / pull / redeploy
+src/runbooks.rs Runbooks: scripts as forms, preview and run, history
+src/timeline.rs Timeline: runs, script history and console jobs, merged
+src/alerts.rs   Alerts: the webhook, and the loop that notices problems and stale backups
 src/manage.rs   Manage: ui/tools.yaml's sections, their pages, and each action as a job
 src/scripts.rs  the script editor
 src/environment.rs  New environment, ready check, stop / undo / retry, connect

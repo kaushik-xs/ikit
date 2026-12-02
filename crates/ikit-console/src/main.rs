@@ -10,14 +10,18 @@
 //! Environment: IKIT_BIN (the ikit binary), IKIT_HOME (passed to ikit), IKIT_DEPLOY_DIR
 //! (deploy/regere for Launch), IKIT_CONSOLE_UI (read the screens from a folder).
 
+mod alerts;
 mod environment;
 mod ikit;
 mod jobs;
 mod launch;
 mod manage;
+mod ops;
 mod pages;
 mod render;
+mod runbooks;
 mod scripts;
+mod timeline;
 mod watch;
 
 use anyhow::{Result, bail};
@@ -43,6 +47,8 @@ pub struct App {
     /// it once; the console then keeps it in an HttpOnly, SameSite=Strict cookie.
     pub token: Option<String>,
     pub watch: watch::Watch,
+    /// Alerts sent from here.
+    pub alerts: alerts::Log,
     /// Answers of the launches started here, to try again with. In memory only: they hold
     /// secrets.
     pub news: std::sync::Mutex<HashMap<u64, environment::New>>,
@@ -951,6 +957,96 @@ async fn target_attach(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Re
         },
     );
     started(id)
+}
+
+async fn runbooks_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = runbooks::list(q.get("org").map(String::as_str)).await;
+    page(&app, "runbooks", "runbooks", "Runbooks", d).await
+}
+
+async fn runbook_page(
+    State(app): State<Shared>,
+    AxPath(name): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !name_ok(&name) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let d = runbooks::page(
+        q.get("org").map(String::as_str),
+        &name,
+        q.get("wl").map(String::as_str),
+    )
+    .await;
+    if d.as_ref()
+        .is_err_and(|e| format!("{e}").starts_with("not found"))
+    {
+        return lost(&app, &format!("There is no runbook called {name}.")).await;
+    }
+    page(&app, "runbook", "runbooks", &name, d).await
+}
+
+async fn runbook_api(State(app): State<Shared>, AxJson(b): AxJson<runbooks::Run>) -> Response {
+    let key = request_key(&("runbook", &b));
+    match runbooks::start(&app.jobs, key, b).await {
+        Ok(id) => started(id),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
+async fn timeline_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, wl) = match g("pick").split_once('/') {
+        Some((o, w)) => (o.to_string(), w.to_string()),
+        None => (g("org"), g("wl")),
+    };
+    let d = timeline::page(&app.jobs, Some(&org), Some(&wl)).await;
+    page(&app, "timeline", "timeline", "Timeline", d).await
+}
+
+async fn alerts_page(State(app): State<Shared>) -> Response {
+    let d = Ok(alerts::page(&app.alerts));
+    page(&app, "alerts", "alerts", "Alerts", d).await
+}
+
+async fn alerts_api(State(app): State<Shared>, AxJson(b): AxJson<alerts::Save>) -> Response {
+    match alerts::save(&app.alerts, b).await {
+        Ok(m) => AxJson(json!({ "ok": true, "message": m })).into_response(),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
+async fn ops_page(State(app): State<Shared>) -> Response {
+    let d = ops::page(&app.watch).await;
+    page(&app, "ops", "ops", "Operations", d).await
+}
+
+async fn ops_api(State(app): State<Shared>, AxJson(b): AxJson<ops::Act>) -> Response {
+    let key = request_key(&("ops", &b));
+    match ops::start(&app.jobs, key, b).await {
+        Ok(id) => started(id),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
+async fn ops_logs_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).cloned().unwrap_or_default();
+    // `pick` is org/workload from the page's own select.
+    let (org, wl) = match g("pick").split_once('/') {
+        Some((o, w)) => (o.to_string(), w.to_string()),
+        None => (g("org"), g("wl")),
+    };
+    let d = ops::logs(&org, &wl, &g("svcs"), &g("since"), &g("grep")).await;
+    page(&app, "ops-logs", "ops", "Logs", d).await
 }
 
 async fn manage_index(State(app): State<Shared>) -> Response {
@@ -2606,6 +2702,15 @@ fn router(app: Shared) -> Router {
         .route("/api/logs/{wl}/{svc}", get(logs_api))
         .route("/api/jobs/{id}/stop", post(job_stop))
         .route("/api/jobs/{id}/retry", post(job_retry))
+        .route("/runbooks", get(runbooks_page))
+        .route("/runbooks/{name}", get(runbook_page))
+        .route("/api/runbooks", post(runbook_api))
+        .route("/timeline", get(timeline_page))
+        .route("/alerts", get(alerts_page))
+        .route("/api/alerts", post(alerts_api))
+        .route("/ops", get(ops_page))
+        .route("/ops/logs", get(ops_logs_page))
+        .route("/api/ops", post(ops_api))
         .route("/manage", get(manage_index))
         .route("/manage/{id}", get(manage_page))
         .route("/api/manage", post(manage_api))
@@ -2741,11 +2846,14 @@ async fn main() -> Result<()> {
             }
         });
     }
+    let alert_log = alerts::Log::default();
+    alerts::spawn(watch.clone(), alert_log.clone());
     let app = Arc::new(App {
         jobs: jobs.clone(),
         ui,
         port: addr.port(),
         token: token.clone(),
+        alerts: alert_log,
         watch,
         news: Default::default(),
     });

@@ -1,0 +1,46 @@
+# Timeline: what happened to an environment (or all of them), newest first, and who did it.
+# Data: pick (org/wl or ''), options, scope, events [{ key, at, when, org, wl, short, kind,
+# title, result, actor, detail, href }].
+version: 1
+state:
+  pick: "{{ pick }}"
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: [ { label: Operations, href: /ops }, { label: Timeline } ] } }
+    - type: element
+      style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: head-text, with: { title: Timeline, text: "Deploys with what each changed, backups, restores, scripts, hooks and console jobs: when, by whom, and how it went." } } }
+        - type: ui-field
+          props: { label: Environment, orientation: horizontal }
+          children:
+            - type: ui-select
+              props: { options: "{{ options }}", bind: pick }
+              on: { change: { action: navigate, url: "/timeline?pick={{ pick }}" } }
+    - type: ui-card
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ events }}", rowKey: key, pageSize: 50, title: Timeline, search: "Filter by what, who or a version", emptyText: "Nothing has happened here yet." }
+          children:
+            - { type: ui-data-table-column, props: { field: when, label: When, width: 120, sortField: at } }
+            - type: ui-data-table-column
+              props: { field: kind, label: What, filter: select, width: 110 }
+              children: [ { type: ui-badge, props: { text: "{{ row.kind }}", variant: "{{ row.kind == 'Deploy' ? 'default' : 'secondary' }}" } } ]
+            - type: ui-data-table-column
+              props: { field: title, label: "" }
+              children:
+                - type: stack
+                  props: { gap: 2 }
+                  children:
+                    - type: element
+                      props: { tag: a }
+                      attrs: { href: "{{ row.href }}" }
+                      children: [ { type: text, props: { value: "{{ row.title }}" } } ]
+                    - { type: text, props: { value: "{{ row.detail }}", tag: small }, style: { color: $color.muted, white-space: pre-wrap, font-family: "ui-monospace, monospace", font-size: 12 } }
+            - { type: ui-data-table-column, props: { field: short, label: Environment, filter: select } }
+            - type: ui-data-table-column
+              props: { field: result, label: Result, filter: select, width: 120 }
+              children: [ { type: ui-status-badge, props: { status: "{{ row.result }}", tones: { Ok: success, Succeeded: success, Failed: danger, Running: info } } } ]
+            - { type: ui-data-table-column, props: { field: actor, label: By, filter: select } }

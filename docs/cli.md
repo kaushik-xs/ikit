@@ -698,6 +698,12 @@ Show the logs of the workload's containers on its target (locally or over SSH)
 - `--since` Only lines newer than this, e.g. 10m, 2h or 2026-11-28T10:00:00
 - `-t`, `--timestamps` Prefix each line with its timestamp
 
+## `ikit restart`
+
+Restart the workload's containers on its target (all of them, or these services), without recreating them: the same image, env and volumes. For a stuck service; `apply --force` recreates instead
+
+- `<SERVICES>` Services to restart (default: all of them)
+
 ## `ikit destroy`
 
 Stop and remove the workload's containers; the definition is kept

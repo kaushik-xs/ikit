@@ -642,6 +642,136 @@ root:
             value: Home
       - type: text
         props:
+          value: Operate
+          tag: div
+        attrs:
+          class: k-sec
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /ops
+          title: Operations
+          aria-current: '{{ nav == ''ops'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''ops'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''shield''] }}'
+        - type: text
+          props:
+            value: Operations
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /runbooks
+          title: Runbooks
+          aria-current: '{{ nav == ''runbooks'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''runbooks'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''check''] }}'
+        - type: text
+          props:
+            value: Runbooks
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /timeline
+          title: Timeline
+          aria-current: '{{ nav == ''timeline'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''timeline'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''chart''] }}'
+        - type: text
+          props:
+            value: Timeline
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /alerts
+          title: Alerts
+          aria-current: '{{ nav == ''alerts'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''alerts'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''bell''] }}'
+        - type: text
+          props:
+            value: Alerts
+      - type: text
+        props:
           value: Build
           tag: div
         attrs:
@@ -1196,6 +1326,36 @@ root:
           href: /orgs
           icon: building
           keywords: ''
+      - type: ui-command-item
+        props:
+          label: Operations
+          href: /ops
+          icon: settings
+          keywords: incident on-call restart rollback down broken health sre
+      - type: ui-command-item
+        props:
+          label: Search logs
+          href: /ops/logs
+          icon: search
+          keywords: logs errors grep
+      - type: ui-command-item
+        props:
+          label: Runbooks
+          href: /runbooks
+          icon: settings
+          keywords: scripts run procedures
+      - type: ui-command-item
+        props:
+          label: Timeline
+          href: /timeline
+          icon: settings
+          keywords: changes history audit who deployed
+      - type: ui-command-item
+        props:
+          label: Alerts
+          href: /alerts
+          icon: settings
+          keywords: slack webhook notify
       - type: ui-command-item
         props:
           label: Manage

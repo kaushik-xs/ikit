@@ -1,0 +1,187 @@
+# One runbook: a script of the org as a form. Its params are fields (blank keeps where the
+# header says the value comes from); Preview shows what it would run with, Run does that and
+# then runs it. Data: org, name, description, runsOn, interpreter, csv, timeout, params
+# [{ name, source, secret, required }], paramCount, workloads, fromOptions, first, history
+# [{ workload, result, exit, by, when, error, output }], crumbs.
+version: 1
+state:
+  wl: "{{ first }}"
+  from: ''
+  args: ''
+  p0: ''
+  p1: ''
+  p2: ''
+  p3: ''
+  p4: ''
+  p5: ''
+  p6: ''
+  p7: ''
+  p8: ''
+  p9: ''
+  p10: ''
+  p11: ''
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: element
+      style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: head-text, with: { title: "{{ name }}", text: "{{ description != '' ? description : 'A script of the org.' }}" } } }
+        - { type: ui-button, props: { label: Edit the script, variant: outline, href: "/scripts/edit?org={{ org }}&name={{ name }}" } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-card
+          props: { title: Run it }
+          children:
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - type: if
+                  props: { when: "{{ workloads.length == 0 }}" }
+                  children:
+                    - { type: ui-alert, props: { title: No environments in this org, description: "A runbook runs against an environment. Create one first." } }
+                - type: ui-field
+                  props: { label: Against, description: "{{ 'Runs on ' + runsOn + (csv ? '; gets a CSV built from the services' : '') }}" }
+                  children: [ { type: ui-select, props: { options: "{{ workloads }}", bind: wl } } ]
+                - type: if
+                  props: { when: "{{ paramCount > 0 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[0].name + (params[0].secret ? ' (secret)' : '') }}", description: "{{ params[0].secret ? 'From ' + params[0].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[0].source != '' ? params[0].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p0, placeholder: "{{ params[0].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[0].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 1 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[1].name + (params[1].secret ? ' (secret)' : '') }}", description: "{{ params[1].secret ? 'From ' + params[1].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[1].source != '' ? params[1].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p1, placeholder: "{{ params[1].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[1].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 2 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[2].name + (params[2].secret ? ' (secret)' : '') }}", description: "{{ params[2].secret ? 'From ' + params[2].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[2].source != '' ? params[2].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p2, placeholder: "{{ params[2].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[2].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 3 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[3].name + (params[3].secret ? ' (secret)' : '') }}", description: "{{ params[3].secret ? 'From ' + params[3].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[3].source != '' ? params[3].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p3, placeholder: "{{ params[3].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[3].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 4 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[4].name + (params[4].secret ? ' (secret)' : '') }}", description: "{{ params[4].secret ? 'From ' + params[4].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[4].source != '' ? params[4].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p4, placeholder: "{{ params[4].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[4].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 5 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[5].name + (params[5].secret ? ' (secret)' : '') }}", description: "{{ params[5].secret ? 'From ' + params[5].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[5].source != '' ? params[5].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p5, placeholder: "{{ params[5].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[5].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 6 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[6].name + (params[6].secret ? ' (secret)' : '') }}", description: "{{ params[6].secret ? 'From ' + params[6].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[6].source != '' ? params[6].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p6, placeholder: "{{ params[6].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[6].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 7 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[7].name + (params[7].secret ? ' (secret)' : '') }}", description: "{{ params[7].secret ? 'From ' + params[7].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[7].source != '' ? params[7].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p7, placeholder: "{{ params[7].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[7].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 8 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[8].name + (params[8].secret ? ' (secret)' : '') }}", description: "{{ params[8].secret ? 'From ' + params[8].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[8].source != '' ? params[8].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p8, placeholder: "{{ params[8].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[8].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 9 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[9].name + (params[9].secret ? ' (secret)' : '') }}", description: "{{ params[9].secret ? 'From ' + params[9].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[9].source != '' ? params[9].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p9, placeholder: "{{ params[9].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[9].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 10 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[10].name + (params[10].secret ? ' (secret)' : '') }}", description: "{{ params[10].secret ? 'From ' + params[10].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[10].source != '' ? params[10].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p10, placeholder: "{{ params[10].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[10].secret }}" } }
+                - type: if
+                  props: { when: "{{ paramCount > 11 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ params[11].name + (params[11].secret ? ' (secret)' : '') }}", description: "{{ params[11].secret ? 'From ' + params[11].source + '; secrets come from ikit, not this form.' : 'Default: ' + (params[11].source != '' ? params[11].source : 'none') }}" }
+                      children:
+                        - { type: ui-input, props: { bind: p11, placeholder: "{{ params[11].secret ? '••••••' : 'blank: the default' }}", disabled: "{{ params[11].secret }}" } }
+                - type: ui-field
+                  props: { label: Reading from. values of (optional), description: "A second environment, e.g. prod when copying its data into dev" }
+                  children: [ { type: ui-select, props: { options: "{{ fromOptions }}", bind: from } } ]
+                - type: ui-field
+                  props: { label: Arguments (optional), description: Passed to the script after its own }
+                  children: [ { type: ui-input, props: { bind: args } } ]
+                - type: element
+                  style: { display: flex, gap: 8, justify-content: flex-end }
+                  children:
+                    - type: ui-button
+                      props: { label: Preview, variant: outline, disabled: "{{ wl == '' }}" }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/runbooks, body: { org: "{{ org }}", name: "{{ name }}", wl: "{{ wl }}", from: "{{ from }}", args: "{{ args }}", values: ["{{ p0 }}", "{{ p1 }}", "{{ p2 }}", "{{ p3 }}", "{{ p4 }}", "{{ p5 }}", "{{ p6 }}", "{{ p7 }}", "{{ p8 }}", "{{ p9 }}", "{{ p10 }}", "{{ p11 }}"], dry: true }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                    - type: ui-button
+                      props: { label: Run…, disabled: "{{ wl == '' }}" }
+                      attrs: { command: show-modal, commandfor: run-confirm }
+        - type: ui-card
+          props: { title: About it }
+          children:
+            - type: ui-description-list
+              children:
+                - { type: ui-description-item, props: { label: Runs on, value: "{{ runsOn }}" } }
+                - { type: ui-description-item, props: { label: Language, value: "{{ interpreter }}" } }
+                - { type: ui-description-item, props: { label: Stops after, value: "{{ timeout ? timeout + ' s' : '600 s' }}" } }
+                - { type: ui-description-item, props: { label: Runs so far, value: "{{ history.length }}" } }
+    - type: ui-card
+      props: { title: History }
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ history }}", rowKey: id, pageSize: 10, title: History, emptyText: "It hasn't run yet." }
+          children:
+            - type: ui-data-table-column
+              props: { field: result, label: Result, filter: select, width: 120 }
+              children: [ { type: ui-status-badge, props: { status: "{{ row.result }}", tones: { Ok: success, Failed: danger } } } ]
+            - { type: ui-data-table-column, props: { field: workload, label: Environment, filter: select } }
+            - { type: ui-data-table-column, props: { field: by, label: Started } }
+            - { type: ui-data-table-column, props: { field: when, label: When } }
+            - { type: ui-data-table-column, props: { field: error, label: Error } }
+            - type: ui-data-table-detail
+              children:
+                - { type: ui-code-block, props: { code: "{{ row.output != '' ? row.output : '(no output kept)' }}", language: text, title: Output (the end) } }
+    - type: ui-dialog
+      props: { id: run-confirm, title: "{{ 'Run ' + name + ' on ' + wl + '?' }}", description: "It first shows what it will run with (in the job's log), then runs. Its result is kept in the history." }
+      children:
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: Run it }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/runbooks, body: { org: "{{ org }}", name: "{{ name }}", wl: "{{ wl }}", from: "{{ from }}", args: "{{ args }}", values: ["{{ p0 }}", "{{ p1 }}", "{{ p2 }}", "{{ p3 }}", "{{ p4 }}", "{{ p5 }}", "{{ p6 }}", "{{ p7 }}", "{{ p8 }}", "{{ p9 }}", "{{ p10 }}", "{{ p11 }}"], dry: false }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

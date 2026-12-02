@@ -425,6 +425,45 @@ fn print_containers(containers: &[ContainerStatus]) {
 
 /// `docker compose logs` on the workload's target, with the terminal attached so
 /// `--follow` streams until Ctrl-C. Exits with compose's status.
+/// `ikit restart`: `docker compose restart` on the target, for all services or these.
+pub async fn restart(ctx: &Ctx, services: &[String]) -> anyhow::Result<()> {
+    let (app, wl) = workload(ctx).await?;
+    let known: Vec<String> = app
+        .services_list(&wl)
+        .await?
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    if let Some(s) = services.iter().find(|s| !known.contains(s)) {
+        anyhow::bail!(
+            "{wl} has no service `{s}` (its services: {})",
+            known.join(", ")
+        );
+    }
+    let mut args = vec!["restart"];
+    args.extend(services.iter().map(String::as_str));
+    let (program, argv) = app.compose_command(&wl, &args).await?;
+    let status = tokio::process::Command::new(&program)
+        .args(&argv)
+        .status()
+        .await
+        .map_err(|e| anyhow::anyhow!("running {program}: {e}"))?;
+    if !status.success() {
+        anyhow::bail!("docker compose restart failed on {wl}'s target");
+    }
+    if ctx.output == crate::output::Output::Json {
+        return crate::output::print_json(
+            &serde_json::json!({ "workload": wl, "restarted": services }),
+        );
+    }
+    if services.is_empty() {
+        println!("Restarted every container of {wl}.");
+    } else {
+        println!("Restarted {} in {wl}.", services.join(", "));
+    }
+    Ok(())
+}
+
 pub async fn logs(
     ctx: &Ctx,
     services: &[String],

@@ -228,7 +228,11 @@ impl Command {
                     | BackendCmd::Unbind { .. },
                 ) => Write,
             },
-            Command::Render | Command::Plan | Command::Status { .. } | Command::Logs { .. } => Read,
+            Command::Render
+            | Command::Plan
+            | Command::Status { .. }
+            | Command::Logs { .. }
+            | Command::Restart { .. } => Read,
             Command::Apply { .. } | Command::Destroy { .. } | Command::Up(_) => Write,
         }
     }
