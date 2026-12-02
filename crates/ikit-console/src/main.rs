@@ -299,6 +299,11 @@ async fn page(app: &App, screen: &str, nav: &str, title: &str, data: Result<Json
             .collect();
         d.insert("orgLabel".into(), json!(label));
         d.insert("orgInitial".into(), json!(initial));
+        // No org yet: the menu items that need one are greyed out, saying so.
+        d.insert(
+            "noOrg".into(),
+            json!(orgs.as_array().is_none_or(|a| a.is_empty())),
+        );
     }
     app.ui.page(screen, nav, title, data).await
 }

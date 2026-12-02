@@ -110,3 +110,5 @@ html.k-mini .k-fold svg{transform:rotate(180deg)}
 /* Home as a dashboard: tiles to drag and resize */
 .k-dash-bar{display:flex;align-items:center;gap:12px;justify-content:space-between;font-size:12.5px}
 .k-tile-bar{display:flex;gap:10px;align-items:center;justify-content:flex-end;font-size:12px;color:#8aa0b5;margin-top:-4px}.k-tile-bar .r{margin-left:0}
+/* Menu items that need an org, while there is none: greyed out; the tooltip says why. */
+.k-side a.off{color:#5d7286;cursor:not-allowed}.k-side a.off svg{color:#46596b}.k-side a.off:hover{background:transparent}

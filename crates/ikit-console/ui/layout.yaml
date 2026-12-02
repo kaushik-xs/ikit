@@ -685,9 +685,10 @@ root:
         attrs:
           href: /ops
           title: Operations
-          data-tip: "Operations: every service, worst first; restart, roll back, logs"
+          data-tip: '{{ noOrg ? ''Operations needs an org: create one first (Orgs, or + Create)'' : ''Operations: every service, worst first; restart, roll back, logs'' }}'
           aria-current: '{{ nav == ''ops'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''ops'' ? ''on'' : '''' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''ops'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -717,9 +718,10 @@ root:
         attrs:
           href: /runbooks
           title: Runbooks
-          data-tip: "Runbooks: the org's scripts as forms; preview, then run"
+          data-tip: '{{ noOrg ? ''Runbooks needs an org: create one first (Orgs, or + Create)'' : ''Runbooks: the org’s scripts as forms; preview, then run'' }}'
           aria-current: '{{ nav == ''runbooks'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''runbooks'' ? ''on'' : '''' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''runbooks'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -749,9 +751,10 @@ root:
         attrs:
           href: /timeline
           title: Timeline
-          data-tip: "Timeline: what changed, when, and who did it"
+          data-tip: '{{ noOrg ? ''Timeline needs an org: create one first (Orgs, or + Create)'' : ''Timeline: what changed, when, and who did it'' }}'
           aria-current: '{{ nav == ''timeline'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''timeline'' ? ''on'' : '''' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''timeline'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -819,9 +822,10 @@ root:
         attrs:
           href: /workloads
           title: Environments
-          data-tip: "Environments: every workload, its services, secrets and settings"
+          data-tip: '{{ noOrg ? ''Environments needs an org: create one first (Orgs, or + Create)'' : ''Environments: every workload, its services, secrets and settings'' }}'
           aria-current: '{{ nav == ''workloads'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''workloads'' ? ''on'' : '''' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''workloads'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -855,9 +859,10 @@ root:
         attrs:
           href: /registry
           title: Services
-          data-tip: "Services: the registry of what can run, with versions"
+          data-tip: '{{ noOrg ? ''Services needs an org: create one first (Orgs, or + Create)'' : ''Services: the registry of what can run, with versions'' }}'
           aria-current: '{{ nav == ''registry'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''registry'' ? ''on'' : '''' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''registry'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -887,9 +892,10 @@ root:
         attrs:
           href: /targets
           title: Targets
-          data-tip: "Targets: the machines workloads run on"
+          data-tip: '{{ noOrg ? ''Targets needs an org: create one first (Orgs, or + Create)'' : ''Targets: the machines workloads run on'' }}'
           aria-current: '{{ nav == ''targets'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''targets'' ? ''on'' : '''' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''targets'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -961,9 +967,10 @@ root:
         attrs:
           href: /manage/backups
           title: Backups
-          data-tip: "Backups: back up, restore and prune databases"
+          data-tip: '{{ noOrg ? ''Backups needs an org: create one first (Orgs, or + Create)'' : ''Backups: back up, restore and prune databases'' }}'
           aria-current: '{{ nav == ''backups'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''backups'' ? ''on'' : '''' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''backups'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -993,9 +1000,10 @@ root:
         attrs:
           href: /manage/scripts
           title: Scripts
-          data-tip: "Scripts: edit the org's script library"
+          data-tip: '{{ noOrg ? ''Scripts needs an org: create one first (Orgs, or + Create)'' : ''Scripts: edit the org’s script library'' }}'
           aria-current: '{{ nav == ''scripts'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''scripts'' ? ''on'' : '''' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''scripts'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
