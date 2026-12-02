@@ -544,7 +544,15 @@ async fn server_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
 }
 
 /// Asks a launch to stop, then undoes what it made.
-async fn job_stop(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
+async fn job_stop(
+    State(app): State<Shared>,
+    AxPath(id): AxPath<u64>,
+    body: Option<AxJson<environment::RemoveOpts>>,
+) -> Response {
+    let opts = body.map(|AxJson(o)| o).unwrap_or_default();
+    if let Err(e) = opts.check() {
+        return bad(e);
+    }
     let Some(job) = app.jobs.get(id) else {
         return bad("no such job");
     };
@@ -564,7 +572,7 @@ async fn job_stop(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Respons
         {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         }
-        let _ = clean_up(&app2, id);
+        let _ = clean_up(&app2, id, opts);
     });
     AxJson(json!({ "ok": true })).into_response()
 }
@@ -809,9 +817,18 @@ async fn job_page(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Respons
         Some(job) if job.kind == "launch" => {
             let can = app.news.lock().unwrap().contains_key(&id);
             let v = environment::view(&job, can).await;
-            page(&app, "build", "new", &job.title, Ok(json!({ "job": v }))).await
+            let storages = job_storages(&job).await;
+            page(
+                &app,
+                "build",
+                "new",
+                &job.title,
+                Ok(json!({ "job": v, "storages": storages })),
+            )
+            .await
         }
         Some(job) => {
+            let storages = job_storages(&job).await;
             let org = pages::current_org().await;
             let crumbs =
                 json!([{ "label": "Jobs", "href": "/jobs" }, { "label": format!("#{}", job.id) }]);
@@ -820,12 +837,19 @@ async fn job_page(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Respons
                 "job",
                 "jobs",
                 &job.title.clone(),
-                Ok(json!({ "job": job_view(&job), "org": org, "crumbs": crumbs })),
+                Ok(json!({ "job": job_view(&job), "org": org, "crumbs": crumbs, "storages": storages })),
             )
             .await
         }
         None => lost(&app, "That activity isn't kept any more.").await,
     }
+}
+
+/// Where an undo could back up the databases of the workloads `job` made (their org's
+/// storages). Empty when it made none.
+async fn job_storages(job: &jobs::Job) -> Json {
+    let made = environment::created(job);
+    pages::storage_names(made.first().map_or("", |(org, _)| org.as_str())).await
 }
 
 /// A job as a read-only link sees it: the log of one that shows a secret is hidden.
@@ -1346,12 +1370,21 @@ struct WlAction {
     confirm: String,
     #[serde(default)]
     resources: bool,
+    /// Back up the databases to this storage before destroying their volumes. Empty: don't.
+    #[serde(default)]
+    storage: String,
 }
 
 async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>) -> Response {
     if !name_ok(&b.org) || !name_ok(&b.wl) {
         return bad("no such workload");
     }
+    if !b.storage.is_empty() && !name_ok(&b.storage) {
+        return bad("no such storage");
+    }
+    // Only data that's about to be deleted is backed up: a destroy that keeps the volumes
+    // loses nothing.
+    let backup = !b.storage.is_empty() && (b.action == "remove" || b.volumes);
     let (title, steps): (String, Vec<&str>) = match b.action.as_str() {
         "plan" => (format!("Plan {}", b.wl), vec!["Plan"]),
         "apply" => (format!("Deploy {}", b.wl), vec!["Plan", "Apply", "Status"]),
@@ -1365,13 +1398,21 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
             if b.confirm != b.wl {
                 return bad(format!("type the workload's name ({}) to confirm", b.wl));
             }
-            (format!("Destroy {}", b.wl), vec!["Destroy"])
+            let mut steps = vec!["Destroy"];
+            if backup {
+                steps.insert(0, "Back up");
+            }
+            (format!("Destroy {}", b.wl), steps)
         }
         "remove" => {
             if b.confirm != b.wl {
                 return bad(format!("type the workload's name ({}) to confirm", b.wl));
             }
-            (format!("Remove {}", b.wl), vec!["Destroy", "Remove"])
+            let mut steps = vec!["Destroy", "Remove"];
+            if backup {
+                steps.insert(0, "Back up");
+            }
+            (format!("Remove {}", b.wl), steps)
         }
         _ => return bad("unknown action"),
     };
@@ -1428,6 +1469,10 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
                     run(&["hook", "run"]).await?;
                 }
                 "destroy" => {
+                    if backup {
+                        ctx.step("Back up");
+                        environment::backup(&ctx, &b.org, &b.wl, &b.storage).await?;
+                    }
                     ctx.step("Destroy");
                     if b.volumes {
                         run(&["destroy", "--volumes", "-y"]).await?;
@@ -1436,17 +1481,15 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
                     }
                 }
                 "remove" => {
+                    if backup {
+                        ctx.step("Back up");
+                        environment::backup(&ctx, &b.org, &b.wl, &b.storage).await?;
+                    }
                     ctx.step("Destroy");
                     // If this fails, removing the workload would orphan its containers.
                     run(&["destroy", "--volumes", "-y"]).await?;
                     ctx.step("Remove");
-                    let mut a = vec!["--org", b.org.as_str(), "wl", "rm", b.wl.as_str(), "-y"];
-                    a.push(if b.resources {
-                        "--delete-resources"
-                    } else {
-                        "--keep-resources"
-                    });
-                    ctx.ikit(&a).await?;
+                    environment::forget(&ctx, &b.org, &b.wl, b.resources).await?;
                     ctx.link("Workloads", "/workloads");
                 }
                 _ => bail!("unknown action"),
@@ -2649,16 +2692,24 @@ async fn delete_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
     started(id)
 }
 
-/// Undoes a failed launch: destroys the workloads it created (with their volumes) and
-/// removes them with the buckets and queues ikit made for them.
-async fn job_cleanup(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
-    match clean_up(&app, id) {
+/// Undoes a failed launch: backs up their databases if asked, destroys the workloads it
+/// created (with their volumes) and removes them, with or without their buckets and queues.
+async fn job_cleanup(
+    State(app): State<Shared>,
+    AxPath(id): AxPath<u64>,
+    body: Option<AxJson<environment::RemoveOpts>>,
+) -> Response {
+    let opts = body.map(|AxJson(o)| o).unwrap_or_default();
+    if let Err(e) = opts.check() {
+        return bad(e);
+    }
+    match clean_up(&app, id, opts) {
         Ok(new) => started(new),
         Err(e) => bad(e),
     }
 }
 
-fn clean_up(app: &App, id: u64) -> Result<u64> {
+fn clean_up(app: &App, id: u64, opts: environment::RemoveOpts) -> Result<u64> {
     let Some(job) = app.jobs.get(id) else {
         bail!("no such job")
     };
@@ -2673,10 +2724,11 @@ fn clean_up(app: &App, id: u64) -> Result<u64> {
         bail!("this job created no workloads");
     }
     let jobs = app.jobs.clone();
-    let steps: Vec<String> = created
-        .iter()
-        .rev()
-        .map(|(_, w)| format!("Remove {w}"))
+    let backup = !opts.storage.is_empty();
+    let steps: Vec<String> = backup
+        .then(|| "Back up".to_string())
+        .into_iter()
+        .chain(created.iter().rev().map(|(_, w)| format!("Remove {w}")))
         .collect();
     let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
     Ok(app.jobs.start(
@@ -2686,9 +2738,20 @@ fn clean_up(app: &App, id: u64) -> Result<u64> {
         &step_refs,
         move |ctx| async move {
             jobs.mark_cleaned(id, ctx.id());
+            // Every backup before any destroy: one that can't be taken leaves them all as
+            // they were.
+            if backup {
+                ctx.step("Back up");
+                for (org, wl) in created.iter().rev() {
+                    if let Err(e) = environment::backup(&ctx, org, wl, &opts.storage).await {
+                        jobs.unmark_cleaned(id);
+                        return Err(e);
+                    }
+                }
+            }
             for (org, wl) in created.iter().rev() {
                 ctx.step(&format!("Remove {wl}"));
-                if let Err(e) = environment::remove(&ctx, org, wl).await {
+                if let Err(e) = environment::remove(&ctx, org, wl, opts.resources).await {
                     jobs.unmark_cleaned(id);
                     return Err(e);
                 }

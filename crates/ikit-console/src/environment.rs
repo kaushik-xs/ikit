@@ -1088,8 +1088,11 @@ pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> R
     }
     ctx.step("Get ready");
     ctx.meta_push("environment", json!(n.name.trim()));
+    // Trying a failed launch again (Retry, which asks nothing) replaces the workloads it made.
+    // Their buckets and queues were made by that same launch, so they go too, or every try
+    // would leave a set behind. No backup: undoing it with choices is what Undo is for.
     for (org, wl) in undo.iter().rev() {
-        remove(&ctx, org, wl).await?;
+        remove(&ctx, org, wl, true).await?;
     }
     let fresh = n.org.is_empty() || !n.new_org.trim().is_empty();
     let org = if fresh {
@@ -1204,15 +1207,107 @@ pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> R
     launch::run(ctx, req).await
 }
 
-/// Destroys a workload with its volumes and removes it with its buckets and queues.
-pub async fn remove(ctx: &Ctx, org: &str, wl: &str) -> Result<()> {
+/// What a remove asks besides "are you sure": whether the buckets and queues go too, and
+/// whether the databases are backed up first.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, Hash)]
+#[serde(default)]
+pub struct RemoveOpts {
+    /// Delete the buckets and queues ikit created. Otherwise they stay at their backend and
+    /// ikit forgets them.
+    pub resources: bool,
+    /// Back up every database to this storage before anything is destroyed. Empty: no backup.
+    pub storage: String,
+}
+
+impl RemoveOpts {
+    /// Checks what came from a form; the error says what's wrong.
+    pub fn check(&self) -> std::result::Result<(), &'static str> {
+        if self.storage.is_empty() || name_ok(&self.storage) {
+            Ok(())
+        } else {
+            Err("no such storage")
+        }
+    }
+}
+
+/// Whether ikit can back up a service of this registry service (as `SqlEngine::detect`).
+pub fn is_database(registry_service: &str) -> bool {
+    matches!(
+        registry_service,
+        "postgres" | "postgresql" | "timescaledb" | "postgis" | "mysql" | "mariadb"
+    )
+}
+
+/// Backs up each database service of `wl` to `storage`. Asked for and not possible (ikit
+/// backs up only an applied workload) is an error like a backup that fails: either stops the
+/// job before anything is destroyed.
+pub async fn backup(ctx: &Ctx, org: &str, wl: &str, storage: &str) -> Result<()> {
+    let show = ctx.ikit_json(&["--org", org, "wl", "show", wl]).await?;
+    let status = st(&show["status"]);
+    if status != "applied" {
+        bail!(
+            "{wl} is {status}, and ikit backs up only a deployed (applied) workload, so nothing was destroyed: deploy it first, or remove it without a backup"
+        );
+    }
+    let dbs: Vec<String> = show["services"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| is_database(s["registry_service"].as_str().unwrap_or("")))
+        .map(|s| st(&s["name"]))
+        .collect();
+    if dbs.is_empty() {
+        ctx.info(format!("{wl} has no databases to back up"));
+    }
+    for svc in &dbs {
+        ctx.ikit(&[
+            "--org",
+            org,
+            "--wl",
+            wl,
+            "backup",
+            "run",
+            svc,
+            "--storage",
+            storage,
+        ])
+        .await
+        .with_context(|| format!("backing up {svc} failed, so nothing was destroyed"))?;
+    }
+    Ok(())
+}
+
+/// Removes a workload's definition after it's destroyed, deleting or keeping its buckets and
+/// queues.
+pub async fn forget(ctx: &Ctx, org: &str, wl: &str, delete_resources: bool) -> Result<()> {
+    let policy = if delete_resources {
+        "--delete-resources"
+    } else {
+        "--keep-resources"
+    };
+    let r = ctx
+        .ikit(&["--org", org, "wl", "rm", wl, policy, "-y"])
+        .await;
+    if delete_resources {
+        // A bucket with objects in it can't be deleted, and the containers and volumes are
+        // gone by now: say how to finish.
+        r.context(format!(
+            "{wl} is destroyed but not removed: empty its buckets and remove it again, or remove it again keeping its buckets and queues"
+        ))?;
+    } else {
+        r?;
+    }
+    Ok(())
+}
+
+/// Destroys a workload with its volumes and removes it with or without its buckets and
+/// queues. Back up first ([`backup`]): every workload of a set before any is destroyed.
+pub async fn remove(ctx: &Ctx, org: &str, wl: &str, delete_resources: bool) -> Result<()> {
     // Never deployed is fine (destroy then does nothing). A destroy that fails is not: removing
     // the workload would leave its containers running with nothing to find them.
     ctx.ikit(&["--org", org, "--wl", wl, "destroy", "--volumes", "-y"])
         .await?;
-    ctx.ikit(&["--org", org, "wl", "rm", wl, "--delete-resources", "-y"])
-        .await?;
-    Ok(())
+    forget(ctx, org, wl, delete_resources).await
 }
 
 /// The workloads a job created and nothing has removed yet.
@@ -1688,6 +1783,41 @@ pub async fn connect(ctx: Ctx, org: String, app: String, pf: String) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remove_opts_keep_resources_and_skip_backup_unless_asked() {
+        let o: RemoveOpts = serde_json::from_value(json!({})).unwrap();
+        assert!(!o.resources);
+        assert!(o.storage.is_empty());
+        assert!(o.check().is_ok());
+        let o: RemoveOpts =
+            serde_json::from_value(json!({ "resources": true, "storage": "s3-backups" })).unwrap();
+        assert!(o.resources && o.check().is_ok());
+        for bad in ["--home=/tmp", "a b", "x;rm"] {
+            let o = RemoveOpts {
+                resources: false,
+                storage: bad.into(),
+            };
+            assert!(o.check().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn databases_are_what_ikit_backs_up() {
+        assert!(is_database("postgres"));
+        assert!(is_database("mariadb"));
+        assert!(!is_database("redis"));
+        assert!(!is_database("platform-gw"));
+    }
+
+    #[test]
+    fn backup_says_why_not() {
+        use crate::pages::backup_why;
+        assert_eq!(backup_why(1, true, false), "");
+        assert!(backup_why(0, true, false).contains("no databases"));
+        assert!(backup_why(1, false, false).contains("isn't deployed"));
+        assert!(backup_why(1, true, true).contains("storage"));
+    }
 
     #[test]
     fn env_names_as_ikit_takes_them() {

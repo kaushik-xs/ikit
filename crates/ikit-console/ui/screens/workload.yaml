@@ -2,7 +2,9 @@
 # Settings tabs.
 # Data: org, crumbs, wl { name, env, target, status, created, updated }, summary [{ label,
 #       value }], services, running, serviceCount, ports [{ id, service, address, container,
-#       scope }], secrets, hooks, routes, runs, activity (console jobs about it).
+#       scope }], secrets, hooks, routes, runs, activity (console jobs about it),
+#       storages { names, options } (where "back up first" can write), databases (how many
+#       services ikit can back up), backupWhy (why it can't, or empty), needStorage.
 version: 1
 state:
   tab: summary
@@ -10,9 +12,28 @@ state:
   volumes: false
   removeConfirm: ""
   removeResources: false
+  backupTo: ""
   revealed: null
   revealedId: ""
 fragments:
+  # "Back up the databases first": a storage to pick, or why there's nothing to pick.
+  backup-pick:
+    type: ui-field
+    props: { label: Back up first }
+    children:
+      - type: if
+        props: { when: "{{ backupWhy == '' }}" }
+        children:
+          - { type: ui-select, props: { bind: backupTo, options: "{{ storages.options }}" } }
+          - { type: text, props: { value: "Dumps each of its {{ databases }} database service(s) before anything is deleted; if a backup fails, nothing is destroyed. Covers databases only, not what's in its buckets." }, style: { font-size: 12, color: $color.muted } }
+      - type: if
+        props: { when: "{{ backupWhy != '' }}" }
+        children:
+          - { type: text, props: { value: "{{ backupWhy }}" }, style: { font-size: 12, color: $color.muted } }
+      - type: if
+        props: { when: "{{ needStorage }}" }
+        children:
+          - { type: ui-button, props: { label: Add a storage, href: /manage/storage, variant: link, size: sm }, style: { padding: 0 } }
   act:
     type: ui-button
     props: { label: "{{ label }}", icon: "{{ icon }}", variant: "{{ variant }}", size: sm }
@@ -302,6 +323,9 @@ root:
                       props: { gap: 12 }
                       children:
                         - { type: ui-switch, props: { bind: volumes, label: "Also delete its volumes (databases and other data). This can't be undone." } }
+                        - type: if
+                          props: { when: "{{ volumes }}" }
+                          children: [ { type: include, props: { name: backup-pick } } ]
                         - type: ui-field
                           props: { label: "Type {{ wl.name }} to confirm" }
                           children: [ { type: ui-input, props: { bind: confirm } } ]
@@ -311,7 +335,7 @@ root:
                               props: { label: Destroy, variant: destructive, disabled: "{{ confirm != wl.name }}" }
                               on:
                                 click:
-                                  - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: destroy, confirm: "{{ confirm }}", volumes: "{{ volumes }}" }, into: resp }
+                                  - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: destroy, confirm: "{{ confirm }}", volumes: "{{ volumes }}", storage: "{{ volumes ? backupTo : '' }}" }, into: resp }
                                   - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                 - type: ui-card
                   props: { title: Remove workload, description: "Destroys it with its volumes, then deletes its definition from the org. Its name isn't reused." }
@@ -320,7 +344,15 @@ root:
                     - type: stack
                       props: { gap: 12 }
                       children:
-                        - { type: ui-switch, props: { bind: removeResources, label: "Also delete the buckets and queues ikit created for it (buckets must be empty)" } }
+                        - type: ui-field
+                          props: { label: Its buckets and queues }
+                          children:
+                            - { type: ui-switch, props: { bind: removeResources, label: "Delete the buckets and queues ikit created for it. Off: they stay where they are and ikit forgets them." } }
+                            - type: if
+                              props: { when: "{{ removeResources }}" }
+                              children:
+                                - { type: text, props: { value: "A bucket must be empty to be deleted, and backups don't copy what's in them: save anything you need from them first." }, style: { font-size: 12, color: $color.muted } }
+                        - { type: include, props: { name: backup-pick } }
                         - type: ui-field
                           props: { label: "Type {{ wl.name }} to confirm" }
                           children: [ { type: ui-input, props: { bind: removeConfirm } } ]
@@ -330,5 +362,5 @@ root:
                               props: { label: Remove workload, variant: destructive, disabled: "{{ removeConfirm != wl.name }}" }
                               on:
                                 click:
-                                  - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: remove, confirm: "{{ removeConfirm }}", resources: "{{ removeResources }}" }, into: resp }
+                                  - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: remove, confirm: "{{ removeConfirm }}", resources: "{{ removeResources }}", storage: "{{ backupTo }}" }, into: resp }
                                   - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

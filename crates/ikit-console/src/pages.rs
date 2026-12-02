@@ -349,6 +349,42 @@ fn publish_scope(bind: &str) -> &'static str {
     }
 }
 
+/// Why a remove can't back the workload up first; empty when it can. Backups dump the
+/// running databases, so only an applied workload with a database and a storage to write to
+/// can.
+pub fn backup_why(databases: usize, deployed: bool, no_storage: bool) -> &'static str {
+    if databases == 0 {
+        "Nothing to back up: it runs no databases."
+    } else if !deployed {
+        "Nothing to back up: it isn't deployed, so its databases aren't running."
+    } else if no_storage {
+        "No backup storage in this org yet: add one to back up first."
+    } else {
+        ""
+    }
+}
+
+/// The org's backup storages, as choices for "back up first": no backup, then each one.
+pub async fn storage_names(org: &str) -> Json {
+    let list = if org.is_empty() {
+        json!([])
+    } else {
+        json_or(&["--org", org, "storage", "list"], json!([])).await
+    };
+    let names: Vec<String> = arr(&list)
+        .iter()
+        .map(|s| st(&s["name"]))
+        .filter(|n| !n.is_empty())
+        .collect();
+    let mut opts = vec![json!({ "value": "", "label": "Don't back up" })];
+    opts.extend(
+        names
+            .iter()
+            .map(|n| json!({ "value": n, "label": format!("Back up to {n}") })),
+    );
+    json!({ "names": names, "options": opts })
+}
+
 pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<Json> {
     let orgs = orgs_list().await?;
     let org = match wanted {
@@ -384,6 +420,14 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         )
     };
     let show = show?;
+    let storages = storage_names(&org).await;
+    let databases = arr(&show["services"])
+        .iter()
+        .filter(|s| crate::environment::is_database(s["registry_service"].as_str().unwrap_or("")))
+        .count();
+    let deployed = show["status"] == "applied";
+    let no_storage = storages["names"].as_array().is_none_or(Vec::is_empty);
+    let backup_why = backup_why(databases, deployed, no_storage);
     let containers = arr(&status["containers"]);
     let services: Vec<Json> = arr(&show["services"])
         .iter()
@@ -516,6 +560,10 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
             "created": ago(&st(&show["created_at"])),
             "updated": ago(&st(&show["updated_at"])),
         },
+        "storages": storages,
+        "databases": databases,
+        "backupWhy": backup_why,
+        "needStorage": databases > 0 && deployed && no_storage,
         "services": services,
         "running": running,
         "serviceCount": services.len(),

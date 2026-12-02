@@ -1,11 +1,14 @@
 # One job, live: polls /api/jobs/<id> every second until it's done.
 # Data: crumbs, org, job (src/jobs.rs Job::view): id, title, status, statusLabel, done, progress,
 #       steps [{ label, status }], lines [{ time, level, text }], links [{ label, href }],
-#       factList [{ label, value }], error, started, finished.
+#       factList [{ label, value }], error, started, finished. storages { names, options }:
+#       where Clean up can back their databases up first.
 version: 1
 state:
   job: "{{ job }}"
   live: connecting
+  cleanResources: true
+  cleanBackup: ""
 root:
   type: stack
   props: { gap: 16 }
@@ -36,16 +39,32 @@ root:
                 - type: if
                   props: { when: "{{ job.canCleanUp }}" }
                   children:
-                    - type: element
-                      style: { display: flex, gap: 10, align-items: center, flex-wrap: wrap, margin-top: 10 }
+                    - type: stack
+                      props: { gap: 10 }
+                      style: { margin-top: 10 }
                       children:
-                        - type: ui-button
-                          props: { label: "Clean up: remove the {{ job.createdCount }} workload(s) it created", variant: outline, size: sm }
-                          on:
-                            click:
-                              - { action: submit, endpoint: "/api/jobs/{{ job.id }}/cleanup", body: {}, into: resp }
-                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
-                        - { type: text, props: { value: "Destroys them with their volumes and deletes their buckets and queues." }, style: { font-size: 12, color: $color.muted } }
+                        - { type: text, props: { value: "Destroys the {{ job.createdCount }} workload(s) it created, with their volumes, and removes them." }, style: { font-size: 12, color: $color.muted } }
+                        - { type: ui-switch, props: { bind: cleanResources, label: "Delete their buckets and queues too (off keeps them, and ikit forgets them)" } }
+                        - type: if
+                          props: { when: "{{ storages.names.length > 0 }}" }
+                          children:
+                            - type: ui-field
+                              props: { label: Back up their databases first }
+                              children:
+                                - { type: ui-select, props: { bind: cleanBackup, options: "{{ storages.options }}" } }
+                                - { type: text, props: { value: "Every one is backed up before any is destroyed. A backup needs them deployed; if one can't be taken, nothing is removed." }, style: { font-size: 12, color: $color.muted } }
+                        - type: if
+                          props: { when: "{{ storages.names.length == 0 }}" }
+                          children:
+                            - { type: text, props: { value: "No backup storage in this org, so their databases can't be backed up first." }, style: { font-size: 12, color: $color.muted } }
+                        - type: element
+                          children:
+                            - type: ui-button
+                              props: { label: "Clean up: remove the {{ job.createdCount }} workload(s) it created", variant: outline, size: sm }
+                              on:
+                                click:
+                                  - { action: submit, endpoint: "/api/jobs/{{ job.id }}/cleanup", body: { resources: "{{ cleanResources }}", storage: "{{ cleanBackup }}" }, into: resp }
+                                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                 - type: if
                   props: { when: "{{ job.cleanedBy }}" }
                   children:
