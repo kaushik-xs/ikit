@@ -44,13 +44,42 @@ fn default_bridge() -> String {
     "172.17.0.1".into()
 }
 fn default_tenant() -> String {
-    "siemens_energy".into()
+    recipe_defaults(&deploy_dir()).tenant
 }
 fn default_tenant_name() -> String {
-    "Siemens Energy".into()
+    recipe_defaults(&deploy_dir()).tenant_name
 }
 fn default_logo() -> String {
-    "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f2/Siemens_Energy_logo.svg/1280px-Siemens_Energy_logo.svg.png".into()
+    recipe_defaults(&deploy_dir()).logo_url
+}
+
+/// What the recipe (`<deploy>/recipe.yaml`) answers by default for the first tenant: the
+/// same values `ikit up` and `env-up.sh` use. Empty when the recipe or an answer is missing.
+#[derive(Debug, Default, PartialEq)]
+pub struct RecipeDefaults {
+    pub tenant: String,
+    pub tenant_name: String,
+    pub logo_url: String,
+}
+
+pub fn recipe_defaults(deploy: &std::path::Path) -> RecipeDefaults {
+    let Ok(text) = std::fs::read_to_string(deploy.join("recipe.yaml")) else {
+        return RecipeDefaults::default();
+    };
+    let v: serde_json::Value = serde_yaml_ng::from_str(&text).unwrap_or_default();
+    let ask = |name: &str| {
+        v["asks"]
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x["name"] == name))
+            .and_then(|x| x["default"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    RecipeDefaults {
+        tenant: ask("tenant"),
+        tenant_name: ask("tenant_name"),
+        logo_url: ask("logo_url"),
+    }
 }
 
 /// What the wizard sends. Strings may come as numbers from the form; [`num`] reads either.
@@ -262,6 +291,9 @@ impl Launch {
         // With domains, ikit reuses the password the org already holds.
         if self.smtp_pass.is_empty() && self.expose != "domains" {
             bail!("enter the SMTP password (authrs, common-services and message-flow send mail)");
+        }
+        if self.tenant.trim().is_empty() || self.tenant_name.trim().is_empty() {
+            bail!("enter the first tenant's id and name (the recipe has no default)");
         }
         if self.vapid_mode == "provide"
             && (self.vapid_public.trim().is_empty() || self.vapid_private.trim().is_empty())
@@ -1145,4 +1177,35 @@ fn dedup<'a>(items: &[&'a String]) -> Vec<&'a str> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tenant_defaults_come_from_the_recipe() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/regere");
+        let r = recipe_defaults(&repo);
+        assert!(!r.tenant.is_empty() && !r.tenant_name.is_empty() && !r.logo_url.is_empty());
+
+        let dir = std::env::temp_dir().join(format!("ikit-recipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.yaml"),
+            "asks:\n- {name: tenant, default: demo}\n- {name: tenant_name, default: Demo}\n",
+        )
+        .unwrap();
+        let r = recipe_defaults(&dir);
+        assert_eq!(
+            (
+                r.tenant.as_str(),
+                r.tenant_name.as_str(),
+                r.logo_url.as_str()
+            ),
+            ("demo", "Demo", "")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(recipe_defaults(&dir), RecipeDefaults::default());
+    }
 }

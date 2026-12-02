@@ -557,6 +557,7 @@ pub async fn launch(wanted: Option<&str>) -> Result<Json> {
         .and_then(|e| e.get(0))
         .cloned()
         .unwrap_or(json!("qa"));
+    let recipe = crate::launch::recipe_defaults(&deploy);
     let aws_profiles: Vec<String> = arr(&profiles)
         .iter()
         .filter(|p| p["kind"] == "aws")
@@ -573,6 +574,8 @@ pub async fn launch(wanted: Option<&str>) -> Result<Json> {
         "profiles": aws_profiles.join(", "),
         // The org's own aws profile, so the launch reuses it instead of adding a second one.
         "firstAwsProfile": aws_profiles.first().cloned().unwrap_or_default(),
+        // The recipe's first-tenant answers, as `ikit up` and env-up.sh use them.
+        "recipe": { "tenant": recipe.tenant, "tenantName": recipe.tenant_name, "logoUrl": recipe.logo_url },
         "registryFile": deploy.join("registry.yaml").to_string_lossy(),
         "scriptsDir": deploy.join("scripts").to_string_lossy(),
         "deployFound": deploy.join("registry.yaml").is_file(),
