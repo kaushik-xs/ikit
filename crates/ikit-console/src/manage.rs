@@ -81,6 +81,8 @@ pub struct Input {
     pub default: Option<Json>,
     pub env: Option<String>,
     pub ext: Option<String>,
+    /// Required once this other input (a switch, or any field) is set.
+    pub needed_with: Option<String>,
 }
 
 fn text_kind() -> String {
@@ -108,6 +110,18 @@ fn catalog() -> Result<Vec<Section>> {
                     s.id,
                     a.id
                 );
+            }
+            for i in &a.inputs {
+                if let Some(o) = &i.needed_with
+                    && !a.inputs.iter().any(|x| &x.name == o)
+                {
+                    bail!(
+                        "ui/tools.yaml: {}.{}: {} is needed_with {o}, which isn't an input",
+                        s.id,
+                        a.id,
+                        i.name
+                    );
+                }
             }
         }
     }
@@ -727,6 +741,25 @@ fn name_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
+/// Inputs needed only together with another one (`needed_with`): refused before the job
+/// starts rather than by ikit once it runs.
+fn check_needed_with(inputs: &[Input], input: &HashMap<String, Val>) -> Result<()> {
+    for i in inputs {
+        let Some(other) = &i.needed_with else {
+            continue;
+        };
+        let set = |n: &str| input.get(n).is_some_and(|v| !v.empty());
+        if set(other) && !set(&i.name) {
+            let with = inputs
+                .iter()
+                .find(|x| &x.name == other)
+                .map_or(other.as_str(), |x| &x.label);
+            bail!("{} is needed with {with}", i.label);
+        }
+    }
+    Ok(())
+}
+
 /// Checks a request and starts its job; the job's id.
 pub fn start(jobs: &Jobs, key: u64, req: Run) -> Result<u64> {
     let sec = section(&req.section)?;
@@ -820,6 +853,7 @@ pub fn start(jobs: &Jobs, key: u64, req: Run) -> Result<u64> {
         }
         input.insert(i.name.clone(), val);
     }
+    check_needed_with(&act.inputs, &input)?;
     let mut v = Vals {
         org: req.org.clone(),
         wl: req.wl.clone(),
@@ -1113,5 +1147,23 @@ mod tests {
         assert_eq!(col(1, "_key"), "core.assets");
         assert_eq!(col(1, "_backend"), "aws-s3 (env binding)");
         assert_eq!(col(2, "_backend"), "none bound");
+    }
+
+    #[test]
+    fn an_input_needed_with_a_switch() {
+        let inputs: Vec<Input> = serde_yaml_ng::from_str(
+            "- { name: keys, label: Per-service keys, kind: switch }\n- { name: boundary, label: Boundary, needed_with: keys }",
+        )
+        .unwrap();
+        let with = |keys: bool, boundary: &str| {
+            HashMap::from([
+                ("keys".to_string(), Val::Flag(keys)),
+                ("boundary".to_string(), Val::One(boundary.into())),
+            ])
+        };
+        let err = check_needed_with(&inputs, &with(true, "")).unwrap_err();
+        assert_eq!(err.to_string(), "Boundary is needed with Per-service keys");
+        assert!(check_needed_with(&inputs, &with(true, "arn:aws:iam::1:policy/b")).is_ok());
+        assert!(check_needed_with(&inputs, &with(false, "")).is_ok());
     }
 }

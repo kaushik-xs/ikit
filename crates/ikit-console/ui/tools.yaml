@@ -368,7 +368,7 @@ sections:
           - { name: region, label: Region }
           - { name: endpoint, label: Compatible server, placeholder: "http://minio.lan:9000" }
           - { name: keys, label: An IAM user and key per service (AWS), kind: switch }
-          - { name: boundary, label: Permissions boundary ARN }
+          - { name: boundary, label: Permissions boundary ARN, needed_with: keys, placeholder: "arn:aws:iam::<account>:policy/<boundary>", help: Needed with per-service keys; every IAM user ikit creates carries it }
       - { id: bind, label: Bind an env…, args: [res, backend, bind, "{env}", "{backends*}"], inputs: [{ name: env, label: Env, kind: select, source: envs, required: true }, { name: backends, label: Backends, kind: lines, required: true, help: One per API }] }
       - { id: unbind, label: Unbind an env…, args: [res, backend, unbind, "{env}", "{api}"], inputs: [{ name: env, label: Env, kind: select, source: envs, required: true }, { name: api, label: API, kind: select, options: [s3, sqs], required: true }] }
       - { id: show, label: Show, row: true, args: [res, backend, show, "{row}"] }
