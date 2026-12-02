@@ -146,6 +146,7 @@ impl Command {
                 ScriptCmd::List
                 | ScriptCmd::Show { .. }
                 | ScriptCmd::Export { .. }
+                | ScriptCmd::Versions { .. }
                 | ScriptCmd::History { .. }
                 | ScriptCmd::Run { dry_run: true, .. } => Read,
                 // A run is recorded (and locks its workload) like `hook run`.

@@ -109,6 +109,29 @@ pub async fn page(wanted: Option<&str>, name: Option<&str>, lang: Option<&str>) 
             let body = s["body"].as_str().unwrap_or("").to_string();
             let interp = s["interpreter"].as_str().unwrap_or("sh");
             let hooks: Vec<String> = hooks_using(&org, n).await;
+            // Saved versions, newest (the current one) first; older ikits have none.
+            let versions: Vec<Json> = ikit::json_or(&["--org", &org, "script", "versions", n, "--limit", "30"], json!([]))
+                .await
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let when = pages::ago(v["saved_at"].as_str().unwrap_or(""));
+                    let by = v["saved_by"].as_str().filter(|b| !b.is_empty()).unwrap_or("someone");
+                    json!({
+                        "id": v["id"],
+                        "current": i == 0,
+                        "label": if i == 0 { format!("Current · {when}") } else { format!("{when} · {by}") },
+                        "when": when,
+                        "by": by,
+                        "lines": v["body"].as_str().map_or(0, |b| b.lines().count()),
+                        "checksum": v["checksum"].as_str().unwrap_or("").chars().take(12).collect::<String>(),
+                        "body": v["body"],
+                    })
+                })
+                .collect();
             let m = d.as_object_mut().expect("object");
             m.insert("isNew".into(), json!(false));
             m.insert("name".into(), json!(n));
@@ -138,6 +161,7 @@ pub async fn page(wanted: Option<&str>, name: Option<&str>, lang: Option<&str>) 
                 ),
             );
             m.insert("hooks".into(), json!(hooks.join(", ")));
+            m.insert("versions".into(), json!(versions));
             m.insert(
                 "params".into(),
                 json!(
@@ -179,6 +203,7 @@ pub async fn page(wanted: Option<&str>, name: Option<&str>, lang: Option<&str>) 
             m.insert("source".into(), json!(""));
             m.insert("canWriteSource".into(), json!(false));
             m.insert("hooks".into(), json!(""));
+            m.insert("versions".into(), json!([]));
             m.insert("params".into(), json!([]));
         }
     }

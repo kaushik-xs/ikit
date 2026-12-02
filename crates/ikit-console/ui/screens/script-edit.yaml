@@ -10,6 +10,7 @@ state:
   body: "{{ body }}"
   writeSource: false
   runOn: "{{ firstWorkload }}"
+  picked: null
 fragments:
   doc-line:
     type: element
@@ -56,6 +57,24 @@ root:
                   children:
                     - { type: ui-textarea, props: { bind: body, rows: 30 }, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5, line-height: 1.5, white-space: pre, overflow-x: auto, tab-size: 4 }, attrs: { spellcheck: "false", wrap: "off", aria-label: Script } }
                 - type: if
+                  props: { when: "{{ picked }}" }
+                  children:
+                    - type: stack
+                      props: { gap: 10 }
+                      children:
+                        - type: element
+                          style: { display: flex, gap: 8, align-items: center, flex-wrap: wrap }
+                          children:
+                            - { type: text, props: { value: "{{ 'Changes from the version saved ' + picked.when + ' (' + picked.by + ') to the editor' }}", tag: b }, style: { flex: 1 } }
+                            - type: ui-button
+                              props: { label: Load it into the editor, variant: outline, size: sm, disabled: "{{ picked.current }}" }
+                              on: { click: { action: set_state, key: body, value: "{{ picked.body }}" } }
+                            - type: ui-button
+                              props: { label: Close, variant: ghost, size: sm }
+                              on: { click: { action: set_state, key: picked, value: null } }
+                        - { type: ui-diff, props: { before: "{{ picked.body }}", after: "{{ body }}", labels: [ "{{ 'Saved ' + picked.when }}", Editor ], view: unified, language: bash } }
+                        - { type: text, props: { value: "Loading a version only changes the editor: Save makes it the current one again, as a new version, so nothing is lost.", tag: small }, style: { color: $color.muted } }
+                - type: if
                   props: { when: "{{ canWriteSource }}" }
                   children:
                     - { type: ui-switch, props: { label: "{{ 'Also save to ' + source }}", bind: writeSource } }
@@ -86,6 +105,27 @@ root:
                         - { type: ui-description-item, props: { label: Checksum, value: "{{ checksum }}" } }
                         - { type: ui-description-item, props: { label: Added from, value: "{{ source != '' ? source : '—' }}" } }
                         - { type: ui-description-item, props: { label: Hooks running it, value: "{{ hooks != '' ? hooks : 'None' }}" } }
+            - type: if
+              props: { when: "{{ versions.length > 1 }}" }
+              children:
+                - type: ui-card
+                  props: { title: Versions, description: "Every saved version, newest first. Pick one to compare it with what's in the editor." }
+                  children:
+                    - type: element
+                      attrs: { class: k-pick }
+                      style: { grid-template-columns: "minmax(0, 1fr)" }
+                      children:
+                        - type: list
+                          props: { items: "{{ versions }}", as: v }
+                          style: { display: contents }
+                          children:
+                            - type: element
+                              props: { tag: button }
+                              attrs: { type: button, class: "{{ picked && picked.id == v.id ? 'k-opt on' : 'k-opt' }}" }
+                              on: { click: { action: set_state, key: picked, value: "{{ v }}" } }
+                              children:
+                                - { type: text, props: { value: "{{ v.label }}", tag: b } }
+                                - { type: text, props: { value: "{{ v.lines + ' lines · ' + v.checksum }}", tag: small } }
             - type: if
               props: { when: "{{ params.length > 0 }}" }
               children:

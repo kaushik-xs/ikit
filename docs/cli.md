@@ -887,9 +887,16 @@ Show a script's params, input and where it runs
 
 ### `ikit script export`
 
-Print a script exactly as it was added
+Print a script exactly as it was added (or an earlier version of it)
 
 - `<NAME>`
+
+### `ikit script versions`
+
+List a script's saved versions, newest first: each body it was added with, and who added it. `export --version` prints one; adding that file again restores it
+
+- `<NAME>`
+- `--limit`
 
 ### `ikit script rm`
 

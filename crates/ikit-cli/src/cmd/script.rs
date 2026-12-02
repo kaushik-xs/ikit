@@ -45,8 +45,20 @@ pub enum ScriptCmd {
         #[arg(long)]
         body: bool,
     },
-    /// Print a script exactly as it was added.
-    Export { name: String },
+    /// Print a script exactly as it was added (or an earlier version of it).
+    Export {
+        name: String,
+        /// A saved version (see `ikit script versions`) instead of the current one.
+        #[arg(long)]
+        version: Option<i64>,
+    },
+    /// List a script's saved versions, newest first: each body it was added with, and who
+    /// added it. `export --version` prints one; adding that file again restores it.
+    Versions {
+        name: String,
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+    },
     /// Remove a script and its history (refused while a hook runs it).
     #[command(alias = "remove")]
     Rm {
@@ -158,14 +170,17 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
             params,
         } => {
             let report = app
-                .script_add(ScriptAddRequest {
-                    file,
-                    name,
-                    runs_on,
-                    interpreter,
-                    description,
-                    params: parse_params(&params)?,
-                })
+                .script_add_by(
+                    ScriptAddRequest {
+                        file,
+                        name,
+                        runs_on,
+                        interpreter,
+                        description,
+                        params: parse_params(&params)?,
+                    },
+                    &super::deploy::actor(),
+                )
                 .await?;
             if ctx.output == Output::Json {
                 return print_json(&report);
@@ -282,8 +297,31 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
                 println!("\n{}", s.body);
             }
         }
-        ScriptCmd::Export { name } => {
-            print!("{}", app.script_show(&name).await?.body);
+        ScriptCmd::Export { name, version } => match version {
+            Some(id) => print!("{}", app.script_version(&name, id).await?.body),
+            None => print!("{}", app.script_show(&name).await?.body),
+        },
+        ScriptCmd::Versions { name, limit } => {
+            let versions = app.script_versions(&name, limit).await?;
+            if ctx.output == Output::Json {
+                return print_json(&versions);
+            }
+            let mut t = table(&["VERSION", "SAVED", "BY", "CHECKSUM", "LINES", "FROM"]);
+            for (i, v) in versions.iter().enumerate() {
+                t.add_row(vec![
+                    if i == 0 {
+                        format!("{} (current)", v.id)
+                    } else {
+                        v.id.to_string()
+                    },
+                    v.saved_at.format("%Y-%m-%d %H:%M:%S").to_string(),
+                    v.saved_by.clone(),
+                    short(&v.checksum).to_owned(),
+                    v.body.lines().count().to_string(),
+                    v.source.clone().unwrap_or_default(),
+                ]);
+            }
+            println!("{t}");
         }
         ScriptCmd::Rm { name, yes } => {
             if ctx.confirm(&format!("Remove script {name} and its history?"), yes)? {

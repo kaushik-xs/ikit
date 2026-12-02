@@ -36,8 +36,14 @@ syncs with the org's remote, so teammates get the same scripts. The checksum is 
 the file. Adding the file again reports `added`, `updated` or `unchanged`. `ikit script export`
 prints the file back byte for byte.
 
-The `0016` migration changes the state schema. Everyone sharing an org needs an ikit with this
-feature before anyone pushes state that contains it.
+Every body a script is added with is kept as a version (`script_versions`, from the `0021`
+migration; existing scripts start with their current body), with who added it.
+`ikit script versions <name>` lists them, `ikit script export <name> --version <id>` prints one,
+and adding that file again makes it current, as a new version. The console's script editor
+compares any version with the editor and loads one back.
+
+The `0016` and `0021` migrations change the state schema. Everyone sharing an org needs an ikit
+with these features before anyone pushes state that contains them.
 
 ### What happens on a run
 

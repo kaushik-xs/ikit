@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ikit_core::{Script, ScriptRunRecord, ScriptSpec, UnknownVariant};
+use ikit_core::{Script, ScriptRunRecord, ScriptSpec, ScriptVersion, UnknownVariant};
 use sqlx::SqlitePool;
 
 use crate::{NewScript, Result, ScriptExecution, ScriptRepo, StateError};
@@ -63,7 +63,8 @@ impl ScriptRepo for SqliteScripts {
         let runs_on = new.runs_on.to_string();
         let spec = serde_json::to_string(new.spec).expect("script spec serializes");
         let now = Utc::now();
-        sqlx::query_as!(
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query_as!(
             ScriptRow,
             r#"INSERT INTO scripts (name, description, interpreter, runs_on, body, checksum, spec_json,
                                     source, created_at, updated_at)
@@ -86,9 +87,59 @@ impl ScriptRepo for SqliteScripts {
             new.source,
             now,
         )
-        .fetch_one(&self.pool)
-        .await?
-        .try_into()
+        .fetch_one(&mut *tx)
+        .await?;
+        // A new version when the body changed (or the script is new).
+        let last = sqlx::query_scalar!(
+            "SELECT checksum FROM script_versions WHERE script_id = ? ORDER BY id DESC LIMIT 1",
+            row.id,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if last.as_deref() != Some(new.checksum) {
+            sqlx::query!(
+                "INSERT INTO script_versions (script_id, checksum, body, source, saved_by, saved_at)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                row.id,
+                new.checksum,
+                new.body,
+                new.source,
+                new.saved_by,
+                now,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        row.try_into()
+    }
+
+    async fn versions(&self, name: &str, limit: i64) -> Result<Vec<ScriptVersion>> {
+        Ok(sqlx::query_as!(
+            ScriptVersion,
+            r#"SELECT v.id AS "id!", v.checksum, v.body, v.source, v.saved_by,
+                      v.saved_at AS "saved_at: DateTime<Utc>"
+               FROM script_versions v JOIN scripts s ON s.id = v.script_id
+               WHERE s.name = ? ORDER BY v.id DESC LIMIT ?"#,
+            name,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn version(&self, name: &str, id: i64) -> Result<Option<ScriptVersion>> {
+        Ok(sqlx::query_as!(
+            ScriptVersion,
+            r#"SELECT v.id AS "id!", v.checksum, v.body, v.source, v.saved_by,
+                      v.saved_at AS "saved_at: DateTime<Utc>"
+               FROM script_versions v JOIN scripts s ON s.id = v.script_id
+               WHERE s.name = ? AND v.id = ?"#,
+            name,
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     async fn get(&self, name: &str) -> Result<Option<Script>> {
@@ -235,6 +286,7 @@ mod tests {
             checksum,
             spec: &spec,
             source: Some("/repo/create-db.sh"),
+            saved_by: "cli:test",
         };
         let first = store.scripts().upsert(new("echo 1\n", "a")).await.unwrap();
         assert_eq!(first.spec, spec);
@@ -244,6 +296,29 @@ mod tests {
         assert_eq!(second.created_at, first.created_at);
         assert_eq!(second.body, "echo 2\n");
         assert_eq!(store.scripts().list().await.unwrap().len(), 1);
+        // Each body is a version, newest first; adding the same body again keeps no new one.
+        store.scripts().upsert(new("echo 2\n", "b")).await.unwrap();
+        let versions = store.scripts().versions("create-db", 10).await.unwrap();
+        assert_eq!(
+            versions.iter().map(|v| v.body.as_str()).collect::<Vec<_>>(),
+            ["echo 2\n", "echo 1\n"]
+        );
+        assert_eq!(versions[0].saved_by, "cli:test");
+        let old = store
+            .scripts()
+            .version("create-db", versions[1].id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(old.checksum, "a");
+        assert!(
+            store
+                .scripts()
+                .version("other", versions[1].id)
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         let params = BTreeMap::from([("PGPASS".to_owned(), "<secret>".to_owned())]);
         let run = |workload, from| ScriptExecution {

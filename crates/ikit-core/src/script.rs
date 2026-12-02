@@ -425,6 +425,20 @@ impl Script {
     }
 }
 
+/// A saved version of a script: the whole file as it was added then. The newest is the
+/// script as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScriptVersion {
+    pub id: i64,
+    pub checksum: String,
+    pub body: String,
+    /// The path it was added from.
+    pub source: Option<String>,
+    /// Who added it, e.g. `cli:alice@laptop`; empty when unknown.
+    pub saved_by: String,
+    pub saved_at: DateTime<Utc>,
+}
+
 /// One execution of a script, on demand or by a hook.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScriptRunRecord {

@@ -12,7 +12,7 @@ use std::time::Duration;
 use ikit_core::script::DEFAULT_TIMEOUT_SECS;
 use ikit_core::{
     Hook, HookAction, HookPhase, Interpreter, RunAction, RunResult, RunsOn, Script, ScriptAction,
-    ScriptParam, ScriptRunRecord, ScriptSpec, SqlEngine, Workload, WorkloadStatus,
+    ScriptParam, ScriptRunRecord, ScriptSpec, ScriptVersion, SqlEngine, Workload, WorkloadStatus,
 };
 use ikit_state::{NewRun, NewScript, ScriptExecution};
 use serde::Serialize;
@@ -213,6 +213,15 @@ fn validate_spec(spec: &ScriptSpec) -> Result<()> {
 impl App {
     /// Imports a script file (or updates the script of the same name).
     pub async fn script_add(&self, req: ScriptAddRequest) -> Result<ScriptAddReport> {
+        self.script_add_by(req, "").await
+    }
+
+    /// [`Self::script_add`], noting who added it on the version it makes.
+    pub async fn script_add_by(
+        &self,
+        req: ScriptAddRequest,
+        actor: &str,
+    ) -> Result<ScriptAddReport> {
         let body = std::fs::read_to_string(&req.file)
             .map_err(|e| AppError::Invalid(format!("cannot read {}: {e}", req.file.display())))?;
         if body.trim().is_empty() {
@@ -318,6 +327,7 @@ impl App {
                 checksum: &sum,
                 spec: &spec,
                 source: Some(&source),
+                saved_by: actor,
             })
             .await?;
         Ok(ScriptAddReport {
@@ -367,6 +377,24 @@ impl App {
         }
         self.store.scripts().delete(name).await?;
         Ok(())
+    }
+
+    /// The script's saved versions, newest first.
+    pub async fn script_versions(&self, name: &str, limit: i64) -> Result<Vec<ScriptVersion>> {
+        self.script_show(name).await?;
+        Ok(self.store.scripts().versions(name, limit).await?)
+    }
+
+    pub async fn script_version(&self, name: &str, id: i64) -> Result<ScriptVersion> {
+        self.store
+            .scripts()
+            .version(name, id)
+            .await?
+            .ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "version {id} of script `{name}` (see `ikit script versions {name}`)"
+                ))
+            })
     }
 
     pub async fn script_history(

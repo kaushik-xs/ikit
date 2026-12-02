@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO script_versions (script_id, checksum, body, source, saved_by, saved_at)\n                 VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "690ea27b1885a2d9ca66c24bb3284fde6aa24a3575f7dc724b050d5eed5dd951"
+}

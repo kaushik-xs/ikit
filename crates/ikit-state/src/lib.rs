@@ -15,8 +15,8 @@ use ikit_core::{
     HookAction, HookPhase, HookRunRecord, Identity, Network, NetworkOrigin, Profile, ProfileKind,
     PublishedPort, RegistryEntry, RegistryVersion, Resource, ResourceApi, ResourceOrigin,
     ResourceProvider, ResourceStatus, Run, RunAction, RunResult, Script, ScriptRunRecord,
-    ServiceInstance, SqlEngine, Storage, StorageOptions, StorageProvider, Target, TargetStatus,
-    VersionConstraint, Workload, WorkloadStatus,
+    ScriptVersion, ServiceInstance, SqlEngine, Storage, StorageOptions, StorageProvider, Target,
+    TargetStatus, VersionConstraint, Workload, WorkloadStatus,
 };
 use ikit_core::{Interpreter, RunsOn, ScriptSpec};
 use semver::Version;
@@ -439,6 +439,10 @@ pub trait ScriptRepo: Send + Sync {
     /// Deletes the script and its run history.
     async fn delete(&self, name: &str) -> Result<bool>;
     async fn record(&self, script_id: i64, run: ScriptExecution<'_>) -> Result<()>;
+    /// The script's saved versions, newest first.
+    async fn versions(&self, name: &str, limit: i64) -> Result<Vec<ScriptVersion>>;
+    /// One saved version of the script.
+    async fn version(&self, name: &str, id: i64) -> Result<Option<ScriptVersion>>;
     /// Most recent first, optionally for one script and/or one workload (as either side).
     async fn history(
         &self,
@@ -458,6 +462,8 @@ pub struct NewScript<'a> {
     pub checksum: &'a str,
     pub spec: &'a ScriptSpec,
     pub source: Option<&'a str>,
+    /// Who is adding it, kept with the version when the body changes; '' when unknown.
+    pub saved_by: &'a str,
 }
 
 #[derive(Debug, Clone, Copy)]
