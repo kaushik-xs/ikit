@@ -10,6 +10,7 @@
 //! Environment: IKIT_BIN (the ikit binary), IKIT_HOME (passed to ikit), IKIT_DEPLOY_DIR
 //! (deploy/regere for Launch), IKIT_CONSOLE_UI (read the screens from a folder).
 
+mod access;
 mod alerts;
 mod environment;
 mod ikit;
@@ -49,6 +50,8 @@ pub struct App {
     pub watch: watch::Watch,
     /// Alerts sent from here.
     pub alerts: alerts::Log,
+    /// The listener for teammates (viewer links only), if IKIT_CONSOLE_SHARE_ADDR is set.
+    pub share: Option<std::net::SocketAddr>,
     /// Answers of the launches started here, to try again with. In memory only: they hold
     /// secrets.
     pub news: std::sync::Mutex<HashMap<u64, environment::New>>,
@@ -91,9 +94,15 @@ type Shared = Arc<App>;
 
 /// Requests must name this console as their host (no DNS rebinding) and, when they change
 /// something, come from its own pages (no cross-site posts).
-async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response {
+///
+/// On the share listener (`shared`) only viewer links sign in. A viewer can look at every
+/// page, but not run, change or reveal anything.
+async fn guard(State((app, shared)): State<(Shared, bool)>, req: Request, next: Next) -> Response {
     let ok_host = |h: &str| {
         let h = h.trim();
+        if shared {
+            return app.share.is_some_and(|a| a.to_string() == h);
+        }
         [
             format!("127.0.0.1:{}", app.port),
             format!("localhost:{}", app.port),
@@ -114,34 +123,60 @@ async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response 
         )
             .into_response();
     }
-    // Login: the token in the link once, then the cookie.
-    if let Some(token) = &app.token {
-        let from_query = req.uri().query().and_then(|q| {
-            q.split('&')
-                .find_map(|kv| kv.strip_prefix("token="))
-                .map(String::from)
-        });
-        if let Some(t) = from_query
-            && same(&t, token)
-        {
-            let path = req.uri().path().to_string();
-            let cookie =
-                format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000");
-            return (
-                [(header::SET_COOKIE, cookie), (header::LOCATION, path)],
-                StatusCode::SEE_OTHER,
-            )
-                .into_response();
+    // Login: the token in the link once, then the cookie. The owner's token, or a viewer's.
+    let role_of = |t: &str| -> Option<access::Role> {
+        if !shared && app.token.as_deref().is_some_and(|o| same(t, o)) {
+            return Some(access::Role::Owner);
         }
-        if !cookie_token(&req).is_some_and(|c| same(&c, token)) {
-            if req.uri().path().starts_with("/api/") {
+        access::viewer(t).map(|_| access::Role::Viewer)
+    };
+    let role = match &app.token {
+        None if !shared => access::Role::Owner,
+        None => return (StatusCode::FORBIDDEN, "sign-in is off").into_response(),
+        Some(_) => {
+            let from_query = req.uri().query().and_then(|q| {
+                q.split('&')
+                    .find_map(|kv| kv.strip_prefix("token="))
+                    .map(String::from)
+            });
+            if let Some(t) = from_query
+                && role_of(&t).is_some()
+            {
+                let path = req.uri().path().to_string();
+                let cookie =
+                    format!("{COOKIE}={t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000");
                 return (
-                    StatusCode::UNAUTHORIZED,
-                    AxJson(json!({ "error": "signed out: open the link the console printed" })),
+                    [(header::SET_COOKIE, cookie), (header::LOCATION, path)],
+                    StatusCode::SEE_OTHER,
                 )
                     .into_response();
             }
-            return (StatusCode::UNAUTHORIZED, Html(LOCKED)).into_response();
+            match cookie_token(&req).and_then(|c| role_of(&c)) {
+                Some(r) => r,
+                None => {
+                    if req.uri().path().starts_with("/api/") {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            AxJson(
+                                json!({ "error": "signed out: open the link the console printed" }),
+                            ),
+                        )
+                            .into_response();
+                    }
+                    return (StatusCode::UNAUTHORIZED, Html(LOCKED)).into_response();
+                }
+            }
+        }
+    };
+    if role == access::Role::Viewer {
+        let path = req.uri().path();
+        let reveals = path == "/api/secret" || path == "/access" || path.starts_with("/api/access");
+        if req.method() != axum::http::Method::GET || reveals {
+            return (
+                StatusCode::FORBIDDEN,
+                AxJson(json!({ "error": "This is a read-only link: it can look, not change. Ask whoever runs the console." })),
+            )
+                .into_response();
         }
     }
     if req.method() != axum::http::Method::GET {
@@ -166,7 +201,7 @@ async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response 
                 .into_response();
         }
     }
-    next.run(req).await
+    access::ROLE.scope(role, next.run(req)).await
 }
 
 fn bad(msg: impl std::fmt::Display) -> Response {
@@ -227,6 +262,7 @@ async fn page(app: &App, screen: &str, nav: &str, title: &str, data: Result<Json
         );
         let envs = app.watch.workloads();
         d.insert("envCount".into(), json!(envs.len()));
+        d.insert("readOnly".into(), json!(access::read_only()));
     }
     if let (Json::Object(d), Json::Object(c)) = (&mut data, pages::chrome(&app.jobs).await) {
         for (k, v) in c {
@@ -753,12 +789,21 @@ async fn job_page(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Respons
                 "job",
                 "jobs",
                 &job.title.clone(),
-                Ok(json!({ "job": job.view(), "org": org, "crumbs": crumbs })),
+                Ok(json!({ "job": job_view(&job), "org": org, "crumbs": crumbs })),
             )
             .await
         }
         None => lost(&app, "That activity isn't kept any more.").await,
     }
+}
+
+/// A job as a read-only link sees it: the log of one that shows a secret is hidden.
+fn job_view(job: &jobs::Job) -> Json {
+    let mut v = job.view();
+    if access::read_only() && job.meta.contains_key("sensitive") {
+        v["lines"] = json!([{ "level": "warn", "text": "Hidden on a read-only link: this job shows a secret." }]);
+    }
+    v
 }
 
 async fn job_api(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
@@ -771,7 +816,11 @@ async fn job_api(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response
             )
                 .into_response()
         }
-        Some(job) => ([(header::CACHE_CONTROL, "no-store")], AxJson(job.view())).into_response(),
+        Some(job) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            AxJson(job_view(&job)),
+        )
+            .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -1008,6 +1057,30 @@ async fn timeline_page(
     };
     let d = timeline::page(&app.jobs, Some(&org), Some(&wl)).await;
     page(&app, "timeline", "timeline", "Timeline", d).await
+}
+
+async fn access_page(State(app): State<Shared>) -> Response {
+    let d = Ok(access::page(app.port, app.share));
+    page(&app, "access", "access", "Access", d).await
+}
+
+async fn access_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    match access::create(&s(&b, "name")) {
+        Ok(t) => AxJson(json!({
+            "ok": true,
+            "local": format!("http://127.0.0.1:{}/?token={t}", app.port),
+            "share": app.share.map(|a| format!("http://{a}/?token={t}")).unwrap_or_default(),
+        }))
+        .into_response(),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
+async fn access_revoke(AxJson(b): AxJson<Json>) -> Response {
+    match access::revoke(&s(&b, "name")) {
+        Ok(()) => AxJson(json!({ "ok": true })).into_response(),
+        Err(e) => bad(format!("{e:#}")),
+    }
 }
 
 async fn alerts_page(State(app): State<Shared>) -> Response {
@@ -2659,7 +2732,7 @@ async fn irender_asset(State(app): State<Shared>, AxPath(file): AxPath<String>) 
     app.ui.asset(&file)
 }
 
-fn router(app: Shared) -> Router {
+fn router(app: Shared, shared: bool) -> Router {
     Router::new()
         .route("/", get(dashboard))
         .route("/orgs", get(orgs))
@@ -2706,6 +2779,9 @@ fn router(app: Shared) -> Router {
         .route("/runbooks/{name}", get(runbook_page))
         .route("/api/runbooks", post(runbook_api))
         .route("/timeline", get(timeline_page))
+        .route("/access", get(access_page))
+        .route("/api/access", post(access_create))
+        .route("/api/access/revoke", post(access_revoke))
         .route("/alerts", get(alerts_page))
         .route("/api/alerts", post(alerts_api))
         .route("/ops", get(ops_page))
@@ -2746,7 +2822,7 @@ fn router(app: Shared) -> Router {
         .route("/registry/import", get(registry_import_page))
         .route("/activity", get(jobs_page))
         .fallback(not_found)
-        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .layer(middleware::from_fn_with_state((app.clone(), shared), guard))
         .with_state(app)
 }
 
@@ -2833,6 +2909,10 @@ async fn main() -> Result<()> {
         );
     }
     let token = load_token()?;
+    let share = access::share_addr()?;
+    if share.is_some() && token.is_none() {
+        bail!("IKIT_CONSOLE_SHARE_ADDR needs sign-in on (unset IKIT_CONSOLE_AUTH=off)");
+    }
     let jobs = Jobs::load();
     let watch = watch::Watch::load();
     watch.spawn();
@@ -2854,6 +2934,7 @@ async fn main() -> Result<()> {
         port: addr.port(),
         token: token.clone(),
         alerts: alert_log,
+        share,
         watch,
         news: Default::default(),
     });
@@ -2871,7 +2952,17 @@ async fn main() -> Result<()> {
             println!("\n  ikit console: http://{addr}/  (sign-in off: IKIT_CONSOLE_AUTH=off)\n")
         }
     }
-    axum::serve(listener, router(app))
+    if let Some(a) = share {
+        let l = tokio::net::TcpListener::bind(a).await?;
+        println!("  read-only links also work at http://{a}/ (make them on Access)\n");
+        let r = router(app.clone(), true);
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(l, r).await {
+                tracing::error!("share listener: {e}");
+            }
+        });
+    }
+    axum::serve(listener, router(app, false))
         .with_graceful_shutdown(shutdown(jobs))
         .await?;
     Ok(())

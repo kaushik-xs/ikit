@@ -919,9 +919,18 @@ pub fn start(jobs: &Jobs, key: u64, req: Run) -> Result<u64> {
         }
     );
     let back_label = sec.title.clone();
+    // Its log will show a secret (a revealed value, a new token): read-only links don't see it.
+    let sensitive = steps.iter().any(|st| {
+        st.args
+            .windows(2)
+            .any(|w| (w[0] == "secret" && w[1] == "show") || (w[0] == "token" && w[1] == "create"))
+    });
     let id = jobs.start(key, &title, "manage", &step_refs, move |ctx| async move {
         if !org.is_empty() {
             ctx.about(&org, &wl);
+        }
+        if sensitive {
+            ctx.meta_push("sensitive", json!(true));
         }
         for m in &masked {
             ctx.secret(m);

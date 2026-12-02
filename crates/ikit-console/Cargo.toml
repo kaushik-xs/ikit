@@ -14,6 +14,7 @@ axum = { workspace = true, features = ["json", "query", "form", "tokio", "http1"
 chrono.workspace = true
 include_dir = "0.7"
 reqwest.workspace = true
+sha2.workspace = true
 irender-chart-kit = "0.14"
 irender-core = "0.14"
 irender-html = "0.14"

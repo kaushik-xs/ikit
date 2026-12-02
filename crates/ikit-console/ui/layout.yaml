@@ -1095,6 +1095,38 @@ root:
             value: Manage
       - type: element
         props:
+          tag: a
+        attrs:
+          href: /access
+          title: Access
+          data-tip: "Access: read-only links for whoever is on call"
+          aria-current: '{{ nav == ''access'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''access'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''lock''] }}'
+        - type: text
+          props:
+            value: Access
+      - type: element
+        props:
           tag: div
         attrs:
           title: 'ikit home: {{ ikitHome }}'
@@ -1113,6 +1145,14 @@ root:
       attrs:
         class: k-main
       children:
+      - type: if
+        props:
+          when: '{{ readOnly }}'
+        children:
+        - type: ui-alert
+          props:
+            title: Read-only view
+            description: This link shows everything but can't change, run or reveal anything. Ask whoever runs the console to act.
       - type: if
         props:
           when: '{{ loadError }}'

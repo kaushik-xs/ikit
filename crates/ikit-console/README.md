@@ -30,6 +30,7 @@ finish; a second Ctrl-C stops at once.
 | `IKIT_CONSOLE_UI` | built in | Read the screens from this folder instead (e.g. `crates/ikit-console/ui`) and see edits on reload |
 | `IKIT_CONSOLE_TOKEN` | kept in `~/.ikit-console/token` | The sign-in token (16+ characters); made on first start |
 | `IKIT_CONSOLE_AUTH` | on | `off` turns sign-in off |
+| `IKIT_CONSOLE_SHARE_ADDR` | none | A private address of this machine (ZeroTier, Tailscale, LAN; e.g. `10.147.20.5:7700`) where teammates open read-only links. Only those work there |
 
 `cargo run -p ikit-console -- check` renders every screen with `ui/samples/*.json` and exits non-zero on a
 problem.
@@ -64,6 +65,7 @@ Runbooks, Timeline, Alerts) is for whoever is on call. Everything that creates s
 | **Runbooks** (`/runbooks`) | The org's scripts as forms: pick the environment, override a value (each field says where its default comes from; secrets stay in ikit), add arguments, Preview (`script run --dry-run`) or Run (the preview, then the run). History per runbook with each run's output |
 | **Timeline** (`/timeline`) | What happened to an environment (or all of them), newest first: deploys with what each changed, destroys, backups, restores, scripts and hooks (from any machine, with who ran them), and this console's jobs |
 | **Alerts** (`/alerts`) | Posts to a Slack incoming webhook (or any URL taking JSON) when a problem starts and when it's fixed (failed deploys, containers restarting or down, targets not answering, a full disk), and when a database's newest backup is older than a limit (the same limit marks stale backups as problems on Home and Operations, and Operations shows each environment's stalest backup). Checked every minute (backups every 10) while the console runs; what's already wrong when it starts isn't news. Settings owner-only in `~/.ikit-console/alerts.json`; the URL is never shown back |
+| **Access** (`/access`) | Read-only links for whoever is on call: make one per person or rota (shown once; only its hash is kept, in `~/.ikit-console/viewers.json`), revoke it to lock them out. A viewer sees every page with a banner, but anything that runs, changes or reveals is refused, and the log of a job that showed a secret is hidden from them |
 | **Manage** (`/manage`) | Every other ikit command, by area, as the TUI has them: each section lists what's there (`ikit … -o json`) with the CLI's commands as buttons and ⋯ menu items. Run: Deploy, Services, Service groups, Hooks, Runs. Data: Backups, Storage, Scripts, Buckets and queues, Backends. Network: Routes, ZeroTier, Docker networks, Workload links. Build: Workloads, Registry, Image registry logins, Targets, Environments. Settings: Profiles, MCP, Secrets and sync, Problems, Orgs. Each command is a form (one dialog), runs as a job, and asks for the name typed back before anything it can't undo. Described in `ui/tools.yaml` |
 | **Backups** (`/manage/backups`) | A workload's database backups: back up now (`backup run`, with a storage and how many to keep), restore one (name typed back), prune, and the crontab line for a schedule (`backup schedule`; your crontab isn't changed). Storage holds where they go: add, test, list objects |
 | **Scripts** (`/manage/scripts`, `/scripts/edit`) | The org's script library: the whole file (its `# ikit:` header and body) edited in the browser, or a new one from an example per language; saved with `ikit script add` from `~/.ikit-console/scripts/<org>/` (owner-only), or, when you switch it on, written back to the file it was added from. Shows where it runs, the values it reads and the hooks using it. Run it against a workload (a dry run first, showing what it runs with), see its history, remove it |
@@ -133,8 +135,11 @@ log, as are the gateway key and the VAPID private key.
   a command. What you type is one argument each (`--flag=value`), a value on its own may not
   start with `-`, and passwords and secret fields go in `IKIT_SECRET_*` variables. Text that
   becomes a file (SQL, proxy directives, a registry) is written owner-only and removed after.
-- Whoever is signed in can act as you with ikit and reveal secrets: don't share the link or
-  forward the port.
+- Whoever is signed in with the console's own link can act as you with ikit and reveal
+  secrets: don't share it or forward the port. Share a read-only link (Access) instead.
+- The share listener (`IKIT_CONSOLE_SHARE_ADDR`) takes private addresses only, accepts only
+  read-only links, and checks the Host header like the main one. It's plain HTTP: use it on
+  an encrypted network (ZeroTier, Tailscale, WireGuard).
 
 ## Layout
 
@@ -147,7 +152,8 @@ src/watch.rs    the background snapshot: containers, problems, map, trend, Ask
 src/ops.rs      Operations and Search logs: every service, and restart / roll back / pull / redeploy
 src/runbooks.rs Runbooks: scripts as forms, preview and run, history
 src/timeline.rs Timeline: runs, script history and console jobs, merged
-src/alerts.rs   Alerts: the webhook, and the loop that notices problems and stale backups
+src/alerts.rs   Alerts: the webhook, and the loop that posts what started and what got fixed
+src/access.rs   Access: read-only links, roles, the share listener
 src/manage.rs   Manage: ui/tools.yaml's sections, their pages, and each action as a job
 src/scripts.rs  the script editor
 src/environment.rs  New environment, ready check, stop / undo / retry, connect
