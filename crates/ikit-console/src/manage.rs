@@ -205,15 +205,17 @@ fn rows(kind: &str, v: Json) -> Vec<Json> {
             }
             out
         }
+        // `res list -o json` is flat (the resource's own fields, plus `bound_to` and `used_by`).
         "resources" => array(v)
             .into_iter()
             .map(|mut r| {
-                let k = format!(
-                    "{}.{}",
-                    text(&lookup(&r, "resource.service")),
-                    text(&lookup(&r, "resource.name"))
-                );
-                r["_key"] = json!(k);
+                r["_key"] = json!(format!("{}.{}", text(&r["service"]), text(&r["name"])));
+                // As the CLI's table: the resource's backend, else the env's binding.
+                r["_backend"] = json!(match (text(&r["backend"]), text(&r["bound_to"])) {
+                    (b, _) if !b.is_empty() => b,
+                    (_, b) if !b.is_empty() => format!("{b} (env binding)"),
+                    _ => "none bound".to_owned(),
+                });
                 r
             })
             .collect(),
@@ -1084,5 +1086,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn resources_rows_read_the_flat_cli_output() {
+        // `ikit res list -o json`: ResourceInfo flattens the resource next to bound_to/used_by.
+        let out = json!([
+            { "service": "simulation-service", "name": "jobs", "api": "sqs", "backend": "aws-sqs",
+              "external_id": "wl-acme-dev-001-simulation-service-jobs", "status": "ready",
+              "used_by": ["simulation-worker"] },
+            { "service": "core", "name": "assets", "api": "s3", "bound_to": "aws-s3",
+              "status": "pending" },
+            { "service": "web", "name": "assets", "api": "s3", "status": "pending" },
+        ]);
+        let r = rows("resources", out);
+        let col = |i: usize, path: &str| text(&lookup(&r[i], path));
+        assert_eq!(col(0, "_key"), "simulation-service.jobs");
+        assert_eq!(col(0, "api"), "sqs");
+        assert_eq!(
+            col(0, "external_id"),
+            "wl-acme-dev-001-simulation-service-jobs"
+        );
+        assert_eq!(col(0, "_backend"), "aws-sqs");
+        assert_eq!(col(0, "status"), "ready");
+        assert_eq!(col(0, "used_by"), "simulation-worker");
+        assert_eq!(col(1, "_key"), "core.assets");
+        assert_eq!(col(1, "_backend"), "aws-s3 (env binding)");
+        assert_eq!(col(2, "_backend"), "none bound");
     }
 }

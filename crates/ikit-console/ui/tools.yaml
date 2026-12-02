@@ -336,7 +336,7 @@ sections:
     list: [res, list]
     rows: resources
     key: _key
-    columns: [[Resource, _key], [API, resource.api], [Id, resource.external_id], [Backend, bound_to], [Status, resource.status], [Used by, used_by]]
+    columns: [[Resource, _key], [API, api], [Id, external_id], [Backend, _backend], [Status, status], [Used by, used_by]]
     actions:
       - { id: keys, label: Access keys, args: [res, keys, list, "--all?{all}"], inputs: [{ name: all, label: Every workload's, kind: switch }] }
       - { id: all, label: Every workload's resources, args: [res, list, --all] }
