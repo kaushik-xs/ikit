@@ -355,7 +355,7 @@ sections:
     list: [res, backend, list]
     rows: field:backends
     key: name
-    columns: [[Name, name], [API, api], [Provider, provider], [Profile, profile], [Endpoint, endpoint], [Region, region]]
+    columns: [[Name, name], [API, api], [Provider, provider], [Profile, profile], [Endpoint, options.endpoint], [Region, options.region]]
     actions:
       - id: add
         label: Add a backend

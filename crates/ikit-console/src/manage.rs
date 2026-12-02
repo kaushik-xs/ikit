@@ -1205,4 +1205,25 @@ mod tests {
         assert!(blank_choice(&req, &aws).is_none());
         assert_eq!(blank_choice(&req, &[]).unwrap()["label"], "— none yet");
     }
+
+    #[test]
+    fn backends_columns_read_their_options() {
+        // `ikit res backend list -o json` keeps region and endpoint under `options`.
+        let out = json!({ "backends": [
+            { "name": "aws-s3", "api": "s3", "provider": "aws", "profile": "aws",
+              "options": { "region": "ap-south-1", "per_service_keys": true } },
+            { "name": "minio", "api": "s3", "provider": "aws",
+              "options": { "endpoint": "http://minio.lan:9000", "region": "us-east-1" } },
+        ], "bindings": [] });
+        let sec = section("backends").unwrap();
+        let r = rows(&sec.rows, out);
+        let col = |i: usize, title: &str| {
+            let path = &sec.columns.iter().find(|c| c[0] == title).unwrap()[1];
+            text(&lookup(&r[i], path))
+        };
+        assert_eq!(col(0, "Region"), "ap-south-1");
+        assert_eq!(col(0, "Endpoint"), "");
+        assert_eq!(col(1, "Endpoint"), "http://minio.lan:9000");
+        assert_eq!(col(1, "Region"), "us-east-1");
+    }
 }
