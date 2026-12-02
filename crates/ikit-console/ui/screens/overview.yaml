@@ -6,6 +6,8 @@ state:
   o: '{{ o }}'
   q: ''
   ans: null
+  layout: null
+  resetLayout: false
 root:
   type: element
   props:
@@ -496,45 +498,52 @@ root:
                 attrs:
                   class: k-g
       - type: element
-        props:
-          tag: div
         attrs:
-          class: k-g top
+          class: k-dash-bar
         children:
-        - type: element
+        - type: text
           props:
-            tag: section
+            value: Drag a panel by its title to move it, or its corner to resize it. Your layout is kept in this browser.
           attrs:
-            class: k-card
+            class: mut
+        - type: ui-button
+          props:
+            label: Reset layout
+            variant: ghost
+            size: sm
+          'on':
+            click:
+            - action: set_state
+              key: resetLayout
+              value: true
+            - action: navigate
+              url: /
+      - type: ui-dashboard-grid
+        props:
+          bind: layout
+          columns: 12
+          rowHeight: 72
+          gap: 12
+          stackBelow: 900
+          label: Home
+        children:
+        - type: ui-tile
+          props:
+            id: map
+            title: How it connects
+            x: 0
+            y: 0
+            w: 8
+            h: 6
+            minW: 3
+            minH: 2
           children:
           - type: element
             props:
-              tag: h3
+              tag: div
             attrs:
-              class: k-h
+              class: k-tile-bar
             children:
-            - type: element
-              props:
-                tag: svg
-              attrs:
-                width: '18'
-                height: '18'
-                viewBox: 0 0 24 24
-                fill: none
-                stroke: currentColor
-                stroke-width: '1.8'
-                stroke-linecap: round
-                stroke-linejoin: round
-                aria-hidden: 'true'
-              children:
-              - type: element
-                props:
-                  tag: path
-                attrs:
-                  d: '{{ I[''org''] }}'
-            - type: text
-              props:
-                value: How it connects
             - type: text
               props:
                 value: click a box to open it {{ o.topo.hidden }}
@@ -717,40 +726,17 @@ root:
                       tag: small
                 attrs:
                   class: k-contents
-        - type: element
+        - type: ui-tile
           props:
-            tag: section
-          attrs:
-            class: k-card
+            id: status
+            title: Environment status
+            x: 8
+            y: 0
+            w: 4
+            h: 6
+            minW: 3
+            minH: 2
           children:
-          - type: element
-            props:
-              tag: h3
-            attrs:
-              class: k-h
-            children:
-            - type: element
-              props:
-                tag: svg
-              attrs:
-                width: '18'
-                height: '18'
-                viewBox: 0 0 24 24
-                fill: none
-                stroke: currentColor
-                stroke-width: '1.8'
-                stroke-linecap: round
-                stroke-linejoin: round
-                aria-hidden: 'true'
-              children:
-              - type: element
-                props:
-                  tag: path
-                attrs:
-                  d: '{{ I[''pulse''] }}'
-            - type: text
-              props:
-                value: Environment status
           - type: list
             props:
               items: '{{ o.stats }}'
@@ -799,46 +785,17 @@ root:
                   class: r {{ s.tone }}
             attrs:
               class: k-list
-      - type: element
-        props:
-          tag: div
-        attrs:
-          class: k-g three
-        children:
-        - type: element
+        - type: ui-tile
           props:
-            tag: section
-          attrs:
-            class: k-card
+            id: health
+            title: Laptop health
+            x: 0
+            y: 6
+            w: 4
+            h: 4
+            minW: 3
+            minH: 2
           children:
-          - type: element
-            props:
-              tag: h3
-            attrs:
-              class: k-h
-            children:
-            - type: element
-              props:
-                tag: svg
-              attrs:
-                width: '18'
-                height: '18'
-                viewBox: 0 0 24 24
-                fill: none
-                stroke: currentColor
-                stroke-width: '1.8'
-                stroke-linecap: round
-                stroke-linejoin: round
-                aria-hidden: 'true'
-              children:
-              - type: element
-                props:
-                  tag: path
-                attrs:
-                  d: '{{ I[''server''] }}'
-            - type: text
-              props:
-                value: Laptop health
           - type: list
             props:
               items: '{{ o.rings }}'
@@ -902,40 +859,17 @@ root:
                   tag: div
             attrs:
               class: k-rings
-        - type: element
+        - type: ui-tile
           props:
-            tag: section
-          attrs:
-            class: k-card
+            id: services
+            title: Services
+            x: 4
+            y: 6
+            w: 4
+            h: 4
+            minW: 3
+            minH: 2
           children:
-          - type: element
-            props:
-              tag: h3
-            attrs:
-              class: k-h
-            children:
-            - type: element
-              props:
-                tag: svg
-              attrs:
-                width: '18'
-                height: '18'
-                viewBox: 0 0 24 24
-                fill: none
-                stroke: currentColor
-                stroke-width: '1.8'
-                stroke-linecap: round
-                stroke-linejoin: round
-                aria-hidden: 'true'
-              children:
-              - type: element
-                props:
-                  tag: path
-                attrs:
-                  d: '{{ I[''box''] }}'
-            - type: text
-              props:
-                value: Services
           - type: list
             props:
               items: '{{ o.services }}'
@@ -973,40 +907,23 @@ root:
                     class: k-cnt
             attrs:
               class: k-list
-        - type: element
+        - type: ui-tile
           props:
-            tag: section
-          attrs:
-            class: k-card
+            id: events
+            title: Recent events
+            x: 8
+            y: 6
+            w: 4
+            h: 4
+            minW: 3
+            minH: 2
           children:
           - type: element
             props:
-              tag: h3
+              tag: div
             attrs:
-              class: k-h
+              class: k-tile-bar
             children:
-            - type: element
-              props:
-                tag: svg
-              attrs:
-                width: '18'
-                height: '18'
-                viewBox: 0 0 24 24
-                fill: none
-                stroke: currentColor
-                stroke-width: '1.8'
-                stroke-linecap: round
-                stroke-linejoin: round
-                aria-hidden: 'true'
-              children:
-              - type: element
-                props:
-                  tag: path
-                attrs:
-                  d: '{{ I[''bell''] }}'
-            - type: text
-              props:
-                value: Recent events
             - type: element
               props:
                 tag: a
@@ -1046,46 +963,23 @@ root:
                   class: r lab
             attrs:
               class: k-list
-      - type: element
-        props:
-          tag: div
-        attrs:
-          class: k-g three
-        children:
-        - type: element
+        - type: ui-tile
           props:
-            tag: section
-          attrs:
-            class: k-card
+            id: envs
+            title: Environments
+            x: 0
+            y: 10
+            w: 4
+            h: 4
+            minW: 3
+            minH: 2
           children:
           - type: element
             props:
-              tag: h3
+              tag: div
             attrs:
-              class: k-h
+              class: k-tile-bar
             children:
-            - type: element
-              props:
-                tag: svg
-              attrs:
-                width: '18'
-                height: '18'
-                viewBox: 0 0 24 24
-                fill: none
-                stroke: currentColor
-                stroke-width: '1.8'
-                stroke-linecap: round
-                stroke-linejoin: round
-                aria-hidden: 'true'
-              children:
-              - type: element
-                props:
-                  tag: path
-                attrs:
-                  d: '{{ I[''layers''] }}'
-            - type: text
-              props:
-                value: Environments
             - type: element
               props:
                 tag: a
@@ -1134,40 +1028,23 @@ root:
             - type: text
               props:
                 value: + New environment
-        - type: element
+        - type: ui-tile
           props:
-            tag: section
-          attrs:
-            class: k-card
+            id: trend
+            title: Last 24 h
+            x: 4
+            y: 10
+            w: 4
+            h: 4
+            minW: 3
+            minH: 2
           children:
           - type: element
             props:
-              tag: h3
+              tag: div
             attrs:
-              class: k-h
+              class: k-tile-bar
             children:
-            - type: element
-              props:
-                tag: svg
-              attrs:
-                width: '18'
-                height: '18'
-                viewBox: 0 0 24 24
-                fill: none
-                stroke: currentColor
-                stroke-width: '1.8'
-                stroke-linecap: round
-                stroke-linejoin: round
-                aria-hidden: 'true'
-              children:
-              - type: element
-                props:
-                  tag: path
-                attrs:
-                  d: '{{ I[''chart''] }}'
-            - type: text
-              props:
-                value: Last 24 h
             - type: text
               props:
                 value: '{{ o.trend.note }}'
@@ -1392,40 +1269,17 @@ root:
                 props:
                   value: '{{ o.trend.labels[6] }}'
                   tag: tspan
-        - type: element
+        - type: ui-tile
           props:
-            tag: section
-          attrs:
-            class: k-card
+            id: ask
+            title: Ask ikit
+            x: 8
+            y: 10
+            w: 4
+            h: 4
+            minW: 3
+            minH: 2
           children:
-          - type: element
-            props:
-              tag: h3
-            attrs:
-              class: k-h
-            children:
-            - type: element
-              props:
-                tag: svg
-              attrs:
-                width: '18'
-                height: '18'
-                viewBox: 0 0 24 24
-                fill: none
-                stroke: currentColor
-                stroke-width: '1.8'
-                stroke-linecap: round
-                stroke-linejoin: round
-                aria-hidden: 'true'
-              children:
-              - type: element
-                props:
-                  tag: path
-                attrs:
-                  d: '{{ I[''chat''] }}'
-            - type: text
-              props:
-                value: Ask ikit
           - type: element
             props:
               tag: div
@@ -1585,3 +1439,10 @@ root:
                 - type: text
                   props:
                     value: Clear
+      - type: ui-local-store
+        props:
+          keys:
+          - layout
+          name: ikit-home-layout
+          version: 1
+          clear: '{{ resetLayout }}'
