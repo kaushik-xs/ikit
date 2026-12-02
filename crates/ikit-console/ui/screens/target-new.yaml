@@ -45,7 +45,7 @@ root:
               children:
                 - type: ui-field
                   props: { description: "Targets belong to an org; its workloads deploy to them." }
-                  children: [ { type: ui-select, props: { options: "{{ orgOptions }}", bind: tOrg } } ]
+                  children: [ { type: ui-select, props: { options: "{{ orgOptions }}", bind: tOrg }, attrs: { aria-label: Org } } ]
             - type: ui-card
               props: { title: Connection }
               children:
@@ -71,7 +71,7 @@ root:
               children:
                 - type: ui-field
                   props: { description: "How workloads refer to it, e.g. ikit-app. Letters, digits, - and _." }
-                  children: [ { type: ui-input, props: { bind: tName, placeholder: ikit-app } } ]
+                  children: [ { type: ui-input, props: { bind: tName, placeholder: ikit-app }, attrs: { aria-label: Name } } ]
         - type: ui-card
           props: { title: Summary }
           style: { position: sticky, top: 0 }
