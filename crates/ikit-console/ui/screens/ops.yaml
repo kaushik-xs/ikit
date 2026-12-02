@@ -119,22 +119,22 @@ root:
                     - type: ui-menu-item
                       props: { label: Restart… }
                       attrs: { command: show-modal, commandfor: ops-confirm }
-                      on: { click: [ { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: restart }, { action: set_state, key: confirmText, value: "{{ 'Restart ' + row.svc + ' in ' + row.short + '? Same image and env; it is down for a moment.' }}" } ] }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: restart }, { action: set_state, key: confirmText, value: "{{ 'Restart ' + row.svc + ' in ' + row.short + '? Same image and env; it is down for a moment.' }}" } ] }
                     - type: ui-menu-item
                       props: { label: Pull and recreate… }
                       attrs: { command: show-modal, commandfor: ops-confirm }
-                      on: { click: [ { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: pull }, { action: set_state, key: confirmText, value: "{{ 'Pull ' + row.svc + '\\'s image and recreate it if it changed?' }}" } ] }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: pull }, { action: set_state, key: confirmText, value: "{{ 'Pull ' + row.svc + '\\'s image and recreate it if it changed?' }}" } ] }
                     - type: if
                       props: { when: "{{ row.back != '' }}" }
                       children:
                         - type: ui-menu-item
                           props: { label: "{{ row.backLabel + '…' }}", variant: destructive }
                           attrs: { command: show-modal, commandfor: ops-confirm }
-                          on: { click: [ { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: rollback }, { action: set_state, key: confirmText, value: "{{ 'Deploy ' + row.svc + ' ' + row.back + ' again (it runs ' + row.version + ' now)? If the deploy fails, ikit puts the current version back.' }}" } ] }
+                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: rollback }, { action: set_state, key: confirmText, value: "{{ 'Deploy ' + row.svc + ' ' + row.back + ' again (it runs ' + row.version + ' now)? If the deploy fails, ikit puts the current version back.' }}" } ] }
                     - type: ui-menu-item
                       props: { label: Redeploy the environment… }
                       attrs: { command: show-modal, commandfor: ops-confirm }
-                      on: { click: [ { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: redeploy }, { action: set_state, key: confirmText, value: "{{ 'Apply ' + row.short + ' again, recreating drifted containers?' }}" } ] }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: redeploy }, { action: set_state, key: confirmText, value: "{{ 'Apply ' + row.short + ' again, recreating drifted containers?' }}" } ] }
                     - { type: ui-menu-separator }
                     - { type: ui-menu-item, props: { label: Timeline, href: "{{ row.timelineHref }}" } }
                     - { type: ui-menu-item, props: { label: Open the environment, href: "{{ row.wlHref }}" } }
@@ -171,15 +171,20 @@ root:
                     - type: ui-menu-item
                       props: { label: Restart every container… }
                       attrs: { command: show-modal, commandfor: ops-confirm }
-                      on: { click: [ { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: restart-all }, { action: set_state, key: confirmText, value: "{{ 'Restart every container of ' + row.short + '? Each is down for a moment.' }}" } ] }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: restart-all }, { action: set_state, key: confirmText, value: "{{ 'Restart every container of ' + row.short + '? Each is down for a moment.' }}" } ] }
                     - type: ui-menu-item
                       props: { label: Redeploy… }
                       attrs: { command: show-modal, commandfor: ops-confirm }
-                      on: { click: [ { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: redeploy }, { action: set_state, key: confirmText, value: "{{ 'Apply ' + row.short + ' again, recreating drifted containers?' }}" } ] }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: redeploy }, { action: set_state, key: confirmText, value: "{{ 'Apply ' + row.short + ' again, recreating drifted containers?' }}" } ] }
 
     - type: ui-dialog
       props: { id: ops-confirm, title: Are you sure?, description: "{{ confirmText }}" }
       children:
+        # A refusal shows in the dialog, not only in the banner behind it.
+        - type: if
+          props: { when: "{{ resp && resp.error }}" }
+          children:
+            - { type: ui-alert, props: { variant: destructive, title: Not started, description: "{{ resp.error }}" } }
         - type: ui-dialog-footer
           children:
             - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }

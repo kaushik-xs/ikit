@@ -96,6 +96,7 @@ root:
                       on:
                         click:
                           - { action: set_state, key: act, value: "{{ a }}" }
+                          - { action: set_state, key: resp, value: "{{ null }}" }
                           - { action: set_state, key: pick, value: "{{ null }}" }
                           - { action: set_state, key: typed, value: '' }
                           - { action: set_state, key: in0, value: "{{ a.defaults[0] }}" }
@@ -168,6 +169,7 @@ root:
                                   on:
                                     click:
                                       - { action: set_state, key: act, value: "{{ a }}" }
+                                      - { action: set_state, key: resp, value: "{{ null }}" }
                                       - { action: set_state, key: pick, value: "{{ row }}" }
                                       - { action: set_state, key: typed, value: '' }
                                       - { action: set_state, key: in0, value: "{{ a.defaults[0] }}" }
@@ -187,6 +189,11 @@ root:
         - type: stack
           props: { gap: 14 }
           children:
+            # A refusal shows here, in the dialog, not only behind it; on its field when it's about one.
+            - type: if
+              props: { when: "{{ resp && resp.error && resp.field == null }}" }
+              children:
+                - { type: ui-alert, props: { variant: destructive, title: Not started, description: "{{ resp.error }}" } }
             - type: if
               props: { when: "{{ act && act.confirm != '' }}" }
               children:
@@ -205,7 +212,7 @@ root:
                       props: { when: "{{ act.inputs[0].kind != 'switch' }}" }
                       children:
                         - type: ui-field
-                          props: { label: "{{ act.inputs[0].label + (act.inputs[0].required ? '' : ' (optional)') }}", description: "{{ act.inputs[0].help }}" }
+                          props: { label: "{{ act.inputs[0].label + (act.inputs[0].required ? '' : ' (optional)') }}", description: "{{ act.inputs[0].help }}", error: "{{ resp && resp.field == 0 ? resp.error : '' }}" }
                           children:
                             - type: if
                               props: { when: "{{ act.inputs[0].kind == 'select' }}" }
@@ -229,7 +236,7 @@ root:
                       props: { when: "{{ act.inputs[1].kind != 'switch' }}" }
                       children:
                         - type: ui-field
-                          props: { label: "{{ act.inputs[1].label + (act.inputs[1].required ? '' : ' (optional)') }}", description: "{{ act.inputs[1].help }}" }
+                          props: { label: "{{ act.inputs[1].label + (act.inputs[1].required ? '' : ' (optional)') }}", description: "{{ act.inputs[1].help }}", error: "{{ resp && resp.field == 1 ? resp.error : '' }}" }
                           children:
                             - type: if
                               props: { when: "{{ act.inputs[1].kind == 'select' }}" }
@@ -253,7 +260,7 @@ root:
                       props: { when: "{{ act.inputs[2].kind != 'switch' }}" }
                       children:
                         - type: ui-field
-                          props: { label: "{{ act.inputs[2].label + (act.inputs[2].required ? '' : ' (optional)') }}", description: "{{ act.inputs[2].help }}" }
+                          props: { label: "{{ act.inputs[2].label + (act.inputs[2].required ? '' : ' (optional)') }}", description: "{{ act.inputs[2].help }}", error: "{{ resp && resp.field == 2 ? resp.error : '' }}" }
                           children:
                             - type: if
                               props: { when: "{{ act.inputs[2].kind == 'select' }}" }
@@ -277,7 +284,7 @@ root:
                       props: { when: "{{ act.inputs[3].kind != 'switch' }}" }
                       children:
                         - type: ui-field
-                          props: { label: "{{ act.inputs[3].label + (act.inputs[3].required ? '' : ' (optional)') }}", description: "{{ act.inputs[3].help }}" }
+                          props: { label: "{{ act.inputs[3].label + (act.inputs[3].required ? '' : ' (optional)') }}", description: "{{ act.inputs[3].help }}", error: "{{ resp && resp.field == 3 ? resp.error : '' }}" }
                           children:
                             - type: if
                               props: { when: "{{ act.inputs[3].kind == 'select' }}" }
@@ -301,7 +308,7 @@ root:
                       props: { when: "{{ act.inputs[4].kind != 'switch' }}" }
                       children:
                         - type: ui-field
-                          props: { label: "{{ act.inputs[4].label + (act.inputs[4].required ? '' : ' (optional)') }}", description: "{{ act.inputs[4].help }}" }
+                          props: { label: "{{ act.inputs[4].label + (act.inputs[4].required ? '' : ' (optional)') }}", description: "{{ act.inputs[4].help }}", error: "{{ resp && resp.field == 4 ? resp.error : '' }}" }
                           children:
                             - type: if
                               props: { when: "{{ act.inputs[4].kind == 'select' }}" }
@@ -325,7 +332,7 @@ root:
                       props: { when: "{{ act.inputs[5].kind != 'switch' }}" }
                       children:
                         - type: ui-field
-                          props: { label: "{{ act.inputs[5].label + (act.inputs[5].required ? '' : ' (optional)') }}", description: "{{ act.inputs[5].help }}" }
+                          props: { label: "{{ act.inputs[5].label + (act.inputs[5].required ? '' : ' (optional)') }}", description: "{{ act.inputs[5].help }}", error: "{{ resp && resp.field == 5 ? resp.error : '' }}" }
                           children:
                             - type: if
                               props: { when: "{{ act.inputs[5].kind == 'select' }}" }
@@ -349,7 +356,7 @@ root:
                       props: { when: "{{ act.inputs[6].kind != 'switch' }}" }
                       children:
                         - type: ui-field
-                          props: { label: "{{ act.inputs[6].label + (act.inputs[6].required ? '' : ' (optional)') }}", description: "{{ act.inputs[6].help }}" }
+                          props: { label: "{{ act.inputs[6].label + (act.inputs[6].required ? '' : ' (optional)') }}", description: "{{ act.inputs[6].help }}", error: "{{ resp && resp.field == 6 ? resp.error : '' }}" }
                           children:
                             - type: if
                               props: { when: "{{ act.inputs[6].kind == 'select' }}" }
@@ -373,7 +380,7 @@ root:
                       props: { when: "{{ act.inputs[7].kind != 'switch' }}" }
                       children:
                         - type: ui-field
-                          props: { label: "{{ act.inputs[7].label + (act.inputs[7].required ? '' : ' (optional)') }}", description: "{{ act.inputs[7].help }}" }
+                          props: { label: "{{ act.inputs[7].label + (act.inputs[7].required ? '' : ' (optional)') }}", description: "{{ act.inputs[7].help }}", error: "{{ resp && resp.field == 7 ? resp.error : '' }}" }
                           children:
                             - type: if
                               props: { when: "{{ act.inputs[7].kind == 'select' }}" }
@@ -397,7 +404,7 @@ root:
                       props: { when: "{{ act.inputs[8].kind != 'switch' }}" }
                       children:
                         - type: ui-field
-                          props: { label: "{{ act.inputs[8].label + (act.inputs[8].required ? '' : ' (optional)') }}", description: "{{ act.inputs[8].help }}" }
+                          props: { label: "{{ act.inputs[8].label + (act.inputs[8].required ? '' : ' (optional)') }}", description: "{{ act.inputs[8].help }}", error: "{{ resp && resp.field == 8 ? resp.error : '' }}" }
                           children:
                             - type: if
                               props: { when: "{{ act.inputs[8].kind == 'select' }}" }
@@ -421,7 +428,7 @@ root:
                       props: { when: "{{ act.inputs[9].kind != 'switch' }}" }
                       children:
                         - type: ui-field
-                          props: { label: "{{ act.inputs[9].label + (act.inputs[9].required ? '' : ' (optional)') }}", description: "{{ act.inputs[9].help }}" }
+                          props: { label: "{{ act.inputs[9].label + (act.inputs[9].required ? '' : ' (optional)') }}", description: "{{ act.inputs[9].help }}", error: "{{ resp && resp.field == 9 ? resp.error : '' }}" }
                           children:
                             - type: if
                               props: { when: "{{ act.inputs[9].kind == 'select' }}" }

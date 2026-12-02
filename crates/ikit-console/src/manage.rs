@@ -620,6 +620,34 @@ impl Vals {
     }
 }
 
+/// A refusal about one of the form's inputs, so the dialog can show it on that field.
+#[derive(Debug)]
+pub struct FieldError {
+    /// The input's name in tools.yaml.
+    pub name: String,
+    /// Its place on the form (`in0`…), filled in by [`start`].
+    pub index: Option<usize>,
+    pub msg: String,
+}
+
+impl std::fmt::Display for FieldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+
+impl std::error::Error for FieldError {}
+
+/// Ties an error to input `name`.
+fn on_field(name: &str, e: impl std::fmt::Display) -> anyhow::Error {
+    FieldError {
+        name: name.to_string(),
+        index: None,
+        msg: e.to_string(),
+    }
+    .into()
+}
+
 fn no_dash(v: &str, what: &str) -> Result<()> {
     if v.starts_with('-') {
         bail!("{what} can't start with '-'");
@@ -649,7 +677,7 @@ fn build(template: &[String], v: &Vals, labels: &HashMap<String, String>) -> Res
         } else if let Some((flag, name)) = t.split_once("*={") {
             let name = name.trim_end_matches('}');
             for item in v.get(name).0.many() {
-                no_control(&item, &label(name))?;
+                no_control(&item, &label(name)).map_err(|e| on_field(name, e))?;
                 out.push(format!("{flag}={item}"));
             }
         } else if let Some((flag, name)) = t.split_once("={") {
@@ -657,7 +685,7 @@ fn build(template: &[String], v: &Vals, labels: &HashMap<String, String>) -> Res
             let (val, _) = v.get(name);
             let s = val.one();
             if !s.is_empty() {
-                no_control(&s, &label(name))?;
+                no_control(&s, &label(name)).map_err(|e| on_field(name, e))?;
                 out.push(format!("{flag}={s}"));
             }
         } else if let Some(inner) = t.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
@@ -675,15 +703,16 @@ fn build(template: &[String], v: &Vals, labels: &HashMap<String, String>) -> Res
             for s in items {
                 if s.is_empty() {
                     if mode == '=' {
-                        bail!("{} is needed", label(name));
+                        return Err(on_field(name, format!("{} is needed", label(name))));
                     }
                     continue;
                 }
                 if typed && !after_dashes {
-                    no_dash(&s, &label(name))?;
+                    no_dash(&s, &label(name))
                 } else {
-                    no_control(&s, &label(name))?;
+                    no_control(&s, &label(name))
                 }
+                .map_err(|e| on_field(name, e))?;
                 out.push(s);
             }
         } else if t.contains('{') {
@@ -776,14 +805,39 @@ fn check_needed_with(inputs: &[Input], input: &HashMap<String, Val>) -> Result<(
                 .iter()
                 .find(|x| &x.name == other)
                 .map_or(other.as_str(), |x| &x.label);
-            bail!("{} is needed with {with}", i.label);
+            return Err(on_field(
+                &i.name,
+                format!("{} is needed with {with}", i.label),
+            ));
         }
     }
     Ok(())
 }
 
-/// Checks a request and starts its job; the job's id.
+/// Checks a request and starts its job; the job's id. A refusal about one input comes back
+/// as a [`FieldError`] with its place on the form.
 pub fn start(jobs: &Jobs, key: u64, req: Run) -> Result<u64> {
+    let (section_id, action_id) = (req.section.clone(), req.action.clone());
+    start_checked(jobs, key, req).map_err(|e| place_field(e, &section_id, &action_id))
+}
+
+/// Fills in a [`FieldError`]'s place on the form of `section`'s `action`.
+fn place_field(e: anyhow::Error, section_id: &str, action_id: &str) -> anyhow::Error {
+    match e.downcast::<FieldError>() {
+        Ok(mut f) => {
+            f.index = section(section_id).ok().and_then(|s| {
+                s.actions
+                    .iter()
+                    .find(|a| a.id == action_id)
+                    .and_then(|a| a.inputs.iter().position(|i| i.name == f.name))
+            });
+            f.into()
+        }
+        Err(e) => e,
+    }
+}
+
+fn start_checked(jobs: &Jobs, key: u64, req: Run) -> Result<u64> {
     let sec = section(&req.section)?;
     let act = sec
         .actions
@@ -832,12 +886,15 @@ pub fn start(jobs: &Jobs, key: u64, req: Run) -> Result<u64> {
             "secrets" => {
                 let mut keys = Vec::new();
                 for l in lines(&s) {
-                    let (k, value) = l
-                        .split_once('=')
-                        .ok_or_else(|| anyhow!("{}: each line is KEY=value", i.label))?;
+                    let (k, value) = l.split_once('=').ok_or_else(|| {
+                        on_field(&i.name, format!("{}: each line is KEY=value", i.label))
+                    })?;
                     let k = k.trim();
                     if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || k.is_empty() {
-                        bail!("{}: {k} isn't a field name", i.label);
+                        return Err(on_field(
+                            &i.name,
+                            format!("{}: {k} isn't a field name", i.label),
+                        ));
                     }
                     masked.push(value.to_string());
                     keys.push(k.to_string());
@@ -849,10 +906,10 @@ pub fn start(jobs: &Jobs, key: u64, req: Run) -> Result<u64> {
             _ => Val::One(s.trim().to_string()),
         };
         if i.required && val.empty() {
-            bail!("{} is needed", i.label);
+            return Err(on_field(&i.name, format!("{} is needed", i.label)));
         }
         if i.kind == "number" && !val.empty() && val.one().parse::<i64>().is_err() {
-            bail!("{} must be a number", i.label);
+            return Err(on_field(&i.name, format!("{} must be a number", i.label)));
         }
         if i.kind == "select" && !val.empty() && i.source.is_none() && !i.options.is_empty() {
             let ok = i.options.iter().any(|c| match c {
@@ -860,7 +917,10 @@ pub fn start(jobs: &Jobs, key: u64, req: Run) -> Result<u64> {
                 Choice::Labelled { value, .. } => *value == val.one(),
             });
             if !ok {
-                bail!("{}: not one of the choices", i.label);
+                return Err(on_field(
+                    &i.name,
+                    format!("{}: not one of the choices", i.label),
+                ));
             }
         }
         if i.kind == "textfile" && !val.empty() {
@@ -1225,5 +1285,32 @@ mod tests {
         assert_eq!(col(0, "Endpoint"), "");
         assert_eq!(col(1, "Endpoint"), "http://minio.lan:9000");
         assert_eq!(col(1, "Region"), "us-east-1");
+    }
+
+    #[test]
+    fn a_refusal_names_its_field() {
+        let e = place_field(
+            on_field("boundary", "Boundary is needed"),
+            "backends",
+            "add",
+        );
+        let f = e.downcast_ref::<FieldError>().unwrap();
+        let add = section("backends")
+            .unwrap()
+            .actions
+            .into_iter()
+            .find(|a| a.id == "add")
+            .unwrap();
+        assert_eq!(
+            f.index,
+            add.inputs.iter().position(|i| i.name == "boundary")
+        );
+        assert!(f.index.is_some());
+        // build() ties an empty positional to its input.
+        let err = b(&["svc", "show", "{name}"], &vals(&[])).unwrap_err();
+        assert_eq!(err.downcast_ref::<FieldError>().unwrap().name, "name");
+        // Anything else stays as it was.
+        let e = place_field(anyhow!("pick a workload"), "backends", "add");
+        assert!(e.downcast_ref::<FieldError>().is_none());
     }
 }

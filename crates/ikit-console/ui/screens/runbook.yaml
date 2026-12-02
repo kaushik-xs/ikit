@@ -148,6 +148,7 @@ root:
                     - type: ui-button
                       props: { label: Run…, disabled: "{{ wl == '' }}" }
                       attrs: { command: show-modal, commandfor: run-confirm }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" } ] }
         - type: ui-card
           props: { title: About it }
           children:
@@ -176,6 +177,11 @@ root:
     - type: ui-dialog
       props: { id: run-confirm, title: "{{ 'Run ' + name + ' on ' + wl + '?' }}", description: "It first shows what it will run with (in the job's log), then runs. Its result is kept in the history." }
       children:
+        # A refusal shows in the dialog, not only in the banner behind it.
+        - type: if
+          props: { when: "{{ resp && resp.error }}" }
+          children:
+            - { type: ui-alert, props: { variant: destructive, title: Not started, description: "{{ resp.error }}" } }
         - type: ui-dialog-footer
           children:
             - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }

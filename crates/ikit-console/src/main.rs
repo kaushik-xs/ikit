@@ -1162,7 +1162,15 @@ async fn manage_api(State(app): State<Shared>, AxJson(b): AxJson<manage::Run>) -
     let key = request_key(&("manage", &b));
     match manage::start(&app.jobs, key, b) {
         Ok(id) => started(id),
-        Err(e) => bad(format!("{e:#}")),
+        // About one input: the dialog shows it on that field (`field` is its place).
+        Err(e) => match e.downcast_ref::<manage::FieldError>() {
+            Some(f) => (
+                StatusCode::BAD_REQUEST,
+                AxJson(json!({ "error": f.msg, "field": f.index })),
+            )
+                .into_response(),
+            None => bad(format!("{e:#}")),
+        },
     }
 }
 
