@@ -229,6 +229,25 @@ fn request_key(request: &impl serde::Serialize) -> u64 {
 
 /// A name ikit can be given as an argument: never one that starts with `-`, which it would
 /// read as an option.
+/// A name as typed, the way ikit takes names: spaces become `-` and letters lowercase
+/// ("My Server" → "my-server"). Anything else (`_`, `.`) is left for [`slug_ok`] to refuse.
+pub(crate) fn slug_name(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase()
+}
+
+/// A new org's name or workload prefix, as ikit takes them (`ikit_core::is_slug`):
+/// lowercase letters, digits and `-`, starting with a letter or digit, not ending with `-`.
+pub(crate) fn slug_ok(s: &str) -> bool {
+    (1..=63).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && !s.ends_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 fn name_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
@@ -405,8 +424,9 @@ async fn new_page(State(app): State<Shared>, Query(q): Query<HashMap<String, Str
 }
 
 /// What Create would use and what stops it. A GET: the page sends "x" for secrets it has.
-async fn ready_api(State(app): State<Shared>, Query(n): Query<environment::New>) -> Response {
+async fn ready_api(State(app): State<Shared>, Query(mut n): Query<environment::New>) -> Response {
     app.watch.looked();
+    n.new_org = slug_name(&n.new_org);
     AxJson(environment::ready(&n, &app.watch).await).into_response()
 }
 
@@ -423,8 +443,9 @@ fn start_new(app: &App, key: u64, n: environment::New, undo: Vec<(String, String
 
 async fn environment_create(
     State(app): State<Shared>,
-    AxJson(n): AxJson<environment::New>,
+    AxJson(mut n): AxJson<environment::New>,
 ) -> Response {
+    n.new_org = slug_name(&n.new_org);
     let check = environment::ready(&n, &app.watch).await;
     if check["ok"] != true {
         return bad(check["stop"].as_str().unwrap_or("not ready"));
@@ -835,15 +856,18 @@ async fn job_api(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response
 
 async fn org_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
     let (name, prefix, envs, display, color, logo) = (
-        s(&b, "name"),
-        s(&b, "prefix"),
+        slug_name(&s(&b, "name")),
+        slug_name(&s(&b, "prefix")),
         s(&b, "envs"),
         s(&b, "displayName"),
         s(&b, "color").to_ascii_lowercase(),
         s(&b, "logo"),
     );
-    if !name_ok(&name) {
-        return bad("name the org: letters, digits, - and _");
+    if !slug_ok(&name) {
+        return bad("name the org: letters, digits and - (spaces become -; no _), e.g. acme");
+    }
+    if !prefix.is_empty() && (!slug_ok(&prefix) || prefix.len() > 32) {
+        return bad("the workload prefix: up to 32 letters, digits and - (spaces become -; no _)");
     }
     if !color.is_empty() && !color_ok(&color) {
         return bad("pick a color, e.g. #0d8af0");
@@ -973,8 +997,11 @@ async fn target_attach(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Re
         s(&b, "ssh"),
         s(&b, "identity"),
     );
-    if !name_ok(&name) || !name_ok(&org) {
-        return bad("name the target: letters, digits, - and _");
+    let name = slug_name(&name);
+    if !slug_ok(&name) || !name_ok(&org) {
+        return bad(
+            "name the target: letters, digits and - (spaces become -; no _), e.g. my-server",
+        );
     }
     if mode == "ssh"
         && (ssh.is_empty() || ssh.contains(char::is_whitespace) || ssh.starts_with('-'))
@@ -2954,4 +2981,35 @@ async fn main() -> Result<()> {
         .with_graceful_shutdown(shutdown(jobs))
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{slug_name, slug_ok};
+
+    #[test]
+    fn spaces_become_dashes() {
+        assert_eq!(slug_name("  My Server  2 "), "my-server-2");
+        assert_eq!(slug_name("acme"), "acme");
+        assert!(slug_ok(&slug_name("Test Dec 2")));
+        assert!(!slug_ok(&slug_name("my_server")));
+    }
+
+    #[test]
+    fn org_names_are_slugs_like_ikit_takes() {
+        for ok in ["acme", "acme-2", "9lives", "wl-acme"] {
+            assert!(slug_ok(ok), "{ok}");
+        }
+        for bad in [
+            "acme_corp",
+            "Acme",
+            "acme corp",
+            "acme.io",
+            "-acme",
+            "acme-",
+            "",
+        ] {
+            assert!(!slug_ok(bad), "{bad}");
+        }
+    }
 }

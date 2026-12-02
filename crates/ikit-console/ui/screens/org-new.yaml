@@ -27,7 +27,7 @@ root:
                   style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
                   children:
                     - type: ui-field
-                      props: { label: Name, description: "Letters, digits, - and _. e.g. acme" }
+                      props: { label: Name, description: "Letters, digits and -; spaces become -. e.g. acme", error: "{{ replace(newName, '_', '') != newName || replace(newName, '.', '') != newName ? 'Only letters, digits and - (no _ or .)' : '' }}" }
                       children: [ { type: ui-input, props: { bind: newName, placeholder: acme } } ]
                     - type: ui-field
                       props: { label: Display name, description: Optional }
@@ -42,7 +42,7 @@ root:
                   style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
                   children:
                     - type: ui-field
-                      props: { label: Workload prefix, description: "Default wl-<name>; unique on shared targets" }
+                      props: { label: Workload prefix, description: "Default wl-<name>; unique on shared targets", error: "{{ replace(newPrefix, '_', '') != newPrefix || replace(newPrefix, '.', '') != newPrefix ? 'Only letters, digits and - (no _ or .)' : '' }}" }
                       children: [ { type: ui-input, props: { bind: newPrefix, placeholder: "{{ 'wl-' + (newName != '' ? newName : 'acme') }}" } } ]
                     - type: ui-field
                       props: { label: Environments, description: Comma separated }
@@ -53,11 +53,11 @@ root:
             - type: ui-description-list
               props: { divided: true }
               children:
-                - { type: ui-description-item, props: { label: Org, value: "{{ newName }}" } }
-                - { type: ui-description-item, props: { label: Workloads named, value: "{{ (newPrefix == '' ? 'wl-' + newName : newPrefix) + '-<env>-001' }}" } }
+                - { type: ui-description-item, props: { label: Org, value: "{{ lower(replace(trim(newName), ' ', '-')) }}" } }
+                - { type: ui-description-item, props: { label: Workloads named, value: "{{ lower(replace(trim(newPrefix == '' ? 'wl-' + newName : newPrefix), ' ', '-')) + '-<env>-001' }}" } }
                 - { type: ui-description-item, props: { label: Environments, value: "{{ newEnvs }}" } }
             - type: ui-button
-              props: { label: Create org, disabled: "{{ newName == '' }}" }
+              props: { label: Create org, disabled: "{{ newName == '' || replace(newName, '_', '') != newName || replace(newName, '.', '') != newName || replace(newPrefix, '_', '') != newPrefix || replace(newPrefix, '.', '') != newPrefix }}" }
               style: { width: 100%, margin-top: 16 }
               on:
                 click:

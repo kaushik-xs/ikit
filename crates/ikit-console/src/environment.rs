@@ -508,12 +508,12 @@ pub async fn ready(n: &New, watch: &Watch) -> Json {
         }
     };
     let name = n.name.trim();
-    if fresh && !name_ok(&org) {
+    if fresh && !crate::slug_ok(&org) {
         row(
             "b",
             "Org",
-            "no name".into(),
-            "Name the org under Advanced: letters, digits and -.",
+            "not allowed".into(),
+            "Name the org under Advanced: letters, digits and - (spaces become -; no _).",
             true,
         );
     } else if fresh && f.exists {
