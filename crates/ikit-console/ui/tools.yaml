@@ -1,5 +1,5 @@
-# Manage: every `ikit` command the console has no page of its own for, as sections like
-# the TUI's (crates/ikit-tui/src/sections.rs). `src/manage.rs` lists each section with
+# Manage: every `ikit` command the console has no page of its own for, as sections.
+# `src/manage.rs` lists each section with
 # `ikit … -o json` and runs its actions as jobs, with `--no-input`.
 #
 # A section: id, title, group (the Manage page's headings), scope (home: no org; org; wl:

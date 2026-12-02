@@ -9,7 +9,7 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 |---|---|---|
 | `ikit init` | Creates `~/.ikit` and migrates org DBs | First install, and **after every upgrade** |
 | `ikit identity create` / `show` | Machine key for encrypted org secrets | Before joining or sharing a team org |
-| `ikit tui` | Terminal UI over everything below (`:` runs any command) | Any time you prefer a UI to the CLI |
+| `ikit-console` | Web console over everything below, on this machine | Any time you prefer a UI to the CLI |
 
 ## 1. Org (the tenant boundary)
 
@@ -138,7 +138,6 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 | `env check <name>` / `env new [name] [--target t]` | Check, then create both workloads end to end | New local environment |
 | `env connect <app> [--platform p]` | Point an app at a platform and deploy | App without a platform |
 | `env retry <name>` / `env undo <name>` | Try again / remove everything it made, **with data** | After a failed or interrupted `env new` |
-| TUI: `W` environments, `0` problems | The same, with keys | `ikit tui` |
 
 ## 11. Storage and backups
 

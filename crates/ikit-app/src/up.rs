@@ -148,7 +148,7 @@ struct Values<'a> {
 
 /// Reads a recipe: a file, or a folder with a `recipe.yaml`.
 pub fn load_recipe(path: &Path) -> Result<(PathBuf, Recipe)> {
-    // Typed into a prompt (the TUI's), no shell has expanded it.
+    // Typed into a prompt or a console form, no shell has expanded it.
     let expanded = path
         .strip_prefix("~")
         .ok()

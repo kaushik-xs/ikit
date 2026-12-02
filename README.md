@@ -22,15 +22,9 @@ targets) are still open.
 
 ## Usage
 
-`ikit tui` opens a terminal UI (ratatui) over the whole flow below: orgs, profiles, registry,
-targets, workloads, groups and services, plan/apply/destroy, routes, hooks, resources, runs,
-backups, storage, networks, scripts and MCP tokens. On Workloads, `u` brings a whole env up
-with `ikit up` (its prompts run in the terminal) and `U` is its dry run. It runs these same commands underneath
-(`-o json` for lists), so locking, syncing and prompts behave exactly as on the command line;
-`:` runs any other `ikit` command from inside it.
-
-`ikit-console` is a web console on this machine over the same commands; see
-[crates/ikit-console](crates/ikit-console/README.md).
+`ikit-console` is a web console on this machine over the whole flow below. It runs these same
+commands underneath (`-o json` for lists), so locking, syncing and prompts behave exactly as on
+the command line; see [crates/ikit-console](crates/ikit-console/README.md).
 
 ```bash
 ikit init                                          # creates ~/.ikit; re-run after upgrading ikit

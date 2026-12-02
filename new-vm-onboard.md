@@ -364,7 +364,7 @@ postgres (`wl-regere-dev-001` and `-002`), and test a `backup restore` once.
 | Redo the env from scratch | `env-up.sh ... --app <app-wl> --platform <pf-wl> --reset` |
 | Fix drift | `ikit apply --force` |
 | Tear down | `ikit destroy --wl <wl>` (add `--volumes` only to **delete data**) → `ikit wl rm <wl>` |
-| UI instead of CLI | `ikit tui` |
+| UI instead of CLI | `ikit-console` |
 
 ## Troubleshooting
 

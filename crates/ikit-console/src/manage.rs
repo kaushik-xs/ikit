@@ -1,5 +1,5 @@
 //! Manage: the `ikit` commands that have no page of their own, as sections described in
-//! `ui/tools.yaml` (the TUI's sections, in the browser). A section lists rows with
+//! `ui/tools.yaml`. A section lists rows with
 //! `ikit … -o json`; its actions build an argument list from a template and the answers
 //! to their inputs, and run as jobs. Arguments are a list (no shell), user values never
 //! stand alone where they could read as a flag, and secrets go in environment variables.

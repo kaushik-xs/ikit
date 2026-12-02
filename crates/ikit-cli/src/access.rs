@@ -35,10 +35,9 @@ use Access::{Read, Write};
 impl Command {
     pub fn access(&self) -> Access {
         match self {
-            // The TUI runs other ikit commands, each with its own session.
+            // These run other ikit commands, each with its own session, or none at all.
             Command::Init
             | Command::Identity(_)
-            | Command::Tui
             | Command::Env(_)
             | Command::Ask { .. }
             | Command::Doctor { all_orgs: true } => Access::None,

@@ -1462,7 +1462,3 @@ Bring a whole env up from a recipe: asks for the domains and secrets once, works
 - `--tls` How the domains are served (default: what the env uses, else acme)
 - `--dry-run` Show what would change, and stop
 - `-y`, `--yes` Skip the confirmation
-
-## `ikit tui`
-
-Open a terminal UI over the whole flow (orgs, registry, targets, workloads, deploys, routes, hooks, ...). It runs these same commands underneath

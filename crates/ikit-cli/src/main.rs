@@ -203,9 +203,6 @@ enum Command {
     /// the rest, shows what it would do, then sets up and deploys it. Run it again to repair
     /// or change the env.
     Up(cmd::up::UpArgs),
-    /// Open a terminal UI over the whole flow (orgs, registry, targets, workloads, deploys,
-    /// routes, hooks, ...). It runs these same commands underneath.
-    Tui,
 }
 
 impl Ctx {
@@ -251,7 +248,7 @@ pub struct Ctx {
     pub output: Output,
     pub interactive: bool,
     pub identity: ikit_app::IdentityOptions,
-    /// Global flags given on the command line that must reach commands `ikit tui` runs.
+    /// Global flags given on the command line that must reach the ikit commands this one runs.
     pub forward: Vec<String>,
 }
 
@@ -371,12 +368,11 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
         Command::Doctor { all_orgs } => cmd::doctor::run(ctx, all_orgs).await,
         Command::Ask { question } => cmd::doctor::ask(ctx, &question.join(" ")).await,
         Command::Env(c) => cmd::env::run(ctx, c).await,
-        Command::Tui => cmd::tui::run(ctx).await,
     }
 }
 
-/// The global flags `ikit tui` passes on to the commands it runs (--org and --wl follow the
-/// TUI's own selection instead). Values that came from the environment reach them anyway.
+/// The global flags passed on to ikit commands this one runs (e.g. `ikit env`); --org and --wl
+/// are given per command instead. Values that came from the environment reach them anyway.
 fn forwarded_flags(cli: &Cli) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(home) = &cli.home {
