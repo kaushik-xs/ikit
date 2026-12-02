@@ -94,3 +94,16 @@ button.k-org{display:flex;align-items:center;gap:10px;height:44px;padding:0 12px
 .k-orgrow{display:flex;align-items:center;gap:10px;width:100%;padding:8px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}.k-orgrow:hover{background:#0a1f31}.k-orgrow.on{background:color-mix(in srgb,var(--k-accent) 18%,#04121f);box-shadow:inset 3px 0 var(--k-accent)}
 .k-org-tag{margin-left:auto;font-size:11px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--k-accent) 25%,transparent);color:#e8f1fa;flex:none}
 .k-org-foot{display:flex;gap:4px;flex-wrap:wrap;border-top:1px solid #0f2a40;margin-top:6px;padding-top:6px}.k-org-foot a{padding:6px 8px;border-radius:6px;font-size:13px;color:#c4d4e3;text-decoration:none}.k-org-foot a:hover{background:#0a1f31;color:#fff}
+/* Sidebar: scrolls on its own, folds to icons (html.k-mini, kept in localStorage), tooltips (#k-tip) */
+.k-side{overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#1b3a55 transparent}
+.k-side::-webkit-scrollbar{width:6px}.k-side::-webkit-scrollbar-thumb{background:#1b3a55;border-radius:3px}
+.k-fold{display:flex;gap:12px;align-items:center;padding:8px 12px;margin-bottom:4px;border:0;border-radius:8px;background:none;color:#8aa0b5;font:inherit;font-size:12px;cursor:pointer;flex:none}.k-fold:hover{background:#0b2236;color:#fff}.k-fold svg{flex:none;transition:transform .15s}
+.k-wrap{transition:grid-template-columns .15s}
+html.k-mini .k-wrap{grid-template-columns:58px minmax(0,1fr)}
+html.k-mini .k-side{padding:10px 6px}
+html.k-mini .k-side a,html.k-mini .k-fold{justify-content:center;padding:10px 0}
+html.k-mini .k-side a span,html.k-mini .k-fold span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+html.k-mini .k-side i,html.k-mini .k-side .f{display:none}
+html.k-mini .k-sec{font-size:0;padding:6px 0;border-top:1px solid #0f2a40;margin:4px 6px}
+html.k-mini .k-fold svg{transform:rotate(180deg)}
+#k-tip{position:fixed;z-index:1000;pointer-events:none;background:#0b2236;border:1px solid #1b4262;color:#e8f1fa;font-size:12.5px;line-height:1.35;padding:6px 10px;border-radius:6px;max-width:260px;box-shadow:0 6px 18px #0008;opacity:0;transition:opacity .1s}#k-tip.on{opacity:1}

@@ -24,6 +24,14 @@ static EMBEDDED: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui");
 /// from the back-forward cache).
 const LOADER: &str = r#"<div id="k-load" aria-hidden="true"></div><script>(()=>{const b=document.getElementById('k-load');const go=()=>b.classList.add('on');const stop=()=>b.classList.remove('on');addEventListener('beforeunload',go);addEventListener('pagehide',stop);addEventListener('pageshow',stop);document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href]');if(!a||e.defaultPrevented||e.button||e.metaKey||e.ctrlKey||e.shiftKey||a.target==='_blank'||a.hasAttribute('download'))return;const u=new URL(a.href,location.href);if(u.origin!==location.origin||(u.pathname===location.pathname&&u.search===location.search&&u.hash))return;go()},true)})()</script>"#;
 
+/// Before the page paints: the sidebar folded if it was left folded (no flash).
+const SIDE_EARLY: &str = r#"<script>try{if(localStorage.getItem('k-side')==='mini')document.documentElement.classList.add('k-mini')}catch(e){}</script>"#;
+
+/// The sidebar: the fold button (and `[` from the keyboard) and tooltips. A tooltip is a
+/// fixed element placed beside the item, so the scrolling sidebar can't clip it; the
+/// items' `title`s move into it so the browser's own doesn't show as well.
+const SIDE: &str = r#"<div id="k-tip" role="tooltip"></div><script>(()=>{const h=document.documentElement,tip=document.getElementById('k-tip');const fold=()=>{const m=h.classList.toggle('k-mini');try{localStorage.setItem('k-side',m?'mini':'full')}catch(e){}document.querySelectorAll('[data-k-fold]').forEach(b=>{b.setAttribute('aria-label',m?'Expand the menu':'Collapse the menu');b.setAttribute('aria-expanded',String(!m))})};const sync=()=>{const m=h.classList.contains('k-mini');document.querySelectorAll('[data-k-fold]').forEach(b=>{b.setAttribute('aria-label',m?'Expand the menu':'Collapse the menu');b.setAttribute('aria-expanded',String(!m))});document.querySelectorAll('.k-side [title]').forEach(e=>{if(!e.dataset.tip)e.dataset.tip=e.getAttribute('title');e.removeAttribute('title')})};document.addEventListener('DOMContentLoaded',sync);if(document.readyState!=='loading')sync();document.addEventListener('click',e=>{if(e.target.closest&&e.target.closest('[data-k-fold]')){e.preventDefault();fold();hide()}});document.addEventListener('keydown',e=>{if(e.key!=='['||e.metaKey||e.ctrlKey||e.altKey)return;const t=e.target;if(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))return;fold()});const hide=()=>tip.classList.remove('on');const show=el=>{const t=el.dataset.tip;if(!t)return;tip.textContent=t;const r=el.getBoundingClientRect();tip.style.left=(r.right+10)+'px';tip.style.top='0px';const th=tip.offsetHeight;tip.style.top=Math.max(6,Math.min(innerHeight-th-6,r.top+r.height/2-th/2))+'px';tip.classList.add('on')};const at=e=>e.target.closest&&e.target.closest('.k-side [data-tip]');document.addEventListener('mouseover',e=>{const el=at(e);el?show(el):hide()});document.addEventListener('focusin',e=>{const el=at(e);el?show(el):hide()});document.addEventListener('focusout',hide);document.addEventListener('scroll',hide,true)})()</script>"#;
+
 /// Where pages link iRender's scripts, styles and theme (`Ui::asset`).
 pub const ASSETS: &str = "/irender/";
 
@@ -175,7 +183,8 @@ impl Ui {
             .map_err(|e| anyhow!("rendering {screen}: {e}"))?;
         let html = page.document(&format!("{title} · ikit console"));
         let html = html.replacen("<head>", &format!("<head><link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"/console.css\">{org_style}"), 1);
-        Ok(html.replacen("<body>", &format!("<body>{LOADER}"), 1))
+        let html = html.replacen("<head>", &format!("<head>{SIDE_EARLY}"), 1);
+        Ok(html.replacen("<body>", &format!("<body>{LOADER}"), 1).replacen("</body>", &format!("{SIDE}</body>"), 1))
     }
 
     pub async fn page(&self, screen: &str, nav: &str, title: &str, data: Json) -> Response {
