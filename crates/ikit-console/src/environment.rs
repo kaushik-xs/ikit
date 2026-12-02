@@ -389,7 +389,9 @@ const AWS_REGIONS: &[(&str, &str)] = &[
 fn region_options(profile_regions: &serde_json::Map<String, Json>) -> Vec<Json> {
     let mut out: Vec<Json> = AWS_REGIONS
         .iter()
-        .map(|(code, name)| json!({ "value": code, "label": name, "badge": code, "keywords": code }))
+        .map(
+            |(code, name)| json!({ "value": code, "label": name, "badge": code, "keywords": code }),
+        )
         .collect();
     for r in profile_regions.values().filter_map(Json::as_str) {
         if !AWS_REGIONS.iter().any(|(c, _)| *c == r) {
@@ -1178,9 +1180,12 @@ pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> R
             .ikit_json(&["--org", &org, "profile", "list"])
             .await
             .unwrap_or(Json::Null);
-        if let Some(p) = profiles.as_array().into_iter().flatten().find(|p| {
-            p["kind"] == "aws" && p["config"]["aws_profile"] == n.aws_profile.trim()
-        }) {
+        if let Some(p) = profiles
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["kind"] == "aws" && p["config"]["aws_profile"] == n.aws_profile.trim())
+        {
             req.profile_name = st(&p["name"]);
         }
     }
@@ -1554,7 +1559,7 @@ pub fn connect_page(watch: &Watch, org: &str, wl: &str) -> Result<Json> {
         .filter(|p| p.org == org && p.target == app.target && p.is_platform())
         .map(|p| {
             let users = all.iter().filter(|a| a.is_app() && crate::watch::platform_of(a, &all).is_some_and(|x| x.name == p.name)).map(|a| a.short()).collect::<Vec<_>>();
-            let how = if p.gw_at.iter().any(|g| g.starts_with("172.17.")) { "gateway open on the Docker bridge" } else { "its gateway will be opened on the Docker bridge, and it's deployed again" };
+            let how = if p.gw_at.iter().any(|g| crate::watch::open_to_same_host(g)) { "gateway open on the Docker bridge" } else { "its gateway will be opened on the Docker bridge, and it's deployed again" };
             json!({ "value": p.name, "title": p.short(), "sub": if users.is_empty() { how.to_string() } else { format!("{how}; shared with {}", users.join(", ")) } })
         })
         .collect();
@@ -1567,39 +1572,28 @@ pub fn connect_page(watch: &Watch, org: &str, wl: &str) -> Result<Json> {
 /// sockudo on the Docker bridge, the app's key derived from the platform's seed, the seed
 /// hook's sockudo address; then deploys.
 pub async fn connect(ctx: Ctx, org: String, app: String, pf: String) -> Result<()> {
-    const BRIDGE: &str = "172.17.0.1";
     ctx.about(&org, &app);
     let (o, a, p) = (org.as_str(), app.as_str(), pf.as_str());
     ctx.step("Open the platform's gateway");
-    let list = ctx
-        .ikit_json(&["--org", o, "--wl", p, "svc", "list"])
-        .await?;
-    let at = |list: &Json, svc: &str| {
-        list.as_array()
-            .into_iter()
-            .flatten()
-            .filter(|s| s["name"] == svc)
-            .flat_map(|s| s["publish"].as_array().cloned().unwrap_or_default())
-            .find(|x| x["bind"] == BRIDGE)
-            .and_then(|x| x["host"].as_u64())
-    };
-    let mut changed = false;
-    for (svc, port) in [("platform-gw", 8080), ("sockudo", 6002)] {
-        if at(&list, svc).is_none() {
-            ctx.ikit(&[
-                "--org",
-                o,
-                "--wl",
-                p,
-                "svc",
-                "publish",
-                svc,
-                &format!("{BRIDGE}::{port}"),
-            ])
-            .await?;
-            changed = true;
-        }
+    let wls = ctx.ikit_json(&["--org", o, "wl", "list"]).await?;
+    let target = wls
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|w| w["name"] == p)
+        .map(|w| st(&w["target"]))
+        .with_context(|| format!("no workload `{p}` in {o}"))?;
+    let at = launch::same_host(&launch::target_json(&ctx, Some(o), &target).await?, "");
+    if at.host == launch::DESKTOP_HOST {
+        ctx.info(format!(
+            "{target} runs Docker Desktop: the gateway is published on 127.0.0.1 and the app reaches it at {}",
+            launch::DESKTOP_HOST
+        ));
     }
+    let (gw, gw_changed) =
+        launch::ensure_published(&ctx, o, p, "platform-gw", &at.bind, 8080).await?;
+    let (so, so_changed) = launch::ensure_published(&ctx, o, p, "sockudo", &at.bind, 6002).await?;
+    let changed = gw_changed || so_changed;
     if changed {
         ctx.ikit(&[
             "--org",
@@ -1613,15 +1607,9 @@ pub async fn connect(ctx: Ctx, org: String, app: String, pf: String) -> Result<(
         ])
         .await?;
     } else {
-        ctx.info("already open on the Docker bridge");
+        ctx.info("already open to apps on this machine");
     }
-    let list = ctx
-        .ikit_json(&["--org", o, "--wl", p, "svc", "list"])
-        .await?;
-    let (gw, so) = (
-        at(&list, "platform-gw").context("platform-gw isn't published")?,
-        at(&list, "sockudo").context("sockudo isn't published")?,
-    );
+    let host = at.host;
     ctx.step("Make the app's key");
     let key = launch::gateway_key(&ctx, o, p).await?;
     ctx.step("Point the app at it");
@@ -1633,7 +1621,7 @@ pub async fn connect(ctx: Ctx, org: String, app: String, pf: String) -> Result<(
         "svc",
         "set",
         "launchpad",
-        &format!("PLATFORM_GW_URL=http://{BRIDGE}:{gw}"),
+        &format!("PLATFORM_GW_URL=http://{host}:{gw}"),
     ])
     .await?;
     ctx.ikit_env(
@@ -1661,7 +1649,7 @@ pub async fn connect(ctx: Ctx, org: String, app: String, pf: String) -> Result<(
         .find(|h| h["script"] == "seed-app")
     {
         let mut params = h["params"].as_object().cloned().unwrap_or_default();
-        params.insert("SOCKUDO_URL".into(), json!(format!("http://{BRIDGE}:{so}")));
+        params.insert("SOCKUDO_URL".into(), json!(format!("http://{host}:{so}")));
         params.remove("PLATFORM_GW_URL");
         let (name, phase) = (st(&h["name"]), st(&h["phase"]));
         let mut args: Vec<String> = [
@@ -1741,7 +1729,8 @@ mod tests {
     fn aws_profiles_from_config_and_credentials() {
         let text = "[default]\nregion=x\n[profile ikit-regere]\n[sso-session corp]\n[rg2k]\n[ikit-regere]\n";
         assert_eq!(parse_aws_profiles(text), ["default", "ikit-regere", "rg2k"]);
-        let org = json!([{ "kind": "aws", "name": "storage", "config": { "aws_profile": "rg2k" } }]);
+        let org =
+            json!([{ "kind": "aws", "name": "storage", "config": { "aws_profile": "rg2k" } }]);
         let local: Vec<String> = parse_aws_profiles(text);
         assert_eq!(aws_pick(&org, &local), "rg2k");
         assert_eq!(aws_pick(&json!([]), &local), "default");
@@ -1752,7 +1741,10 @@ mod tests {
         assert_eq!(regions["a"], "ap-south-1");
         assert!(!regions.contains_key("b"));
         let opts = region_options(&regions);
-        assert!(opts.iter().any(|o| o["value"] == "ap-south-1" && o["label"] == "Asia Pacific (Mumbai)"));
+        assert!(
+            opts.iter()
+                .any(|o| o["value"] == "ap-south-1" && o["label"] == "Asia Pacific (Mumbai)")
+        );
         assert_eq!(opts.last().unwrap()["value"], "xx-new-9");
     }
 

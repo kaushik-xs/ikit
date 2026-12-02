@@ -3,7 +3,7 @@
 # console.css; icons in icons.json (`I`).
 # Forms navigate to `#notice` when the server refuses: navigating to '' would reload the page
 # and lose everything typed.
-# Data on every page: nav, title, sys, today, I, org, loadError, search, runningJobs, envCount.
+# Data on every page: nav, title, sys, clis, today, I, org, loadError, search, runningJobs, envCount.
 # The sidebar is grouped by what people do (Home; Build; Run; Settings); every create
 # action is in the top bar's + Create menu and in the search palette.
 version: 1
@@ -528,6 +528,30 @@ root:
         - type: text
           props:
             value: ● {{ sys.text }}
+    - type: element
+      props:
+        tag: div
+      attrs:
+        class: k-clis
+        aria-label: Cloud CLIs on this machine
+      children:
+      - type: list
+        props:
+          items: '{{ clis }}'
+          as: c
+        style:
+          display: contents
+        children:
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: '{{ c.tone }}'
+            title: '{{ c.tip }}'
+          children:
+          - type: text
+            props:
+              value: '{{ c.text }}'
     - type: if
       props:
         when: '{{ runningJobs > 0 }}'

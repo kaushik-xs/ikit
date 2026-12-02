@@ -924,11 +924,26 @@ pub fn platform_of<'a>(app: &Workload, all: &'a [Workload]) -> Option<&'a Worklo
         return None;
     }
     let host = at.split(['/', ':']).next().unwrap_or("");
+    // Under Docker Desktop the app reaches a platform on its own machine at
+    // host.docker.internal, which is the platform's loopback publish.
+    let loopback = host
+        .eq_ignore_ascii_case(crate::launch::DESKTOP_HOST)
+        .then(|| format!("127.0.0.1{}", &at[host.len()..]));
     all.iter().find(|p| {
         p.org == app.org
             && p.is_platform()
-            && (p.gw_at.iter().any(|g| g == at) || p.gw_hosts.iter().any(|h| h == host))
+            && (p.gw_at.iter().any(|g| g == at)
+                || p.gw_hosts.iter().any(|h| h == host)
+                || loopback
+                    .as_ref()
+                    .is_some_and(|l| p.target == app.target && p.gw_at.iter().any(|g| g == l)))
     })
+}
+
+/// Whether a platform's gateway publish (`bind:port`) is open to apps on its machine: on
+/// the Docker bridge, or on loopback (Docker Desktop, reached at host.docker.internal).
+pub fn open_to_same_host(gw_at: &str) -> bool {
+    gw_at.starts_with("172.17.") || gw_at.starts_with("127.0.0.1:")
 }
 
 /// A failed run's error in words, when it's one the console knows.
@@ -1380,6 +1395,29 @@ mod tests {
             ),
             Some((95.0, 5120))
         );
+    }
+
+    #[test]
+    fn under_docker_desktop_apps_are_paired_through_host_docker_internal() {
+        let pf = Workload {
+            gw_at: vec!["127.0.0.1:10000".into()],
+            ..wl("wl-o-dev-001", &["data", "platform"])
+        };
+        let app = Workload {
+            gw_url: "http://host.docker.internal:10000".into(),
+            ..wl("wl-o-dev-002", &["data", "app"])
+        };
+        let all = vec![pf.clone(), app.clone()];
+        assert_eq!(
+            platform_of(&app, &all).map(|p| p.short()),
+            Some("dev-001".into())
+        );
+        // Not a platform on another machine with the same loopback port.
+        let elsewhere = Workload {
+            target: "other".into(),
+            ..pf
+        };
+        assert!(platform_of(&app, &[elsewhere, app.clone()]).is_none());
     }
 
     #[test]

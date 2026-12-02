@@ -12,6 +12,7 @@
 
 mod access;
 mod alerts;
+mod clis;
 mod environment;
 mod ikit;
 mod jobs;
@@ -48,6 +49,8 @@ pub struct App {
     /// it once; the console then keeps it in an HttpOnly, SameSite=Strict cookie.
     pub token: Option<String>,
     pub watch: watch::Watch,
+    /// The AWS CLI's and gcloud's versions, for the top bar.
+    pub clis: clis::Clis,
     /// Alerts sent from here.
     pub alerts: alerts::Log,
     /// The listener for teammates (viewer links only), if IKIT_CONSOLE_SHARE_ADDR is set.
@@ -271,6 +274,7 @@ async fn page(app: &App, screen: &str, nav: &str, title: &str, data: Result<Json
     app.watch.looked();
     if let Json::Object(d) = &mut data {
         d.insert("sys".into(), app.watch.status());
+        d.insert("clis".into(), app.clis.status());
         d.insert(
             "today".into(),
             json!(
@@ -2941,6 +2945,8 @@ async fn main() -> Result<()> {
             }
         });
     }
+    let clis = clis::Clis::default();
+    clis.spawn();
     let alert_log = alerts::Log::default();
     alerts::spawn(watch.clone(), alert_log.clone());
     let app = Arc::new(App {
@@ -2951,6 +2957,7 @@ async fn main() -> Result<()> {
         alerts: alert_log,
         share,
         watch,
+        clis,
         news: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind(addr).await?;
