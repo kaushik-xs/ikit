@@ -499,6 +499,31 @@ impl RegistryRepo for SqliteRegistry {
         rows.into_iter()
             .map(|r| {
                 Ok(Usage {
+                    registry: name.to_owned(),
+                    version: Version::parse(&r.version).map_err(|e| corrupt(&r.version, e))?,
+                    workload: r.workload,
+                    service: r.service,
+                })
+            })
+            .collect()
+    }
+
+    async fn usage_all(&self) -> Result<Vec<Usage>> {
+        let rows = sqlx::query!(
+            r#"SELECT r.name AS "registry!", w.name AS "workload!", s.name AS "service!",
+                      v.version AS "version!"
+               FROM services s
+               JOIN workloads w ON w.id = s.workload_id
+               JOIN registry_services r ON r.id = s.registry_service_id
+               JOIN registry_versions v ON v.id = s.registry_version_id
+               ORDER BY r.name, w.name, s.name"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(Usage {
+                    registry: r.registry,
                     version: Version::parse(&r.version).map_err(|e| corrupt(&r.version, e))?,
                     workload: r.workload,
                     service: r.service,

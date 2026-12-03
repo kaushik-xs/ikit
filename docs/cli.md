@@ -409,7 +409,7 @@ Write the registry as YAML (to stdout, or --file)
 
 Show which workload services use a registry service
 
-- `<NAME>`
+- `<NAME>` Leave out to list what uses every service
 
 ### `ikit registry outdated`
 

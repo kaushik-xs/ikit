@@ -2950,6 +2950,112 @@ async fn delete_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
     started(id)
 }
 
+/// The registry services a bulk delete names: each a valid name, once, at most
+/// [`pages::MAX_BULK_DELETE`] of them. `None` if any isn't.
+fn bulk_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names.into_iter().map(str::trim).filter(|n| !n.is_empty()) {
+        if !name_ok(n) {
+            return None;
+        }
+        if !out.iter().any(|o| o == n) {
+            out.push(n.to_string());
+        }
+    }
+    (!out.is_empty() && out.len() <= pages::MAX_BULK_DELETE).then_some(out)
+}
+
+/// Confirms deleting the registry services picked on the Services page
+/// (`?org=…&names=a,b`): only those no workload uses.
+async fn delete_services_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    let names = q.get("names").map(String::as_str).unwrap_or("");
+    let Some(names) = bulk_names(names.split(',')).filter(|_| name_ok(&org)) else {
+        return lost(&app, "There's nothing like that to delete.").await;
+    };
+    let d = pages::delete_services(&org, &names).await;
+    let title = d
+        .as_ref()
+        .map(|d| pages::st(&d["heading"]))
+        .unwrap_or_else(|_| "Delete services".into());
+    page(&app, "delete-services", "registry", &title, d).await
+}
+
+/// Deletes several registry services (`ikit registry rm` each) once `delete N` is typed
+/// back. What workloads use is checked again here and refused, not skipped.
+async fn delete_services_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, confirm) = (s(&b, "org"), s(&b, "confirm"));
+    let picked = b["names"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Json::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    let Some(names) = bulk_names(picked) else {
+        return bad("pick the services to delete");
+    };
+    let check = match pages::delete_services(&org, &names).await {
+        Ok(c) => c,
+        Err(e) => return bad(format!("{e:#}")),
+    };
+    let blocked: Vec<String> = pages::arr(&check["blocked"])
+        .iter()
+        .map(|b| pages::st(&b["text"]))
+        .collect();
+    if !blocked.is_empty() {
+        return bad(format!(
+            "only services no workload uses can be deleted: {}",
+            blocked.join("; ")
+        ));
+    }
+    let deletable: Vec<String> = pages::arr(&check["deletable"])
+        .iter()
+        .map(pages::st)
+        .collect();
+    if deletable.is_empty() {
+        return bad("nothing left to delete");
+    }
+    let word = pages::st(&check["confirmWord"]);
+    if confirm != word {
+        return bad(format!("type {word} to confirm"));
+    }
+    let steps: Vec<String> = deletable.iter().map(|n| format!("Delete {n}")).collect();
+    let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let job_steps = steps.clone();
+    let title = format!(
+        "Delete {} registry service{}",
+        deletable.len(),
+        if deletable.len() == 1 { "" } else { "s" }
+    );
+    let id = app.jobs.start(
+        request_key(&("delete-services", &b)),
+        &title,
+        "registry",
+        &step_refs,
+        move |ctx| async move {
+            let mut failed = Vec::new();
+            for (n, step) in deletable.iter().zip(&job_steps) {
+                ctx.step(step);
+                if let Err(e) = ctx.ikit(&["--org", &org, "registry", "rm", n, "-y"]).await {
+                    ctx.warn(format!("{n}: {e:#}"));
+                    failed.push(n.clone());
+                }
+            }
+            ctx.link("Back to Services", format!("/registry?org={org}"));
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("couldn't delete {}", failed.join(", ")))
+            }
+        },
+    );
+    started(id)
+}
+
 /// Undoes a failed launch: backs up their databases if asked, destroys the workloads it
 /// created (with their volumes) and removes them, with or without their buckets and queues.
 async fn job_cleanup(
@@ -3110,6 +3216,8 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/services/edit", post(service_edit))
         .route("/delete", get(delete_page))
         .route("/api/delete", post(delete_api))
+        .route("/delete/services", get(delete_services_page))
+        .route("/api/delete/services", post(delete_services_api))
         .route("/api/workloads", post(workload_create))
         .route("/api/workloads/values", post(workload_values))
         .route("/api/secrets", post(secret_set))

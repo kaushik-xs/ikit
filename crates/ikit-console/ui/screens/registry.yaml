@@ -1,6 +1,7 @@
 # The org's service catalog, and importing one.
 # Data: org, orgOptions, services [{ name, displayName, category, description, version, image,
-#       pinned, versions, tags }], registryFile, scriptsDir (defaults from deploy/regere),
+#       pinned, versions, tags, usedBy (workloads using it, comma-joined), use (In use, Unused)
+#       }], registryFile, scriptsDir (defaults from deploy/regere),
 #       ghcrExpected (the org has a ghcr.io login or image: show the GHCR card).
 # Loaded after the page from /api/registry/ghcr (`ikit registry ghcr`): gh { shown, username,
 #       owners, added (owners added by hand), problems, packages [{ image, owner, name, visibility, updated, inCatalog,
@@ -10,6 +11,7 @@ state:
   pickOrg: "{{ org }}"
   gh: null
   newOwner: ''
+  picked: []
   ghStatus: ''
 root:
   type: stack
@@ -42,7 +44,7 @@ root:
           props: { when: "{{ services.length > 0 }}" }
           children:
             - type: ui-data-table
-              props: { rows: "{{ services }}", rowKey: name, search: Search services, pageSize: 25, title: Services, emptyText: "No services: import a registry." }
+              props: { rows: "{{ services }}", rowKey: name, search: Search services, pageSize: 25, title: Services, emptyText: "No services: import a registry.", selectable: true, bindSelection: picked }
               children:
                 - type: ui-data-table-column
                   props: { field: name, label: Service }
@@ -67,6 +69,22 @@ root:
                   props: { field: pinned, label: Image tag, filter: select }
                   children: [ { type: ui-status-badge, props: { status: "{{ row.pinned }}", tones: { Pinned: success, "Not pinned": neutral, "Moving tag": warning } } } ]
                 - { type: ui-data-table-column, props: { field: versions, label: Versions, align: right, hidden: true } }
+                - type: ui-data-table-column
+                  props: { field: use, label: Used by, filter: select }
+                  children:
+                    - type: if
+                      props: { when: "{{ row.usedBy == '' }}" }
+                      children: [ { type: ui-status-badge, props: { status: Unused, tones: { Unused: neutral } } } ]
+                    - type: if
+                      props: { when: "{{ row.usedBy != '' }}" }
+                      children: [ { type: text, props: { value: "{{ row.usedBy }}" }, style: { font-size: 12 } } ]
+                # Only services no workload uses can be deleted; the confirm page says which
+                # of the picked ones are still in use and leaves them.
+                - type: ui-data-table-bulk
+                  children:
+                    - type: ui-button
+                      props: { label: Delete selected…, size: sm, variant: destructive, disabled: "{{ readOnly }}" }
+                      on: { click: { action: navigate, url: "/delete/services?org={{ org }}&names={{ join(picked, ',') }}" } }
                 - type: ui-data-table-column
                   props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
                   children:

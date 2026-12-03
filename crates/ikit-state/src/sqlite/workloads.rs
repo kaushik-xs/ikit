@@ -623,6 +623,12 @@ mod tests {
             store.registry().usage("postgres").await.unwrap()[0].workload,
             "wl-dev-001"
         );
+        let all = store.registry().usage_all().await.unwrap();
+        assert!(
+            all.iter()
+                .any(|u| u.registry == "postgres" && u.workload == "wl-dev-001")
+        );
+        assert!(all.iter().all(|u| !u.registry.is_empty()));
 
         // Moving a service takes it to the new group and drops the group it left empty.
         assert!(

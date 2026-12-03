@@ -95,6 +95,8 @@ pub trait RegistryRepo: Send + Sync {
     ) -> Result<ImportReport>;
     /// Workload services using the registry service `name`.
     async fn usage(&self, name: &str) -> Result<Vec<Usage>>;
+    /// Workload services using any registry service, by registry service, workload, service.
+    async fn usage_all(&self) -> Result<Vec<Usage>>;
     async fn logins(&self) -> Result<Vec<RegistryLogin>>;
     /// Adds or replaces the login for `host`.
     async fn set_login(&self, host: &str, username: &str) -> Result<RegistryLogin>;

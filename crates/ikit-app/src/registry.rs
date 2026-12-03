@@ -245,6 +245,11 @@ impl App {
         Ok(self.store.registry().usage(name).await?)
     }
 
+    /// Workload services using any registry service.
+    pub async fn registry_usage_all(&self) -> Result<Vec<Usage>> {
+        Ok(self.store.registry().usage_all().await?)
+    }
+
     /// Services of every workload (or of `workload`) behind the registry's versions, or on
     /// a deprecated one. Run `ikit registry sync` first to learn about new upstream tags.
     pub async fn registry_outdated(&self, workload: Option<&str>) -> Result<Vec<Outdated>> {

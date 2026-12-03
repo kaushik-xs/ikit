@@ -595,6 +595,8 @@ pub struct RegistryLogin {
 /// A workload service using a registry service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Usage {
+    /// The registry service used.
+    pub registry: String,
     pub workload: String,
     pub service: String,
     pub version: Version,

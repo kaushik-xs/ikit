@@ -10,7 +10,7 @@ fn refs(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
 }
 
-fn arr(v: &Json) -> Vec<Json> {
+pub fn arr(v: &Json) -> Vec<Json> {
     v.as_array().cloned().unwrap_or_default()
 }
 
@@ -277,12 +277,13 @@ pub async fn registry(wanted: Option<&str>) -> Result<Json> {
     let orgs = orgs_list().await?;
     let org = pick_org(&orgs, wanted)
         .ok_or_else(|| anyhow!("no org yet: create one on the Orgs page"))?;
-    let (list, logins) = (
+    let (list, logins, usage) = (
         ["--org", org.as_str(), "registry", "list"],
         ["--org", org.as_str(), "registry", "logins"],
+        ["--org", org.as_str(), "registry", "usage"],
     );
-    let (list, logins) = tokio::join!(ik(&list), json_or(&logins, json!([])));
-    let list = list?;
+    let (list, logins, usage) = tokio::join!(ik(&list), json_or(&logins, json!([])), ik(&usage));
+    let (list, used_by) = (list?, used_by(&usage?));
     // Whether the GHCR card shows: the org has a ghcr.io login or a ghcr.io image. Both are
     // local; the packages themselves load after the page (/api/registry/ghcr).
     let ghcr_expected = arr(&logins).iter().any(|l| l["host"] == "ghcr.io")
@@ -301,8 +302,11 @@ pub async fn registry(wanted: Option<&str>) -> Result<Json> {
                 .max_by_key(|v| v["id"].as_i64().unwrap_or(0))
                 .cloned()
                 .unwrap_or(Json::Null);
+            let users = used_by.get(&st(&s["name"])).cloned().unwrap_or_default();
             json!({
                 "name": s["name"],
+                "usedBy": users.join(", "),
+                "use": if users.is_empty() { "Unused" } else { "In use" },
                 "displayName": s["display_name"].as_str().unwrap_or(""),
                 "category": status_label(&st(&s["category"])),
                 "description": s["description"].as_str().unwrap_or(""),
@@ -324,6 +328,64 @@ pub async fn registry(wanted: Option<&str>) -> Result<Json> {
         "ghcrExpected": ghcr_expected,
         "registryFile": deploy.join("registry.yaml").to_string_lossy(),
         "scriptsDir": deploy.join("scripts").to_string_lossy(),
+    }))
+}
+
+/// Registry service → the workloads using it, from `ikit registry usage` (every service).
+fn used_by(usage: &Json) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for u in arr(usage) {
+        let users = by.entry(st(&u["registry"])).or_default();
+        let w = st(&u["workload"]);
+        if !users.contains(&w) {
+            users.push(w);
+        }
+    }
+    by
+}
+
+/// The most services one bulk delete takes.
+pub const MAX_BULK_DELETE: usize = 200;
+
+/// The confirm page for deleting several registry services at once. Only services no
+/// workload uses can go; the rest are listed with what uses them and left alone.
+pub async fn delete_services(org: &str, names: &[String]) -> Result<Json> {
+    let (list, usage) = (
+        ["--org", org, "registry", "list"],
+        ["--org", org, "registry", "usage"],
+    );
+    let (list, usage) = tokio::join!(ik(&list), ik(&usage));
+    let (list, used_by) = (list?, used_by(&usage?));
+    let known: Vec<String> = arr(&list).iter().map(|s| st(&s["name"])).collect();
+    let (mut deletable, mut blocked, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    for n in names {
+        if !known.contains(n) {
+            missing.push(n.clone());
+        } else if let Some(users) = used_by.get(n) {
+            blocked.push(json!({
+                "name": n,
+                "text": format!("{n} is used by {}", users.join(", ")),
+                "href": format!("/workloads/{}?org={org}", users[0]),
+            }));
+        } else {
+            deletable.push(n.clone());
+        }
+    }
+    let n = deletable.len();
+    let plural = if n == 1 { "service" } else { "services" };
+    let mut notes = Vec::new();
+    if !missing.is_empty() {
+        notes.push(format!("Already gone: {}.", missing.join(", ")));
+    }
+    Ok(json!({
+        "org": org,
+        "heading": format!("Delete {n} {plural}"),
+        "what": format!("Removes {} and all their versions from {org}'s registry. Images in image registries aren't touched.", deletable.join(", ")),
+        "deletable": deletable,
+        "blocked": blocked,
+        "notes": notes,
+        "confirmWord": format!("delete {n}"),
+        "back": format!("/registry?org={org}"),
     }))
 }
 

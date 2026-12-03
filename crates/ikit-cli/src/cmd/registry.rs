@@ -56,7 +56,10 @@ pub enum RegistryCmd {
         file: Option<PathBuf>,
     },
     /// Show which workload services use a registry service.
-    Usage { name: String },
+    Usage {
+        /// Leave out to list what uses every service.
+        name: Option<String>,
+    },
     /// Workload services on older or deprecated versions (run `registry sync` first to
     /// learn about new upstream tags). Exits 2 when any are found.
     Outdated {
@@ -928,18 +931,27 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             }
         }
         RegistryCmd::Usage { name } => {
-            app.registry_show(&name).await?;
-            let usage = app.registry_usage(&name).await?;
+            let usage = match &name {
+                Some(name) => {
+                    app.registry_show(name).await?;
+                    app.registry_usage(name).await?
+                }
+                None => app.registry_usage_all().await?,
+            };
             if ctx.output == Output::Json {
                 return print_json(&usage);
             }
             if usage.is_empty() {
-                println!("No workload uses {name}.");
+                match &name {
+                    Some(name) => println!("No workload uses {name}."),
+                    None => println!("No workload uses a registry service."),
+                }
                 return Ok(());
             }
-            let mut t = table(&["WORKLOAD", "SERVICE", "VERSION"]);
+            let mut t = table(&["REGISTRY", "WORKLOAD", "SERVICE", "VERSION"]);
             for u in &usage {
                 t.add_row(vec![
+                    u.registry.clone(),
                     u.workload.clone(),
                     u.service.clone(),
                     u.version.to_string(),
