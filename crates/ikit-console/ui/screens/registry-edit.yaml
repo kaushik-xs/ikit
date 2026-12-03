@@ -28,6 +28,7 @@ state:
   setSecretEnv: ''
   setPorts: ''
   setRemoveEnv: ''
+  detail: null
 fragments:
   deprecate:
     type: ui-menu-item
@@ -187,17 +188,16 @@ root:
             - type: ui-data-table-column
               props: { field: pinned, label: Pin }
               children: [ { type: ui-status-badge, props: { status: "{{ row.pinned }}", tones: { Pinned: success, "Not pinned": neutral, "Moving tag": warning } } } ]
-            - { type: ui-data-table-column, props: { field: ports, label: Ports } }
-            - type: ui-data-table-column
-              props: { field: env, label: Env }
-              children: [ { type: text, props: { value: "{{ row.env }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
-            - { type: ui-data-table-column, props: { field: usedBy, label: Used by } }
             - type: ui-data-table-column
               props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
               children:
                 - type: ui-dropdown-menu
                   props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
                   children:
+                    - type: ui-menu-item
+                      props: { label: Show more… }
+                      attrs: { command: show-modal, commandfor: version-detail }
+                      on: { click: { action: set_state, key: detail, value: "{{ row }}" } }
                     - { type: include, props: { name: pin } }
                     - { type: include, props: { name: deprecate } }
                     - { type: ui-menu-separator }
@@ -244,3 +244,19 @@ root:
             click:
               - { action: submit, endpoint: /api/registry/version, body: { org: "{{ org }}", name: "{{ service.name }}", version: "{{ setVersion }}", image: "{{ setImage }}", notes: "{{ setNotes }}", env: "{{ setEnv }}", secretEnv: "{{ setSecretEnv }}", removeEnv: "{{ setRemoveEnv }}", ports: "{{ setPorts }}" }, into: resp }
               - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+
+    # ── A version's details (ports, env, who runs it), opened from its row menu
+    - type: ui-dialog
+      props: { id: version-detail, title: "{{ detail ? service.name + ' ' + detail.version : '' }}", description: "{{ detail ? detail.image : '' }}" }
+      children:
+        - type: ui-description-list
+          children:
+            - { type: ui-description-item, props: { label: State, value: "{{ detail ? detail.state : '' }}" } }
+            - { type: ui-description-item, props: { label: Pin, value: "{{ detail ? detail.pinned : '' }}" } }
+            - { type: ui-description-item, props: { label: Ports, value: "{{ detail && detail.ports != '' ? detail.ports : 'None' }}" } }
+            - { type: ui-description-item, props: { label: Env, value: "{{ detail && detail.env != '' ? detail.env : 'None' }}" } }
+            - { type: ui-description-item, props: { label: Used by, value: "{{ detail && detail.usedBy != '' ? detail.usedBy : 'Nothing' }}" } }
+            - { type: ui-description-item, props: { label: Release notes, value: "{{ detail && detail.notes != '' ? detail.notes : '—' }}" } }
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Close, variant: outline } }
