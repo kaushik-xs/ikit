@@ -198,6 +198,11 @@ fn array(v: Json) -> Vec<Json> {
 /// The list command's answer as rows (objects).
 fn rows(kind: &str, v: Json) -> Vec<Json> {
     match kind {
+        // A list of names: each as `{ name }`.
+        "strings" => array(v)
+            .into_iter()
+            .map(|n| json!({ "name": n }))
+            .collect(),
         "groups" => match v {
             Json::Object(m) => m
                 .into_iter()

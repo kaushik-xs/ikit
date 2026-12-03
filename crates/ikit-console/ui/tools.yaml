@@ -534,8 +534,7 @@ sections:
       - { id: export, label: Export YAML, args: [registry, export] }
       - { id: outdated, label: Outdated services, args: [registry, outdated] }
       - { id: logins, label: Image registry logins, href: "/manage/logins?org={org}" }
-      - { id: ghcr-add-owner, label: List a GitHub owner's GHCR packages…, args: [registry, ghcr, add-owner, "{owner}"], inputs: [{ name: owner, label: GitHub user or org, required: true, placeholder: regere-ai }] }
-      - { id: ghcr-rm-owner, label: Stop listing a GHCR owner…, args: [registry, ghcr, rm-owner, "{owner}"], inputs: [{ name: owner, label: GitHub user or org, required: true }] }
+      - { id: ghcr-owners, label: GHCR owners, href: "/manage/ghcr-owners?org={org}" }
       - { id: show, label: Show, row: true, args: [registry, show, "{row}"] }
       - { id: edit, label: Edit, row: true, href: "/registry/edit?org={org}&name={row}" }
       - { id: usage, label: Who uses it, row: true, args: [registry, usage, "{row}"] }
@@ -558,6 +557,19 @@ sections:
     actions:
       - { id: login, label: Log in to a registry, args: [registry, login, "{host}", "--username={username}"], inputs: [{ name: host, label: Host, required: true, placeholder: ghcr.io }, { name: username, label: Username, required: true }, { name: password, label: Password or token, kind: password, required: true, env: IKIT_REGISTRY_PASSWORD }] }
       - { id: logout, label: Log out…, row: true, danger: true, args: [registry, logout, "{row}"], confirm: "Remove the login for {row}?" }
+
+  - id: ghcr-owners
+    title: GHCR owners
+    group: Build
+    scope: org
+    hint: "GitHub users and orgs whose ghcr.io packages Add a service lists as cards, besides the ghcr.io login's own and the owners of the registry's ghcr.io images. Listed with the org's one ghcr.io login."
+    list: [registry, ghcr, owners]
+    rows: strings
+    key: name
+    columns: [[Owner, name]]
+    actions:
+      - { id: add-owner, label: Add an owner, args: [registry, ghcr, add-owner, "{owner}"], inputs: [{ name: owner, label: GitHub user or org, required: true, placeholder: regere-ai }] }
+      - { id: rm-owner, label: Stop listing…, row: true, danger: true, args: [registry, ghcr, rm-owner, "{row}"], confirm: "Stop listing {row}'s packages on ghcr.io?" }
 
   - id: targets
     title: Targets

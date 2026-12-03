@@ -278,21 +278,12 @@ pub async fn registry(wanted: Option<&str>) -> Result<Json> {
     let orgs = orgs_list().await?;
     let org = pick_org(&orgs, wanted)
         .ok_or_else(|| anyhow!("no org yet: create one on the Orgs page"))?;
-    let (list, logins, usage) = (
+    let (list, usage) = (
         ["--org", org.as_str(), "registry", "list"],
-        ["--org", org.as_str(), "registry", "logins"],
         ["--org", org.as_str(), "registry", "usage"],
     );
-    let (list, logins, usage) = tokio::join!(ik(&list), json_or(&logins, json!([])), ik(&usage));
+    let (list, usage) = tokio::join!(ik(&list), ik(&usage));
     let (list, used_by) = (list?, used_by(&usage?));
-    // Whether the GHCR card shows: the org has a ghcr.io login or a ghcr.io image. Both are
-    // local; the packages themselves load after the page (/api/registry/ghcr).
-    let ghcr_expected = arr(&logins).iter().any(|l| l["host"] == "ghcr.io")
-        || arr(&list).iter().any(|s| {
-            arr(&s["versions"])
-                .iter()
-                .any(|v| st(&v["image"]).starts_with("ghcr.io/"))
-        });
     let services: Vec<Json> = arr(&list)
         .iter()
         .map(|s| {
@@ -326,7 +317,6 @@ pub async fn registry(wanted: Option<&str>) -> Result<Json> {
         "org": org,
         "orgOptions": org_options(&orgs),
         "services": services,
-        "ghcrExpected": ghcr_expected,
         "registryFile": deploy.join("registry.yaml").to_string_lossy(),
         "scriptsDir": deploy.join("scripts").to_string_lossy(),
     }))
@@ -390,43 +380,62 @@ pub async fn delete_services(org: &str, names: &[String]) -> Result<Json> {
     }))
 }
 
-/// The Services page's GHCR card, loaded after the page (/api/registry/ghcr): the packages
-/// the org's ghcr.io login can see (`ikit registry ghcr`), each marked in the catalog or not.
+/// The Add a service page's ghcr.io packages, loaded after the page (/api/registry/ghcr):
+/// the packages the org's ghcr.io login can see (`ikit registry ghcr`), grouped by owner.
 pub async fn ghcr_rows(org: &str) -> Json {
     let report = match ik(&["--org", org, "registry", "ghcr"]).await {
         Ok(r) => r,
         Err(e) => {
-            return json!({ "shown": true, "packages": [], "problems": [format!("{e}")], "username": "", "added": [] });
+            return json!({ "groups": [], "problems": [format!("{e}")], "username": "", "owners": "", "added": [] });
         }
     };
-    let packages: Vec<Json> = arr(&report["packages"])
+    // The same packages as the Add a service page's cards (catalog rows' shape), each with
+    // its owner's GitHub avatar for a logo.
+    let picks: Vec<Json> = arr(&report["packages"])
         .iter()
         .map(|p| {
-            let (image, name) = (st(&p["image"]), st(&p["name"]));
+            let (owner, name) = (st(&p["owner"]), st(&p["name"]));
             let service = p["service"].as_str().unwrap_or("");
-            // A registry name: the last part of the package, e.g. `orders-api`.
             let short = name.rsplit('/').next().unwrap_or(&name).to_lowercase();
+            let description = match p["repository"].as_str().filter(|r| !r.is_empty()) {
+                Some(repo) => format!("From {repo}"),
+                None => format!("{owner}'s package"),
+            };
             json!({
-                "image": image,
-                "owner": p["owner"],
-                "name": name,
-                "visibility": status_label(&st(&p["visibility"])),
-                "updated": p["updated_at"].as_str().unwrap_or("").chars().take(10).collect::<String>(),
-                "inCatalog": if service.is_empty() { "Not yet" } else { "In catalog" },
-                "service": service,
-                "github": p["html_url"].as_str().unwrap_or(""),
-                "add": format!("/registry/new?org={org}&image={image}&name={short}"),
+                "image": p["image"],
+                "name": if service.is_empty() { short } else { service.to_string() },
+                "title": name,
+                "description": description,
+                "category": "app",
+                "logo": format!("https://github.com/{owner}.png?size=96"),
+                "glyph": glyph("app"),
+                "badge": status_label(&st(&p["visibility"])),
+                "existing": !service.is_empty(),
             })
         })
         .collect();
+    // Grouped by owner (packages come sorted by owner), each under its avatar.
+    let mut groups: Vec<Json> = Vec::new();
+    for (p, pick) in arr(&report["packages"]).iter().zip(&picks) {
+        let owner = st(&p["owner"]);
+        match groups.last_mut() {
+            Some(g) if g["owner"] == owner.as_str() => {
+                g["picks"].as_array_mut().expect("picks").push(pick.clone())
+            }
+            _ => groups.push(json!({ "owner": owner, "logo": pick["logo"], "picks": [pick] })),
+        }
+    }
+    for g in &mut groups {
+        let n = arr(&g["picks"]).len();
+        g["count"] = json!(format!("{n} package{}", if n == 1 { "" } else { "s" }));
+    }
     let username = report["username"].as_str().unwrap_or("");
     let problems = arr(&report["problems"]);
     json!({
-        "shown": !username.is_empty() || !problems.is_empty() || !packages.is_empty(),
         "username": username,
         "owners": arr(&report["owners"]).iter().map(st).collect::<Vec<_>>().join(", "),
         "added": arr(&report["added_owners"]).iter().map(st).collect::<Vec<_>>(),
-        "packages": packages,
+        "groups": groups,
         "problems": problems,
     })
 }
@@ -1346,27 +1355,18 @@ pub async fn registry_new(wanted: Option<&str>, image: &str, name: &str) -> Resu
         ],
         ["--org", org.as_str(), "registry", "list"],
     );
-    let bi = ["--org", org.as_str(), "registry", "builtin", "list"];
-    let (browse, registry, builtins) =
-        tokio::join!(ik(&b), json_or(&r, json!([])), json_or(&bi, json!([])));
+    let l = ["--org", org.as_str(), "registry", "logins"];
+    let (browse, registry, logins) =
+        tokio::join!(ik(&b), json_or(&r, json!([])), json_or(&l, json!([])));
     let existing: Vec<String> = arr(&registry).iter().map(|s| st(&s["name"])).collect();
-    // Ready-made services with full specs: one click adds them as they are.
-    let builtins: Vec<Json> = arr(&builtins)
-        .iter()
-        .map(|b| {
-            let name = st(&b["name"]);
-            json!({
-                "name": name,
-                "title": b["display_name"].as_str().filter(|x| !x.is_empty()).unwrap_or(name.as_str()),
-                "description": b["description"].as_str().unwrap_or(""),
-                "category": b["category"],
-                "image": b["image"],
-                "logo": b["icon"].as_str().unwrap_or(""),
-                "glyph": glyph(&st(&b["category"])),
-                "existing": b["in_registry"] == true,
-            })
-        })
-        .collect();
+    // As on the Services page: list the org's ghcr.io packages (after the page, from
+    // /api/registry/ghcr) when it has a ghcr.io login or a ghcr.io image.
+    let ghcr_expected = arr(&logins).iter().any(|l| l["host"] == "ghcr.io")
+        || arr(&registry).iter().any(|s| {
+            arr(&s["versions"])
+                .iter()
+                .any(|v| st(&v["image"]).starts_with("ghcr.io/"))
+        });
     let (catalog, catalog_error) = match browse {
         Ok(found) => (catalog_rows(&found, &existing), String::new()),
         Err(e) => (
@@ -1374,14 +1374,21 @@ pub async fn registry_new(wanted: Option<&str>, image: &str, name: &str) -> Resu
             format!("The image catalog didn't answer ({e}); type the image instead."),
         ),
     };
+    // A ghcr.io image's owner's GitHub avatar, as its card had.
+    let prefill_icon = image
+        .strip_prefix("ghcr.io/")
+        .and_then(|rest| rest.split('/').next())
+        .filter(|o| !o.is_empty())
+        .map(|o| format!("https://github.com/{o}.png?size=96"))
+        .unwrap_or_default();
     Ok(json!({
         "org": org,
         "orgOptions": org_options(&orgs),
         "catalog": catalog,
         "catalogError": catalog_error,
-        "builtins": builtins,
         "existing": existing,
-        "prefill": { "repo": image, "name": name },
+        "ghcrExpected": ghcr_expected,
+        "prefill": { "repo": image, "name": name, "icon": prefill_icon },
         "searchCategoryOptions": [
             { "value": "data", "label": "Data" },
             { "value": "platform", "label": "Platform" },

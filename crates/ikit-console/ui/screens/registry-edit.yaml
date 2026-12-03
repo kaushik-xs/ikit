@@ -119,7 +119,7 @@ root:
                   children:
                     - type: ui-field
                       props: { label: Version, description: "{{ newTags.count }} versions it doesn't have yet{{ newTags.newer > 0 ? ', ' + newTags.newer + ' newer than ' + newest : '' }}; newest first." }
-                      children: [ { type: ui-select, props: { options: "{{ newTags.options }}", bind: newTag, placeholder: "{{ newTags.options[0].label }}" } } ]
+                      children: [ { type: ui-select, props: { options: "{{ newTags.options }}", bind: newTag } } ]
                 - type: if
                   props: { when: "{{ !manual && newTags && newTags.count == 0 }}" }
                   children: [ { type: text, props: { value: "It has every version {{ repo }} tags. Type one to add another image." }, attrs: { class: mut } } ]

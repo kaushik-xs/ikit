@@ -79,7 +79,8 @@ body,.ik{background:#020a13;color:#e8f1fa;font:14px/1.45 "Noto Sans",Inter,syste
 .k-pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
 .k-pick .k-opt{flex-direction:column;gap:4px;padding:12px}.k-pick .k-opt small{color:#8aa0b5;font-size:12px}
 .k-cat{font-size:12px;color:#8aa0b5;margin:14px 0 8px;text-transform:uppercase;letter-spacing:.06em}
-.k-ico{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;flex:none;overflow:hidden;background:#0b2236;color:var(--k-accent-3)}.k-ico img{width:100%;height:100%;object-fit:contain;background:#fff;padding:3px;box-sizing:border-box}.k-ico.lg{width:48px;height:48px;border-radius:10px}
+.k-ico{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;flex:none;overflow:hidden;background:#0b2236;color:var(--k-accent-3)}.k-ico img{width:100%;height:100%;object-fit:contain;background:#fff;padding:3px;box-sizing:border-box}.k-ico.lg{width:48px;height:48px;border-radius:10px}.k-ico.sm{width:22px;height:22px;border-radius:6px}.k-ico.sm img{padding:0}
+.k-clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Manage: section chips, index tiles */
 .k-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .k-mchip{padding:5px 12px;border:1px solid #16344d;border-radius:999px;color:#8aa0b5;text-decoration:none;font-size:13px;background:#04121f}.k-mchip:hover{border-color:#2a5f8d;color:inherit}.k-mchip.on{border-color:var(--k-accent);color:#e6f1fb;background:color-mix(in srgb,var(--k-accent) 20%,#04121f)}

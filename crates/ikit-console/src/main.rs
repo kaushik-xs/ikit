@@ -2348,54 +2348,14 @@ async fn catalog_api(Query(q): Query<HashMap<String, String>>) -> Response {
     }
 }
 
-/// The Services page's GHCR card (`ikit registry ghcr`), loaded after the page because it
-/// asks GitHub.
+/// The Add a service page's ghcr.io packages (`ikit registry ghcr`), loaded after the page
+/// because it asks GitHub.
 async fn registry_ghcr_api(Query(q): Query<HashMap<String, String>>) -> Response {
     let org = q.get("org").cloned().unwrap_or_default();
     if !name_ok(&org) {
         return bad("no such org");
     }
     AxJson(pages::ghcr_rows(&org).await).into_response()
-}
-
-/// Adds a GitHub user or org to the GHCR card, or removes one (`ikit registry ghcr
-/// add-owner` / `rm-owner`), then links back to Services.
-async fn registry_ghcr_owner(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
-    let (org, owner) = (s(&b, "org"), s(&b, "owner").trim().to_lowercase());
-    let remove = b["remove"] == true || b["remove"] == "true";
-    if !name_ok(&org) {
-        return bad("no such org");
-    }
-    let owner_ok = !owner.is_empty()
-        && owner.len() <= 39
-        && !owner.starts_with('-')
-        && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if !owner_ok {
-        return bad("give a GitHub user or org name, e.g. regere-ai");
-    }
-    let (verb, title) = if remove {
-        ("rm-owner", format!("Stop listing {owner} on ghcr.io"))
-    } else {
-        ("add-owner", format!("List {owner}'s packages on ghcr.io"))
-    };
-    let args: Vec<String> = ["--org", &org, "registry", "ghcr", verb, "--", &owner]
-        .iter()
-        .map(|x| x.to_string())
-        .collect();
-    let id = app.jobs.start(
-        request_key(&("registry-ghcr-owner", &b)),
-        &title,
-        "registry",
-        &["Save"],
-        move |ctx| async move {
-            ctx.step("Save");
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            ctx.ikit(&refs).await?;
-            ctx.link("Back to Services", format!("/registry?org={org}"));
-            Ok(())
-        },
-    );
-    started(id)
 }
 
 /// The version tags of an image (`ikit registry tags`), as options whose value is
@@ -2440,13 +2400,21 @@ async fn catalog_tags_api(Query(q): Query<HashMap<String, String>>) -> Response 
         };
         newer += usize::from(is_newer);
         let mark = if is_newer { "  · newer" } else { "" };
-        options.push(json!({ "value": format!("{v} {i}"), "label": format!("{v}   ({i}){mark}") }));
+        options.push(json!({ "value": format!("{v} {i}"), "label": format!("{v}   ({i}){mark}"), "version": v }));
     }
     let first = options
         .first()
         .map(|o| o["value"].clone())
         .unwrap_or(json!(""));
-    AxJson(json!({ "options": options, "first": first, "count": options.len(), "newer": newer }))
+    let count = options.len();
+    // A blank choice standing for the newest, so a select bound to an empty key shows it
+    // (pages send `first` for it).
+    if let Some(o) = options.first().cloned() {
+        let v = pages::st(&o["version"]);
+        options.insert(0, json!({ "value": "", "label": format!("{v}   (newest)"), "version": v }));
+    }
+    // `image`: what was asked, so a page can tell this answer from one for an earlier image.
+    AxJson(json!({ "image": image, "options": options, "first": first, "count": count, "newer": newer }))
         .into_response()
 }
 
@@ -2483,7 +2451,7 @@ async fn registry_new_page(
     State(app): State<Shared>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    // From the Services page's GHCR card: the image (and a name) to start from.
+    // An image (and a name) to start from.
     let image = q
         .get("image")
         .map(String::as_str)
@@ -2563,29 +2531,6 @@ async fn registry_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
     if let Err(e) = spec_flags(&b, &mut args) {
         return bad(e);
     }
-    registry_job(
-        &app,
-        &b,
-        format!("Add {name} to the {org} registry"),
-        args,
-        org,
-        name,
-    )
-}
-
-/// Adds a built-in service with its full spec (`ikit registry builtin add`).
-async fn registry_builtin_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
-    let (org, name) = (s(&b, "org"), s(&b, "name"));
-    if !name_ok(&org) {
-        return bad("no such org");
-    }
-    if !name_ok(&name) {
-        return bad("pick a built-in service");
-    }
-    let args: Vec<String> = ["--org", &org, "registry", "builtin", "add", "--", &name]
-        .iter()
-        .map(|x| x.to_string())
-        .collect();
     registry_job(
         &app,
         &b,
@@ -3224,11 +3169,9 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/registry/new", get(registry_new_page))
         .route("/registry/edit", get(registry_edit_page))
         .route("/api/registry", post(registry_create))
-        .route("/api/registry/builtin", post(registry_builtin_add))
         .route("/api/catalog", get(catalog_api))
         .route("/api/catalog/tags", get(catalog_tags_api))
         .route("/api/registry/ghcr", get(registry_ghcr_api))
-        .route("/api/registry/ghcr/owner", post(registry_ghcr_owner))
         .route("/api/registry/edit", post(registry_update))
         .route("/api/registry/versions", post(registry_version_add))
         .route("/api/registry/sync", post(registry_sync_add))
