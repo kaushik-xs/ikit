@@ -1531,6 +1531,7 @@ mod tests {
             .await
             .unwrap()
             .with_exec(host);
+        app.registry_add_builtins(&["nginx".into()]).await.unwrap();
         app.target_attach("box", Connection::Local).await.unwrap();
         let wl = app.workload_create("dev", "box").await.unwrap();
         let req = crate::ServiceRequest {

@@ -9,7 +9,7 @@ use crate::output::{Output, print_json, table};
 
 #[derive(Debug, Subcommand)]
 pub enum OrgCmd {
-    /// Create an org with its own state database, seeded registry and config.
+    /// Create an org with its own state database, an empty registry and config.
     Create {
         name: String,
         #[arg(long)]

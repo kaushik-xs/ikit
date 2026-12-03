@@ -5,7 +5,10 @@
 #     (`ikit registry tags`, via /api/catalog/tags) to choose from.
 #  2. Check the details and what it needs (ports, env, dependencies: comma separated lists),
 #     then add it. Anything richer (healthchecks, volumes, resources) goes through Import.
-# Data: org, orgOptions, catalog [{ image, name, title, description, category, logo, glyph,
+# Ready to use: the built-in services (`ikit registry builtin list`) above the catalog; picking
+# one adds it at once with its full spec (healthchecks, volumes, env), then opens its job.
+# Data: org, orgOptions, builtins [{ name, title, description, category, image, logo, glyph,
+# existing }], catalog [{ image, name, title, description, category, logo, glyph,
 # badge, stars, existing }], catalogError, existing (registry names), prefill { repo, name } (an
 # image to start from, e.g. from the Services page's GHCR card), searchCategoryOptions,
 # categoryOptions, crumbs.
@@ -94,6 +97,52 @@ fragments:
                     children:
                       - { type: text, props: { value: "{{ c.title }}", tag: b } }
                       - { type: text, props: { value: "In the registry · add a version", tag: small } }
+  # A built-in service: add it as it is, or (already in the registry) open it.
+  builtin-card:
+    type: stack
+    props: { gap: 0 }
+    style: { display: contents }
+    children:
+      - type: if
+        props: { when: "{{ !b.existing }}" }
+        children:
+          - type: element
+            props: { tag: button }
+            attrs: { type: button, class: k-opt, title: "Add it with its healthcheck, volumes and env" }
+            on:
+              click:
+                - { action: submit, endpoint: /api/registry/builtin, body: { org: "{{ org }}", name: "{{ b.name }}" }, into: resp }
+                - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+            children:
+              - type: element
+                style: { display: flex, gap: 10, align-items: center, width: 100% }
+                children:
+                  - { type: include, props: { name: svc-icon, with: { src: "{{ b.logo }}", glyph: "{{ b.glyph }}" } } }
+                  - type: stack
+                    props: { gap: 0 }
+                    style: { min-width: 0 }
+                    children:
+                      - { type: text, props: { value: "{{ b.title }}", tag: b } }
+                      - { type: text, props: { value: "{{ b.image }}", tag: small }, style: { font-family: "ui-monospace, monospace" } }
+              - { type: text, props: { value: "{{ b.description }}", tag: small } }
+      - type: if
+        props: { when: "{{ b.existing }}" }
+        children:
+          - type: element
+            props: { tag: a }
+            class: [k-opt]
+            attrs: { href: "/registry/edit?org={{ org }}&name={{ b.name }}", title: "Already in the registry" }
+            style: { opacity: 0.6, text-decoration: none }
+            children:
+              - type: element
+                style: { display: flex, gap: 10, align-items: center, width: 100% }
+                children:
+                  - { type: include, props: { name: svc-icon, with: { src: "{{ b.logo }}", glyph: "{{ b.glyph }}" } } }
+                  - type: stack
+                    props: { gap: 0 }
+                    children:
+                      - { type: text, props: { value: "{{ b.title }}", tag: b } }
+                      - { type: text, props: { value: "In the registry", tag: small } }
 root:
   type: stack
   props: { gap: 20 }
@@ -108,6 +157,21 @@ root:
         - type: stack
           props: { gap: 14 }
           children:
+            - type: if
+              props: { when: "{{ builtins.length > 0 }}" }
+              children:
+                - type: stack
+                  props: { gap: 0 }
+                  style: { border-bottom: 1px solid $color.border, padding-bottom: 14 }
+                  children:
+                    - { type: text, props: { value: "Ready to use: added at once, with healthchecks, volumes and env", tag: div }, attrs: { class: k-cat } }
+                    - type: element
+                      attrs: { class: k-pick }
+                      children:
+                        - type: list
+                          props: { items: "{{ builtins }}", as: b }
+                          style: { display: contents }
+                          children: [ { type: include, props: { name: builtin-card } } ]
             - type: element
               style: { display: grid, gap: 10, grid-template-columns: "minmax(0, 1fr) 160px auto", align-items: end, "@media (max-width: 700px)": { grid-template-columns: "minmax(0, 1fr)" } }
               children:

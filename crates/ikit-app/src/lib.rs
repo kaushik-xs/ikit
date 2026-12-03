@@ -276,7 +276,6 @@ pub(crate) mod testing {
 
     use super::*;
 
-    /// An app for org `acme` (prefix `wl-acme`) in a temp home, with in-memory secrets.
     /// Tests run commands for real unless they swap in a fake exec: keep ikit from probing
     /// this machine's ports or writing port claims under the home. Port tests write their own
     /// config.
@@ -287,7 +286,39 @@ pub(crate) mod testing {
         std::fs::write(&config, yaml).unwrap();
     }
 
+    /// A redis the tests deploy: the built-ins carry valkey instead.
+    pub const TEST_REDIS: &str = r#"
+services:
+  - name: redis
+    category: data
+    versions:
+      - version: "7.4.1"
+        image: redis:7.4.1
+        ports: [{container: 6379, name: redis}]
+        volumes: [{name: data, path: /data}]
+        healthcheck: {command: [redis-cli, ping], interval: 10s, timeout: 3s, retries: 5}
+"#;
+
+    /// [`bare_app`] with every built-in service and [`TEST_REDIS`] in its registry, which
+    /// most tests deploy.
     pub async fn app() -> (tempfile::TempDir, App, Arc<MemorySecretStore>) {
+        let (dir, app, secrets) = bare_app().await;
+        let all: Vec<String> = app
+            .registry_builtins()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        app.registry_add_builtins(&all).await.unwrap();
+        let redis: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(TEST_REDIS).unwrap();
+        app.registry_import(&redis, ikit_core::registry::ImportMode::Merge)
+            .await
+            .unwrap();
+        (dir, app, secrets)
+    }
+
+    /// An app for org `acme` (prefix `wl-acme`) in a temp home, with in-memory secrets and
+    /// an empty registry, as a new org's is.
+    pub async fn bare_app() -> (tempfile::TempDir, App, Arc<MemorySecretStore>) {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path());
         let secrets = Arc::new(MemorySecretStore::default());

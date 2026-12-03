@@ -30,6 +30,19 @@ fn throwaway_key() -> String {
     pair["private"].as_str().unwrap().to_owned()
 }
 
+/// A redis the tests deploy: the built-ins carry valkey instead.
+const TEST_REDIS: &str = r#"
+services:
+  - name: redis
+    category: data
+    versions:
+      - version: "7.4.1"
+        image: redis:7.4.1
+        ports: [{container: 6379, name: redis}]
+        volumes: [{name: data, path: /data}]
+        healthcheck: {command: [redis-cli, ping], interval: 10s, timeout: 3s, retries: 5}
+"#;
+
 impl Ikit {
     /// A fresh ikit home with one org. The org name is unique per process so Docker
     /// projects from parallel or leftover runs never collide.
@@ -43,6 +56,12 @@ impl Ikit {
         };
         ikit.ok(&["init"]);
         ikit.ok(&["org", "create", &ikit.org.clone()]);
+        // A new org's registry is empty; the tests deploy the built-ins and a redis.
+        let builtins = ["postgres", "mysql", "valkey", "nginx", "traefik"];
+        ikit.ok(&[&["registry", "builtin", "add"][..], &builtins].concat());
+        let redis = ikit.home.path().join("test-redis.yaml");
+        std::fs::write(&redis, TEST_REDIS).unwrap();
+        ikit.ok(&["registry", "import", &redis.display().to_string()]);
         ikit
     }
 

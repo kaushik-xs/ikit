@@ -28,11 +28,13 @@ the command line; see [crates/ikit-console](crates/ikit-console/README.md).
 
 ```bash
 ikit init                                          # creates ~/.ikit; re-run after upgrading ikit
-ikit org create acme --display-name "Acme Corp"    # own state.db; registry seeded with postgres, redis, ...
+ikit org create acme --display-name "Acme Corp"    # own state.db; its registry starts empty
 ikit org create globex --prefix gx --envs dev,uat,prod --color '#f97316'
 ikit org set acme --color '#22c55e' --logo https://acme.dev/logo.svg   # the console's accent and logo for it
 ikit org use acme                                  # or --org globex / IKIT_ORG=globex per command
 
+ikit registry builtin list                         # ready-made postgres, mysql, valkey, nginx, traefik
+ikit registry builtin add postgres valkey          # with healthchecks, volumes and env
 ikit registry list --category data
 ikit registry show postgres
 ikit registry search --category data               # official images on Docker Hub; or `search rabbitmq`

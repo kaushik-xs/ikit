@@ -13,7 +13,7 @@ root:
   props: { gap: 20 }
   children:
     - { type: ui-breadcrumb, props: { items: [ { label: Orgs, href: /orgs }, { label: Create } ] } }
-    - { type: include, props: { name: head-text, with: { title: Create an org, text: "Its own state, registry (seeded with postgres, redis, …), secrets, targets and workloads. It becomes the current org." } } }
+    - { type: include, props: { name: head-text, with: { title: Create an org, text: "Its own state, registry (empty: add services from Services), secrets, targets and workloads. It becomes the current org." } } }
     - type: element
       style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
       children:

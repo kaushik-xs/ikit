@@ -13,8 +13,6 @@ use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 
 const SMTP_LATER: &str = "not-set-yet";
-/// In every new org's registry already.
-const SEEDED: &[&str] = &["postgres", "redis"];
 pub const ADMIN: &str = "tech@regere.ai";
 
 /// The form. Fields left empty are worked out.
@@ -796,7 +794,7 @@ pub async fn ready(n: &New, watch: &Watch) -> Json {
         let text = std::fs::read_to_string(&recipe).unwrap_or_default();
         let short: Vec<&str> = missing
             .iter()
-            .filter(|m| !SEEDED.contains(m) && !recipe_has(&text, m))
+            .filter(|m| !recipe_has(&text, m))
             .copied()
             .collect();
         if short.is_empty() {

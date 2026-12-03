@@ -14,7 +14,7 @@ Manage orgs: each has its own state database, registry, targets and workloads
 
 ### `ikit org create`
 
-Create an org with its own state database, seeded registry and config
+Create an org with its own state database, an empty registry and config
 
 - `<NAME>`
 - `--display-name`
@@ -391,6 +391,20 @@ Remove a service and all its versions (refused while workloads use it)
 
 - `<NAME>`
 - `-y`, `--yes`
+
+### `ikit registry builtin`
+
+Ready-made services with full specs (postgres, mysql, valkey, nginx, traefik). A new org's registry starts empty; add the ones you want
+
+#### `ikit registry builtin list`
+
+List them, and whether each is in the registry already
+
+#### `ikit registry builtin add`
+
+Add them to the registry with their healthchecks, volumes and env, e.g. `ikit registry builtin add postgres valkey`. Ones already there are left as they are
+
+- `<NAMES>`
 
 ### `ikit registry import`
 

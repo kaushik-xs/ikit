@@ -6,7 +6,8 @@ use semver::Version;
 
 use crate::{App, AppError, Result};
 
-/// Built-in services imported by `ikit init`.
+/// Built-in services with full specs (healthchecks, volumes, env), offered to add to an
+/// org's registry with `ikit registry builtin add`. A new org's registry starts empty.
 pub(crate) const SEEDS: &str = include_str!("../seeds/registry.yaml");
 
 pub(crate) fn seeds() -> RegistryFile {
@@ -233,6 +234,38 @@ impl App {
             .await?)
     }
 
+    /// The built-in services that can be added with [`App::registry_add_builtins`].
+    pub fn registry_builtins(&self) -> Vec<ServiceDef> {
+        seeds().services
+    }
+
+    /// Adds built-in services (and any of their versions missing) to the registry, by name.
+    /// Services already there keep what was edited.
+    pub async fn registry_add_builtins(&self, names: &[String]) -> Result<ImportReport> {
+        let all = seeds().services;
+        let mut picked = Vec::new();
+        for n in names {
+            match all.iter().find(|s| &s.name == n) {
+                Some(s) if !picked.iter().any(|p: &ServiceDef| &p.name == n) => {
+                    picked.push(s.clone())
+                }
+                Some(_) => {}
+                None => {
+                    let known: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
+                    return Err(AppError::Invalid(format!(
+                        "no built-in service `{n}`: the built-ins are {}",
+                        known.join(", ")
+                    )));
+                }
+            }
+        }
+        Ok(self
+            .store
+            .registry()
+            .import(&picked, ImportMode::InsertMissing, Source::Seed)
+            .await?)
+    }
+
     pub async fn registry_export(&self) -> Result<RegistryFile> {
         let entries = self.store.registry().list().await?;
         Ok(RegistryFile {
@@ -331,29 +364,39 @@ mod tests {
     use crate::testing::app;
 
     #[tokio::test]
-    async fn init_seeds_the_registry() {
-        let (_dir, app, _) = app().await;
-        let data = app
-            .registry_list(&RegistryFilter {
-                category: Some(Category::Data),
-                tag: None,
-            })
+    async fn builtins_are_added_only_when_asked() {
+        let (_dir, app, _) = crate::testing::bare_app().await;
+        let all = RegistryFilter {
+            category: None,
+            tag: None,
+        };
+        assert!(app.registry_list(&all).await.unwrap().is_empty());
+
+        let added = app
+            .registry_add_builtins(&["valkey".into(), "postgres".into(), "valkey".into()])
             .await
             .unwrap();
+        assert_eq!(added.services_added, ["valkey", "postgres"]);
+        let data = app.registry_list(&all).await.unwrap();
         let names: Vec<&str> = data.iter().map(|e| e.service.name.as_str()).collect();
-        assert_eq!(names, ["mysql", "postgres", "redis"]);
+        assert_eq!(names, ["postgres", "valkey"]);
         assert!(data.iter().all(|e| e.service.source == Source::Seed));
-
+        // The full spec comes with it.
         let (_, v) = app
             .registry_resolve("postgres", &"16".parse().unwrap())
             .await
             .unwrap();
         assert_eq!(v.version, Version::new(16, 6, 0));
-        assert!(
-            app.registry_resolve("postgres", &"^99".parse().unwrap())
-                .await
-                .is_err()
-        );
+        assert!(v.spec.healthcheck.is_some() && !v.spec.volumes.is_empty());
+
+        // Again: nothing new.
+        let again = app.registry_add_builtins(&["valkey".into()]).await.unwrap();
+        assert!(again.services_added.is_empty() && again.versions_added.is_empty());
+        assert!(matches!(
+            app.registry_add_builtins(&["nope".into()]).await,
+            Err(AppError::Invalid(_))
+        ));
+        assert_eq!(app.registry_list(&all).await.unwrap().len(), 2);
     }
 
     #[tokio::test]

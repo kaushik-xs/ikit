@@ -43,6 +43,10 @@ pub enum RegistryCmd {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Ready-made services with full specs (postgres, mysql, valkey, nginx, traefik). A new
+    /// org's registry starts empty; add the ones you want.
+    #[command(subcommand)]
+    Builtin(BuiltinCmd),
     /// Import services from a registry.yaml file.
     Import {
         file: PathBuf,
@@ -323,6 +327,20 @@ impl SpecArgs {
             ..Default::default()
         })
     }
+}
+
+/// The built-in services: ready-made specs to add to the registry.
+#[derive(Debug, Subcommand)]
+pub enum BuiltinCmd {
+    /// List them, and whether each is in the registry already.
+    #[command(alias = "ls")]
+    List,
+    /// Add them to the registry with their healthchecks, volumes and env, e.g.
+    /// `ikit registry builtin add postgres valkey`. Ones already there are left as they are.
+    Add {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
 }
 
 /// The GitHub users and orgs `ikit registry ghcr` lists besides the login's own user.
@@ -803,6 +821,56 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 ]);
             }
             println!("{t}");
+        }
+        RegistryCmd::Builtin(BuiltinCmd::List) => {
+            let have: Vec<String> = app
+                .registry_list(&RegistryFilter::default())
+                .await?
+                .into_iter()
+                .map(|e| e.service.name)
+                .collect();
+            let rows: Vec<serde_json::Value> = app
+                .registry_builtins()
+                .into_iter()
+                .map(|s| {
+                    let newest = s.versions.iter().max_by(|a, b| a.version.cmp(&b.version));
+                    serde_json::json!({
+                        "name": s.name,
+                        "display_name": s.display_name,
+                        "description": s.description,
+                        "category": s.category,
+                        "icon": s.icon,
+                        "version": newest.map(|v| v.version.to_string()),
+                        "image": newest.map(|v| v.image.clone()),
+                        "in_registry": have.contains(&s.name),
+                    })
+                })
+                .collect();
+            if ctx.output == Output::Json {
+                return print_json(&rows);
+            }
+            let mut t = table(&["NAME", "CATEGORY", "NEWEST", "IN REGISTRY", "DESCRIPTION"]);
+            for r in &rows {
+                t.add_row(vec![
+                    r["name"].as_str().unwrap_or("").to_owned(),
+                    r["category"].as_str().unwrap_or("").to_owned(),
+                    r["image"].as_str().unwrap_or("").to_owned(),
+                    if r["in_registry"] == true { "yes" } else { "" }.to_owned(),
+                    r["description"].as_str().unwrap_or("").to_owned(),
+                ]);
+            }
+            println!("{t}");
+        }
+        RegistryCmd::Builtin(BuiltinCmd::Add { names }) => {
+            let report = app.registry_add_builtins(&names).await?;
+            if ctx.output == Output::Json {
+                return print_json(&report);
+            }
+            if report.versions_added.is_empty() {
+                println!("Already in the registry: {}.", names.join(", "));
+            } else {
+                println!("Added {}.", report.versions_added.join(", "));
+            }
         }
         RegistryCmd::Ghcr {
             cmd: Some(GhcrCmd::Owners),

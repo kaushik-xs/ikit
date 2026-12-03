@@ -897,6 +897,30 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+- name: redis
+  display_name: Redis
+  description: In-memory key-value store
+  category: data
+  tags:
+  - cache
+  - kv
+  homepage: https://redis.io
+  versions:
+  - version: 7.4.1
+    image: redis:7.4.1
+    ports:
+    - container: 6379
+      name: redis
+    volumes:
+    - name: data
+      path: /data
+    healthcheck:
+      command:
+      - redis-cli
+      - ping
+      interval: 10s
+      timeout: 3s
+      retries: 5
 - name: rabbitmq
   display_name: RabbitMQ
   description: Message broker with the management UI

@@ -843,8 +843,7 @@ pub async fn getting_started(org: &str) -> Json {
     };
     let wls = arr(&wls);
     let has_target = !arr(&targets).is_empty();
-    // A new org's registry is seeded with data services and proxies; an imported one
-    // has apps.
+    // Built-in data services and proxies don't count: an imported registry has apps.
     let has_registry = arr(&registry).iter().any(|s| s["category"] == "app");
     let has_wl = !wls.is_empty();
     let mut has_services = false;
@@ -1347,8 +1346,27 @@ pub async fn registry_new(wanted: Option<&str>, image: &str, name: &str) -> Resu
         ],
         ["--org", org.as_str(), "registry", "list"],
     );
-    let (browse, registry) = tokio::join!(ik(&b), json_or(&r, json!([])));
+    let bi = ["--org", org.as_str(), "registry", "builtin", "list"];
+    let (browse, registry, builtins) =
+        tokio::join!(ik(&b), json_or(&r, json!([])), json_or(&bi, json!([])));
     let existing: Vec<String> = arr(&registry).iter().map(|s| st(&s["name"])).collect();
+    // Ready-made services with full specs: one click adds them as they are.
+    let builtins: Vec<Json> = arr(&builtins)
+        .iter()
+        .map(|b| {
+            let name = st(&b["name"]);
+            json!({
+                "name": name,
+                "title": b["display_name"].as_str().filter(|x| !x.is_empty()).unwrap_or(name.as_str()),
+                "description": b["description"].as_str().unwrap_or(""),
+                "category": b["category"],
+                "image": b["image"],
+                "logo": b["icon"].as_str().unwrap_or(""),
+                "glyph": glyph(&st(&b["category"])),
+                "existing": b["in_registry"] == true,
+            })
+        })
+        .collect();
     let (catalog, catalog_error) = match browse {
         Ok(found) => (catalog_rows(&found, &existing), String::new()),
         Err(e) => (
@@ -1361,6 +1379,7 @@ pub async fn registry_new(wanted: Option<&str>, image: &str, name: &str) -> Resu
         "orgOptions": org_options(&orgs),
         "catalog": catalog,
         "catalogError": catalog_error,
+        "builtins": builtins,
         "existing": existing,
         "prefill": { "repo": image, "name": name },
         "searchCategoryOptions": [

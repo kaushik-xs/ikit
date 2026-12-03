@@ -41,7 +41,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
         println!("No orgs yet. Create one with `ikit org create <name>`.");
         return Ok(());
     }
-    let mut t = table(&["ORG", "MIGRATIONS", "REGISTRY", "BACKUP"]);
+    let mut t = table(&["ORG", "MIGRATIONS", "BACKUP"]);
     for o in &report.orgs {
         let migrations = if o.migrations_applied.is_empty() {
             "up to date".to_owned()
@@ -53,17 +53,12 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
                 .collect();
             format!("applied {}", v.join(", "))
         };
-        let registry = if o.seeded.is_empty() {
-            "up to date".to_owned()
-        } else {
-            format!("seeded {} built-in versions", o.seeded.len())
-        };
         let backup = o
             .backup
             .as_ref()
             .map(|b| b.display().to_string())
             .unwrap_or_default();
-        t.add_row(vec![o.name.clone(), migrations, registry, backup]);
+        t.add_row(vec![o.name.clone(), migrations, backup]);
     }
     println!("{t}");
     Ok(())

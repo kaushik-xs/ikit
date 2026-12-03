@@ -136,7 +136,7 @@ root:
                       props: { gap: 4 }
                       style: { padding-top: 8 }
                       children:
-                        - { type: text, props: { value: "Pick what runs in it. What they depend on (postgres, redis, …) is added for you." }, attrs: { class: mut } }
+                        - { type: text, props: { value: "Pick what runs in it. What they depend on (postgres, valkey, …) is added for you." }, attrs: { class: mut } }
                         - type: if
                           props: { when: "{{ services.length == 0 }}" }
                           children:

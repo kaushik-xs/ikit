@@ -1139,12 +1139,7 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/regere");
         let r = read_recipe(&dir).unwrap();
         let offered = recipe_services(&dir);
-        // redis is seeded into every org.
-        let missing: Vec<_> = r
-            .services
-            .iter()
-            .filter(|s| *s != "redis" && !offered.contains(s))
-            .collect();
+        let missing: Vec<_> = r.services.iter().filter(|s| !offered.contains(s)).collect();
         assert!(missing.is_empty(), "{missing:?}");
         for s in &r.scripts {
             assert!(dir.join("scripts").join(format!("{s}.sh")).is_file(), "{s}");

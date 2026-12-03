@@ -5,7 +5,6 @@ use std::fs;
 use std::path::PathBuf;
 
 use ikit_core::Config;
-use ikit_core::registry::{ImportMode, Source};
 use ikit_core::workload::WorkloadName;
 use ikit_state::{SqliteStore, StateStore};
 use serde::Serialize;
@@ -201,23 +200,16 @@ fn insert_env(text: &str, env: &str) -> Option<String> {
     Some(lines.join("\n") + "\n")
 }
 
-/// Opens (migrating) an org's store and adds any missing built-in registry services.
-/// Returns the store with what was migrated and seeded.
-pub(crate) async fn open_and_seed(
+/// Opens (migrating) an org's store. Its registry starts empty: the built-in services are
+/// added only when asked for (`ikit registry builtin add`).
+pub(crate) async fn open_org(
     paths: &Paths,
     name: &str,
-) -> Result<(SqliteStore, ikit_state::OpenReport, Vec<String>)> {
-    let (store, report) = SqliteStore::open(&paths.org(name).state_db()).await?;
-    let seeds = crate::registry::seeds();
-    let seeded = store
-        .registry()
-        .import(&seeds.services, ImportMode::InsertMissing, Source::Seed)
-        .await?
-        .versions_added;
-    Ok((store, report, seeded))
+) -> Result<(SqliteStore, ikit_state::OpenReport)> {
+    Ok(SqliteStore::open(&paths.org(name).state_db()).await?)
 }
 
-/// Creates an org folder with its config and a seeded state database. The first org
+/// Creates an org folder with its config and a state database. The first org
 /// created becomes the active one.
 pub async fn org_create(paths: &Paths, req: NewOrg) -> Result<OrgSummary> {
     if !ikit_core::is_slug(&req.name) {
@@ -262,7 +254,7 @@ pub async fn org_create(paths: &Paths, req: NewOrg) -> Result<OrgSummary> {
     fs::create_dir_all(&org.dir)?;
     let created = async {
         write_org_config(paths, &req.name, &config)?;
-        open_and_seed(paths, &req.name).await?;
+        open_org(paths, &req.name).await?;
         Ok::<_, AppError>(())
     }
     .await;

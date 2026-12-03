@@ -11,7 +11,7 @@ use crate::cmd::mcp::{McpCmd, TokenCmd};
 use crate::cmd::net::{DockerCmd, NetCmd, ZtCmd};
 use crate::cmd::org::{OrgCmd, SecretsCmd};
 use crate::cmd::profile::ProfileCmd;
-use crate::cmd::registry::{GhcrCmd, RegistryCmd};
+use crate::cmd::registry::{BuiltinCmd, GhcrCmd, RegistryCmd};
 use crate::cmd::resource::{BackendCmd, KeysCmd, ResourceCmd};
 use crate::cmd::route::RouteCmd;
 use crate::cmd::script::ScriptCmd;
@@ -92,6 +92,7 @@ impl Command {
                 | RegistryCmd::Search { .. }
                 | RegistryCmd::Tags { .. }
                 | RegistryCmd::Logins
+                | RegistryCmd::Builtin(BuiltinCmd::List)
                 | RegistryCmd::Ghcr {
                     cmd: None | Some(GhcrCmd::Owners),
                 } => Read,
@@ -100,6 +101,7 @@ impl Command {
                 | RegistryCmd::Version(_)
                 | RegistryCmd::Rm { .. }
                 | RegistryCmd::Import { .. }
+                | RegistryCmd::Builtin(BuiltinCmd::Add { .. })
                 | RegistryCmd::Sync { .. }
                 | RegistryCmd::Icons
                 | RegistryCmd::Login { .. }

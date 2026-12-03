@@ -2577,6 +2577,29 @@ async fn registry_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
     )
 }
 
+/// Adds a built-in service with its full spec (`ikit registry builtin add`).
+async fn registry_builtin_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name) = (s(&b, "org"), s(&b, "name"));
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    if !name_ok(&name) {
+        return bad("pick a built-in service");
+    }
+    let args: Vec<String> = ["--org", &org, "registry", "builtin", "add", "--", &name]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    registry_job(
+        &app,
+        &b,
+        format!("Add {name} to the {org} registry"),
+        args,
+        org,
+        name,
+    )
+}
+
 async fn registry_edit_page(
     State(app): State<Shared>,
     Query(q): Query<HashMap<String, String>>,
@@ -3205,6 +3228,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/registry/new", get(registry_new_page))
         .route("/registry/edit", get(registry_edit_page))
         .route("/api/registry", post(registry_create))
+        .route("/api/registry/builtin", post(registry_builtin_add))
         .route("/api/catalog", get(catalog_api))
         .route("/api/catalog/tags", get(catalog_tags_api))
         .route("/api/registry/ghcr", get(registry_ghcr_api))
