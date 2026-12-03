@@ -9,8 +9,11 @@
 #     csv:
 #       columns: [DB_NAME, DB_USER, DB_PASSWORD]
 #   timeout: 300
+#   attach: { hook: service-dbs, phase: post-data }
 #
-# Run it as a post-data hook, so databases exist before the services that use them start:
+# ikit attaches it as the post-data hook `service-dbs` to every workload with postgres and a
+# service that has DB_NAME, DB_USER and DB_PASSWORD (`attach:` above), so databases exist
+# before the services that use them start. By hand:
 #   ikit hook add service-dbs --script create-service-dbs --phase post-data
 #
 # Each row comes from one service's env (registry defaults, instance values, generated

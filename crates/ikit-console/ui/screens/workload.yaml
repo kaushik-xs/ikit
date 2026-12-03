@@ -269,7 +269,17 @@ root:
             - type: ui-data-table
               props: { rows: "{{ hooks }}", rowKey: name, pageSize: 0, pageSizes: [], title: Hooks, emptyText: No hooks. }
               children:
-                - { type: ui-data-table-column, props: { field: name, label: Hook } }
+                - type: ui-data-table-column
+                  props: { field: name, label: Hook }
+                  children:
+                    - type: stack
+                      props: { gap: 3 }
+                      children:
+                        - { type: text, props: { value: "{{ row.name }}" } }
+                        # Attached by ikit: a script declares it (`attach:`); removing it keeps it off.
+                        - type: if
+                          props: { when: "{{ row.auto }}" }
+                          children: [ { type: ui-badge, props: { text: Added by ikit, variant: info } } ]
                 - type: ui-data-table-column
                   props: { field: phase, label: Phase }
                   children: [ { type: ui-badge, props: { text: "{{ row.phase }}", variant: outline } } ]

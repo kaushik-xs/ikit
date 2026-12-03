@@ -145,7 +145,7 @@ pub async fn run(ctx: &Ctx, args: UpArgs) -> anyhow::Result<()> {
     // Containers of a running env are only replaced after a look at which.
     let mut replaces = Vec::new();
     for wl in &made.workloads {
-        let p = app.deploy_plan(wl).await?;
+        let p = app.deploy_plan_for_apply(wl).await?;
         if replaces_running(&p) {
             replaces.push(p);
         }
@@ -160,7 +160,7 @@ pub async fn run(ctx: &Ctx, args: UpArgs) -> anyhow::Result<()> {
     }
     let mut applied = Vec::new();
     for wl in &made.workloads {
-        let p = app.deploy_plan(wl).await?;
+        let p = app.deploy_plan_for_apply(wl).await?;
         if let Some(b) = p.blockers.first() {
             bail!("{wl} cannot be deployed: {b}");
         }

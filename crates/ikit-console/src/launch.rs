@@ -892,18 +892,21 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
         ),
     ]);
     ik!(&pf, env pf_env, ["sg", "add", "platform", "--services", PLATFORM_SERVICES, "--set", format!("message-flow.MF_CHANNELS__PUSH__VAPID_PUBLIC_KEY={vapid_public}")])?;
-    ik!(
-        &pf,
-        [
-            "hook",
-            "add",
-            "service-dbs",
-            "--script",
-            "create-service-dbs",
-            "--phase",
-            "post-data"
-        ]
-    )?;
+    // ikit attaches it itself when the org's script says `attach:`; older copies don't.
+    if !has_hook(&ctx, &w(&pf), "service-dbs").await {
+        ik!(
+            &pf,
+            [
+                "hook",
+                "add",
+                "service-dbs",
+                "--script",
+                "create-service-dbs",
+                "--phase",
+                "post-data"
+            ]
+        )?;
+    }
     let allowed = if req.gateway == "bridge" {
         DOCKER_NETS.to_string()
     } else {
@@ -983,18 +986,20 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
         "--set", format!("launchpad.PLATFORM_GW_URL={gw_url}"),
     ])?;
     ik!(&app, env secret_env(&[("IKIT_SECRET_LAUNCHPAD_PLATFORM_GW_API_KEY", &key)]), ["svc", "set", "launchpad", "--secret", "PLATFORM_GW_API_KEY"])?;
-    ik!(
-        &app,
-        [
-            "hook",
-            "add",
-            "service-dbs",
-            "--script",
-            "create-service-dbs",
-            "--phase",
-            "post-data"
-        ]
-    )?;
+    if !has_hook(&ctx, &w(&app), "service-dbs").await {
+        ik!(
+            &app,
+            [
+                "hook",
+                "add",
+                "service-dbs",
+                "--script",
+                "create-service-dbs",
+                "--phase",
+                "post-data"
+            ]
+        )?;
+    }
     ik!(
         &app,
         [
@@ -1112,6 +1117,17 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
 }
 
 /// The app's key for a platform's gateway, as `seed-platform-gw` issues it.
+/// Whether the workload `wl_args` (`--org o --wl w`) has a hook named `name`.
+async fn has_hook(ctx: &Ctx, wl_args: &[String], name: &str) -> bool {
+    let mut a: Vec<&str> = wl_args.iter().map(String::as_str).collect();
+    a.extend(["hook", "list"]);
+    ctx.ikit_json(&a)
+        .await
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .is_some_and(|hooks| hooks.iter().any(|h| h["name"] == name))
+}
+
 pub async fn gateway_key(ctx: &Ctx, org: &str, pf: &str) -> Result<String> {
     let seed = ctx
         .ikit_quiet(&[

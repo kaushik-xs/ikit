@@ -81,8 +81,8 @@ pub use resource::{
     ResourceKind, ResourceOrigin, ResourceProvider, ResourceStatus,
 };
 pub use script::{
-    CsvInput, Interpreter, RunsOn, Script, ScriptParam, ScriptRunRecord, ScriptSpec, ScriptVersion,
-    SourcePath, is_env_name,
+    CsvInput, Interpreter, RunsOn, Script, ScriptAttach, ScriptParam, ScriptRunRecord, ScriptSpec,
+    ScriptVersion, SourcePath, is_env_name,
 };
 pub use storage::{Backup, Storage, StorageOptions, StorageProvider};
 pub use target::{Connection, Target, TargetKind, TargetStatus, ZtRoute};

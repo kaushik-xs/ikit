@@ -226,6 +226,10 @@ pub struct Hook {
     pub action: HookAction,
     /// Hooks run in ascending order.
     pub ord: i64,
+    /// The script that attached it (its header's `attach:`), when ikit added it rather
+    /// than a person. ikit also takes it off when the workload stops needing it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

@@ -18,6 +18,9 @@
 //!
 //! SQL scripts use `--` comments the same way:
 //!
+//! `attach: { hook: service-dbs, phase: post-data }` makes ikit add the script as that
+//! hook to every workload that needs it (see `auto_hooks`).
+//!
 //! ```sql
 //! -- ikit:
 //! --   name: grant-readonly
@@ -31,7 +34,7 @@
 use std::collections::BTreeMap;
 
 use ikit_core::registry::Category;
-use ikit_core::{CsvInput, Interpreter, ScriptParam, SourcePath};
+use ikit_core::{CsvInput, Interpreter, ScriptAttach, ScriptParam, SourcePath};
 use serde::Deserialize;
 use serde_yaml_ng::Value;
 
@@ -48,6 +51,7 @@ pub(crate) struct Header {
     pub timeout: Option<u64>,
     pub database: Option<String>,
     pub transaction: Option<bool>,
+    pub attach: Option<ScriptAttach>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +75,8 @@ struct RawHeader {
     timeout: Option<u64>,
     database: Option<String>,
     transaction: Option<bool>,
+    /// `{ hook, phase }`: attach to every workload that needs it.
+    attach: Option<ScriptAttach>,
 }
 
 #[derive(Deserialize)]
@@ -150,6 +156,7 @@ pub(crate) fn parse(body: &str) -> Result<Option<Header>, String> {
         timeout: raw.timeout,
         database: raw.database,
         transaction: raw.transaction,
+        attach: raw.attach,
     }))
 }
 

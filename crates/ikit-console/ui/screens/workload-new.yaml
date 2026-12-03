@@ -417,6 +417,10 @@ root:
                                 - { type: ui-description-item, props: { label: Target, value: "{{ target }}" } }
                                 - { type: ui-description-item, props: { label: Services, value: "{{ chosen.length + ' (' + depsAdded + ' added as dependencies)' }}" } }
                                 - type: if
+                                  props: { when: "{{ access.hooks.length > 0 }}" }
+                                  children:
+                                    - { type: ui-description-item, props: { label: Hooks ikit attaches, value: "{{ join(map(access.hooks, 'hook'), ', ') }} (runs {{ join(map(access.hooks, 'script'), ', ') }}: these services need it)" } }
+                                - type: if
                                   props: { when: "{{ access.registries.length > 0 }}" }
                                   children:
                                     - { type: ui-description-item, props: { label: Registry login, value: "{{ lPublic ? 'None: the images are public' : join(map(access.registries, 'host'), ', ') }}" } }

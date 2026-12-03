@@ -459,6 +459,10 @@ pub trait HookRepo: Send + Sync {
     /// In run order.
     async fn list(&self, workload_id: i64) -> Result<Vec<Hook>>;
     async fn delete(&self, workload_id: i64, name: &str) -> Result<bool>;
+    /// Hooks someone removed after ikit attached them, which ikit leaves off.
+    async fn optouts(&self, workload_id: i64) -> Result<Vec<String>>;
+    /// Marks `name` as removed by someone (`out`), or clears that.
+    async fn set_optout(&self, workload_id: i64, name: &str, out: bool) -> Result<()>;
     async fn record(&self, hook_id: i64, run: ScriptRun<'_>) -> Result<()>;
     /// Most recent first; `hook` limits it to one hook.
     async fn history(
@@ -527,6 +531,8 @@ pub struct NewHook<'a> {
     pub phase: HookPhase,
     pub fail_on_error: bool,
     pub action: &'a HookAction,
+    /// The script that attaches it; `None` when a person adds it.
+    pub auto: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy)]

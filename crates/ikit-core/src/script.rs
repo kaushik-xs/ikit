@@ -372,6 +372,18 @@ pub struct ScriptSpec {
     /// SQL scripts: run the whole script in one transaction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transaction: bool,
+    /// Attach the script to every workload that needs it, as a hook (`attach:` in its
+    /// header): one that has the service it runs on and, for a CSV script, a service that
+    /// gives it a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<ScriptAttach>,
+}
+
+/// Where a script attaches itself: the hook's name and the phase it runs in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptAttach {
+    pub hook: String,
+    pub phase: crate::hook::HookPhase,
 }
 
 fn default_timeout() -> u64 {
@@ -387,6 +399,7 @@ impl Default for ScriptSpec {
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             database: None,
             transaction: false,
+            attach: None,
         }
     }
 }

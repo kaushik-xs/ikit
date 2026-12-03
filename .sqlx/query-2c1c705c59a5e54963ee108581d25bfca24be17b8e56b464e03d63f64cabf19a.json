@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", name, kind, phase, service, engine, database, source, spec_json,\n                      fail_on_error AS \"fail_on_error: bool\", ord,\n                      created_at AS \"created_at: DateTime<Utc>\", updated_at AS \"updated_at: DateTime<Utc>\"\n               FROM hooks WHERE workload_id = ? ORDER BY ord",
+  "query": "SELECT id AS \"id!\", name, kind, phase, service, engine, database, source, spec_json,\n                      fail_on_error AS \"fail_on_error: bool\", ord, auto,\n                      created_at AS \"created_at: DateTime<Utc>\", updated_at AS \"updated_at: DateTime<Utc>\"\n               FROM hooks WHERE workload_id = ? ORDER BY ord",
   "describe": {
     "columns": [
       {
@@ -59,13 +59,18 @@
         "type_info": "Integer"
       },
       {
-        "name": "created_at: DateTime<Utc>",
+        "name": "auto",
         "ordinal": 11,
         "type_info": "Text"
       },
       {
-        "name": "updated_at: DateTime<Utc>",
+        "name": "created_at: DateTime<Utc>",
         "ordinal": 12,
+        "type_info": "Text"
+      },
+      {
+        "name": "updated_at: DateTime<Utc>",
+        "ordinal": 13,
         "type_info": "Text"
       }
     ],
@@ -84,9 +89,10 @@
       false,
       false,
       false,
+      true,
       false,
       false
     ]
   },
-  "hash": "98486417d60d400538b87d03f10bb3c750debad260622be9a2e40a899abce21f"
+  "hash": "2c1c705c59a5e54963ee108581d25bfca24be17b8e56b464e03d63f64cabf19a"
 }

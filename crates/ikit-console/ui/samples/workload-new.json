@@ -248,6 +248,13 @@
       }
     ],
     "awsPick": "default",
-    "awsPickRegion": "ap-south-1"
+    "awsPickRegion": "ap-south-1",
+    "hooks": [
+      {
+        "hook": "service-dbs",
+        "phase": "post-data",
+        "script": "create-service-dbs"
+      }
+    ]
   }
 }

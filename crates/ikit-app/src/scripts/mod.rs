@@ -202,6 +202,15 @@ fn validate_spec(spec: &ScriptSpec) -> Result<()> {
     if let Some(bad) = spec.args.iter().find(|a| a.contains('\0')) {
         return Err(invalid(format!("invalid argument {bad:?}")));
     }
+    if let Some(a) = &spec.attach
+        && !ikit_core::is_slug(&a.hook)
+    {
+        return Err(invalid(format!(
+            "attach.hook `{}`: use {}",
+            a.hook,
+            ikit_core::SLUG_RULE
+        )));
+    }
     if spec.timeout_secs == 0 || spec.timeout_secs > MAX_TIMEOUT_SECS {
         return Err(invalid(format!(
             "timeout must be between 1 and {MAX_TIMEOUT_SECS} seconds"
@@ -292,6 +301,7 @@ impl App {
             timeout_secs: header.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS),
             database: header.database,
             transaction: header.transaction.unwrap_or(false),
+            attach: header.attach,
         };
         validate_spec(&spec)?;
         validate_kind(&spec, interpreter, &runs_on)?;
@@ -330,6 +340,12 @@ impl App {
                 saved_by: actor,
             })
             .await?;
+        // A script that attaches itself goes to the workloads that need it now.
+        if script.spec.attach.is_some()
+            || existing.as_ref().is_some_and(|o| o.spec.attach.is_some())
+        {
+            self.sync_auto_hooks_all().await;
+        }
         Ok(ScriptAddReport {
             status: if existing.is_some() {
                 ImportStatus::Updated

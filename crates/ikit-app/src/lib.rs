@@ -8,6 +8,7 @@ use ikit_core::{Config, ProfileError, ProfileKind, RegistryError, VersionError};
 use ikit_state::{SqliteStore, StateError, StateStore};
 
 mod age_store;
+mod auto_hooks;
 mod aws_shared;
 mod backup;
 mod catalog;
@@ -51,6 +52,7 @@ mod up;
 mod workloads;
 mod zerotier;
 
+pub use auto_hooks::AutoHookChanges;
 pub use backup::BackupReport;
 pub use catalog::{CatalogImage, ImageTag};
 pub use context::resolve_org;

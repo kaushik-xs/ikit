@@ -947,6 +947,10 @@ impl App {
                 .delete(&self.service_secret_key(workload, &s.name))?;
         }
         self.write_spec(workload).await?;
+        // A hook ikit attached for them may not be needed any more.
+        if let Err(e) = self.sync_auto_hooks(workload).await {
+            tracing::warn!("attaching hooks to {workload}: {e}");
+        }
         // Their published ports and route upstreams are free now.
         self.share_port_claims(&wl.target).await;
         Ok(())

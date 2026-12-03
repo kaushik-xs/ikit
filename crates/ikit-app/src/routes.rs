@@ -434,6 +434,15 @@ impl App {
 
     /// Runs [`App::sync_auto_routes`] after a service change; problems only warn.
     pub(crate) async fn after_services_changed(&self, workload: &str) {
+        // Scripts that attach themselves follow the services too (auto_hooks).
+        match self.sync_auto_hooks(workload).await {
+            Ok(c) => {
+                for line in c.lines() {
+                    tracing::info!("{workload}: {line}");
+                }
+            }
+            Err(e) => tracing::warn!("attaching hooks to {workload}: {e}"),
+        }
         match self.sync_auto_routes(workload).await {
             Ok(skipped) => {
                 for s in skipped {

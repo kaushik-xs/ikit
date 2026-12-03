@@ -66,7 +66,7 @@ pub async fn apply(
     if let Some(services) = &pull {
         app.deploy_check_pull(&wl, services).await?;
     }
-    let plan = app.deploy_plan(&wl).await?;
+    let plan = app.deploy_plan_for_apply(&wl).await?;
     // A pull can change what a tag points at without any change to the plan.
     if !plan.needs_apply() && !force && pull.is_none() {
         if ctx.output == Output::Json {

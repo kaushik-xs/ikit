@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "INSERT INTO hooks (workload_id, name, kind, phase, service, engine, database, source, spec_json,\n                                  fail_on_error, ord, created_at, updated_at)\n               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,\n                       (SELECT COALESCE(MAX(ord), 0) + 1 FROM hooks WHERE workload_id = ?), ?, ?)\n               RETURNING id AS \"id!\", name, kind, phase, service, engine, database, source, spec_json,\n                         fail_on_error AS \"fail_on_error: bool\", ord AS \"ord!\",\n                         created_at AS \"created_at: DateTime<Utc>\", updated_at AS \"updated_at: DateTime<Utc>\"",
+  "query": "INSERT INTO hooks (workload_id, name, kind, phase, service, engine, database, source, spec_json,\n                                  fail_on_error, ord, auto, created_at, updated_at)\n               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,\n                       (SELECT COALESCE(MAX(ord), 0) + 1 FROM hooks WHERE workload_id = ?), ?, ?, ?)\n               RETURNING id AS \"id!\", name, kind, phase, service, engine, database, source, spec_json,\n                         fail_on_error AS \"fail_on_error: bool\", ord AS \"ord!\", auto,\n                         created_at AS \"created_at: DateTime<Utc>\", updated_at AS \"updated_at: DateTime<Utc>\"",
   "describe": {
     "columns": [
       {
@@ -59,18 +59,23 @@
         "type_info": "Integer"
       },
       {
-        "name": "created_at: DateTime<Utc>",
+        "name": "auto",
         "ordinal": 11,
         "type_info": "Text"
       },
       {
-        "name": "updated_at: DateTime<Utc>",
+        "name": "created_at: DateTime<Utc>",
         "ordinal": 12,
+        "type_info": "Text"
+      },
+      {
+        "name": "updated_at: DateTime<Utc>",
+        "ordinal": 13,
         "type_info": "Text"
       }
     ],
     "parameters": {
-      "Right": 13
+      "Right": 14
     },
     "nullable": [
       true,
@@ -84,9 +89,10 @@
       false,
       false,
       false,
+      true,
       false,
       false
     ]
   },
-  "hash": "6d442e6f335a8de5691a71d51661c36434e7dae350cedaf2c0948728fcd0f847"
+  "hash": "2411063d4f95de661a73ca07736ef44a15bffac10dcc43803f51fc2ab38674d7"
 }

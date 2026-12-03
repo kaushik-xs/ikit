@@ -312,6 +312,7 @@ impl App {
             phase: req.phase,
             fail_on_error,
             action: &action,
+            auto: None,
         };
         let hook =
             self.store
@@ -324,6 +325,11 @@ impl App {
                     }
                     e => e,
                 })?;
+        // Added by hand: a removal of the attached one no longer stands.
+        self.store
+            .hooks()
+            .set_optout(wl.id, &req.name, false)
+            .await?;
         if let Some(url) = url_secret
             && let Err(e) = self
                 .secrets
@@ -353,6 +359,10 @@ impl App {
             .find(|h| h.name == name)
             .ok_or_else(|| AppError::NotFound(format!("hook `{name}` in {workload}")))?;
         self.store.hooks().delete(wl.id, name).await?;
+        // Taken off by someone: ikit doesn't attach it again.
+        if hook.auto.is_some() {
+            self.store.hooks().set_optout(wl.id, name, true).await?;
+        }
         if has_secret(&hook.action) {
             self.secrets.delete(&self.hook_secret_key(workload, name))?;
         }

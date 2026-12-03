@@ -318,6 +318,50 @@ pub fn access_needs(
     })
 }
 
+/// The hooks ikit will attach for `services` (registry entries): scripts whose header says
+/// `attach:`, whose `runs_on` service is among them and, for a CSV script, with a service
+/// declaring every column. `[{ hook, script, phase }]`.
+pub fn attached_hooks(services: &[Json], scripts: &Json) -> Vec<Json> {
+    let newest = |s: &Json| {
+        arr(&s["versions"])
+            .into_iter()
+            .max_by_key(|v| v["id"].as_i64().unwrap_or(0))
+            .unwrap_or(Json::Null)
+    };
+    let declared: Vec<(String, BTreeSet<String>)> = services
+        .iter()
+        .map(|s| {
+            let names = arr(&newest(s)["spec"]["env"])
+                .iter()
+                .map(|e| st(&e["name"]))
+                .collect();
+            (st(&s["name"]), names)
+        })
+        .collect();
+    arr(scripts)
+        .iter()
+        .filter(|sc| sc["spec"]["attach"].is_object())
+        .filter(|sc| match st(&sc["runs_on"]).strip_prefix("service:") {
+            Some(svc) => declared.iter().any(|(n, _)| n == svc),
+            None => true,
+        })
+        .filter(|sc| {
+            let cols: Vec<String> = arr(&sc["spec"]["csv"]["columns"]).iter().map(st).collect();
+            cols.is_empty()
+                || declared
+                    .iter()
+                    .any(|(_, d)| cols.iter().all(|c| d.contains(c)))
+        })
+        .map(|sc| {
+            json!({
+                "hook": sc["spec"]["attach"]["hook"],
+                "phase": sc["spec"]["attach"]["phase"],
+                "script": sc["name"],
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

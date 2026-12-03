@@ -286,6 +286,28 @@ nothing runs yet. A hook cannot give `--from`, so scripts that read `from.` sour
 hooks. The run shows in both `ikit hook history` (step `script:<name>`) and `ikit script history`
 (with the hook's name).
 
+### Attaching itself
+
+A script can say which workloads need it, and ikit adds the hook for you:
+
+```sh
+# ikit:
+#   name: create-service-dbs
+#   runs_on: service:postgres
+#   input: { csv: { columns: [DB_NAME, DB_USER, DB_PASSWORD] } }
+#   attach: { hook: service-dbs, phase: post-data }
+```
+
+ikit attaches it to every workload that has the service it runs on and, for a CSV script, at
+least one service whose image declares every column. Here that means postgres plus any app
+with `DB_NAME`, `DB_USER` and `DB_PASSWORD`, and one run creates every such app's role and
+database. The check runs when a workload's services change and when the script is added.
+`ikit apply` also attaches what's missing before it plans, and `ikit plan` lists it. A workload
+that stops needing it loses it.
+
+`ikit hook list` marks these hooks "attached by ikit". If you remove one, ikit leaves it off
+for that workload; adding it back by hand undoes that.
+
 ## Examples
 
 ### create-db.sh

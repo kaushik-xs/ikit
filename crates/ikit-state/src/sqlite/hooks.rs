@@ -29,6 +29,7 @@ struct HookRow {
     spec_json: String,
     fail_on_error: bool,
     ord: i64,
+    auto: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -67,6 +68,7 @@ impl TryFrom<HookRow> for Hook {
             action,
             name: r.name,
             ord: r.ord,
+            auto: r.auto,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -92,11 +94,11 @@ impl HookRepo for SqliteHooks {
         sqlx::query_as!(
             HookRow,
             r#"INSERT INTO hooks (workload_id, name, kind, phase, service, engine, database, source, spec_json,
-                                  fail_on_error, ord, created_at, updated_at)
+                                  fail_on_error, ord, auto, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                       (SELECT COALESCE(MAX(ord), 0) + 1 FROM hooks WHERE workload_id = ?), ?, ?)
+                       (SELECT COALESCE(MAX(ord), 0) + 1 FROM hooks WHERE workload_id = ?), ?, ?, ?)
                RETURNING id AS "id!", name, kind, phase, service, engine, database, source, spec_json,
-                         fail_on_error AS "fail_on_error: bool", ord AS "ord!",
+                         fail_on_error AS "fail_on_error: bool", ord AS "ord!", auto,
                          created_at AS "created_at: DateTime<Utc>", updated_at AS "updated_at: DateTime<Utc>""#,
             workload_id,
             new.name,
@@ -109,6 +111,7 @@ impl HookRepo for SqliteHooks {
             spec,
             new.fail_on_error,
             workload_id,
+            new.auto,
             now,
             now,
         )
@@ -122,7 +125,7 @@ impl HookRepo for SqliteHooks {
         sqlx::query_as!(
             HookRow,
             r#"SELECT id AS "id!", name, kind, phase, service, engine, database, source, spec_json,
-                      fail_on_error AS "fail_on_error: bool", ord,
+                      fail_on_error AS "fail_on_error: bool", ord, auto,
                       created_at AS "created_at: DateTime<Utc>", updated_at AS "updated_at: DateTime<Utc>"
                FROM hooks WHERE workload_id = ? ORDER BY ord"#,
             workload_id,
@@ -143,6 +146,39 @@ impl HookRepo for SqliteHooks {
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    async fn optouts(&self, workload_id: i64) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar!(
+            "SELECT name FROM hook_optouts WHERE workload_id = ? ORDER BY name",
+            workload_id
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn set_optout(&self, workload_id: i64, name: &str, out: bool) -> Result<()> {
+        if out {
+            let now = Utc::now();
+            sqlx::query!(
+                "INSERT INTO hook_optouts (workload_id, name, created_at) VALUES (?, ?, ?)
+                 ON CONFLICT (workload_id, name) DO NOTHING",
+                workload_id,
+                name,
+                now
+            )
+            .execute(&self.pool)
+            .await?;
+        } else {
+            sqlx::query!(
+                "DELETE FROM hook_optouts WHERE workload_id = ? AND name = ?",
+                workload_id,
+                name
+            )
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
     }
 
     async fn record(&self, hook_id: i64, run: ScriptRun<'_>) -> Result<()> {
@@ -235,6 +271,7 @@ mod tests {
             phase: HookPhase::PostApply,
             fail_on_error: true,
             action: &action,
+            auto: None,
         };
         let schema = store.hooks().insert(wl.id, new("schema")).await.unwrap();
         let seed = store.hooks().insert(wl.id, new("seed")).await.unwrap();
@@ -283,6 +320,7 @@ mod tests {
                     phase: HookPhase::PreDestroy,
                     fail_on_error: false,
                     action: &shell,
+                    auto: None,
                 },
             )
             .await

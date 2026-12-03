@@ -622,6 +622,13 @@ impl App {
     }
 
     /// What `apply` would change on the target.
+    /// Attaches the hooks the workload needs (`auto_hooks`), then plans: what an apply
+    /// should carry out.
+    pub async fn deploy_plan_for_apply(&self, workload: &str) -> Result<DeployPlan> {
+        self.sync_auto_hooks(workload).await?;
+        self.deploy_plan(workload).await
+    }
+
     pub async fn deploy_plan(&self, workload: &str) -> Result<DeployPlan> {
         let wl = self.workload_get(workload).await?;
         let target = self.target_show(&wl.target).await?;
@@ -663,6 +670,13 @@ impl App {
         blockers.extend(resource_blockers);
         let identities = self.identity_plans(&wl).await?;
         let mut warnings = self.boundary_warnings(&wl).await?;
+        // Hooks scripts attach themselves that this workload doesn't have yet: apply
+        // attaches them first (`deploy_plan_for_apply`).
+        for (hook, script) in self.auto_hooks_pending(workload).await?.added {
+            warnings.push(format!(
+                "apply attaches hook `{hook}` first: it runs `{script}`, which this workload needs"
+            ));
+        }
         warnings.extend(port_notes);
         warnings.extend(self.link_notes(&wl).await?);
         Ok(DeployPlan {

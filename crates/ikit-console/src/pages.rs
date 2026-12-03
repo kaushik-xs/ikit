@@ -727,7 +727,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         .iter()
         .map(|h| {
             let params = h["params"].as_object().map(|m| m.iter().map(|(k, v)| format!("{k}={}", v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-            json!({ "name": h["name"], "phase": h["phase"], "kind": h["kind"], "what": h["script"].as_str().or(h["source"].as_str()).or(h["shell"].as_str()).unwrap_or(""), "params": params })
+            json!({ "name": h["name"], "phase": h["phase"], "kind": h["kind"], "what": h["script"].as_str().or(h["source"].as_str()).or(h["shell"].as_str()).unwrap_or(""), "params": params, "auto": h["auto"].is_string() })
         })
         .collect();
     let routes: Vec<Json> = arr(&routes["routes"])
@@ -1075,15 +1075,17 @@ pub async fn workload_access(
         .into_iter()
         .filter(|s| names.contains(&st(&s["name"])))
         .collect();
-    let (l, b, p) = (
+    let (l, b, p, sc) = (
         ["--org", org, "registry", "logins"],
         ["--org", org, "res", "backend", "list"],
         ["--org", org, "profile", "list"],
+        ["--org", org, "script", "list"],
     );
-    let (logins, backends, profiles) = tokio::join!(
+    let (logins, backends, profiles, scripts) = tokio::join!(
         json_or(&l, json!([])),
         json_or(&b, json!({})),
-        json_or(&p, json!([]))
+        json_or(&p, json!([])),
+        json_or(&sc, json!([]))
     );
     let local = arr(targets)
         .iter()
@@ -1096,6 +1098,7 @@ pub async fn workload_access(
         local,
         crate::environment::docker_login,
     );
+    a["hooks"] = json!(crate::setup::attached_hooks(&services, &scripts));
     if let Json::Object(m) = crate::environment::aws_choices(&profiles) {
         for (k, v) in m {
             a[k] = v;
