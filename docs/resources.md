@@ -2,7 +2,8 @@
 
 Status: phases 1 and 1.5 implemented (November 2026): S3 buckets and SQS queues through the
 `aws` provider, which also covers S3- and SQS-compatible servers at an `endpoint`, and
-per-service IAM users on AWS. Phases 2 and 3 are still proposals. Where phase 1 differs from the first draft of this design:
+per-service IAM users on AWS. Phases 2 and 3, and choosing a backend per need (December 2026),
+are still proposals. Where phase 1 differs from the first draft of this design:
 
 - The registry key is `needs`, not `resources`: a version's `resources` already holds CPU and
   memory limits.
@@ -145,6 +146,126 @@ ikit res backend bind prod aws-s3 aws-sqs
 The existing `storages` table stays for backups and remote state. A storage could later name a
 bucket backend instead of its own provider settings; that is out of scope here.
 
+## Choosing a backend per need (proposed)
+
+Decided December 2026, not implemented yet. The registry only says what a service *can* use; the
+choice belongs to the service as linked into a workload, i.e. to each container. When a service
+is added to a workload, each of its needs is put on any backend that speaks a protocol the
+service's code supports, and that choice is the workload service's own:
+
+- the same registry service can be on RabbitMQ in one workload and on SQS in another;
+- two instances of it in one workload (`sim-a`, `sim-b`) can each choose differently;
+- different services in one workload can mix, e.g. `simulation-service.jobs` on RabbitMQ and
+  `report-service.jobs` on SQS, one service's bucket on RustFS and another's on AWS S3.
+
+The env's binding stays as the default for whatever isn't chosen. Choices are keyed
+`<instance>.<need>` (the workload's service instance name, not the registry service).
+
+**Protocols are not interchangeable.** Every S3-compatible store (AWS S3, RustFS, MinIO, Garage,
+R2) can serve an `s3` need, but a queue service written for SQS can't be pointed at RabbitMQ.
+So a need lists every API its code speaks, in order of preference:
+
+```yaml
+# simulation-service
+needs:
+  - { name: assets, kind: bucket, apis: [s3] }
+  - { name: jobs,   kind: queue,  apis: [sqs, amqp] }
+env:
+  - { name: QUEUE_API,     from: "resource:jobs.api" }
+  - { name: SQS_QUEUE_URL, from: "resource:jobs.url", when: sqs }
+  - { name: AMQP_URL,      from: "resource:jobs.url", when: amqp, secret: true }
+```
+
+- `api: sqs` stays as shorthand for `apis: [sqs]`.
+- `when: <api>` renders an env entry only when the need landed on that API. Every API exposes
+  `api`, `name`, `url` and `endpoint`, so a service that switches on `resource:<need>.api` can
+  read the rest without `when`.
+- With `--need` on the CLI: `--need jobs:sqs|amqp:visibility_timeout=300`.
+
+**Choosing.** The backend is picked when the service is added to the workload, per need:
+
+```sh
+ikit sg add platform --services simulation-service,simulation-worker \
+  --backend simulation-service.jobs=rabbitmq \
+  --backend simulation-service.assets=rustfs
+```
+
+The console's Add service wizard gets a step listing each need with the backends that speak one
+of its APIs, the env's default preselected:
+
+```text
+simulation-service needs
+  assets  (bucket · s3)       [ aws-s3 ]  [ rustfs ✓ ]  [ minio-nas ]
+  jobs    (queue · sqs|amqp)  [ aws-sqs ] [ elasticmq ] [ rabbitmq ✓ ]
+```
+
+A need's backend is, in order:
+
+1. the one chosen with `--backend` (or in the wizard), or later with `ikit res bind` (see
+   [changing a choice](#choosing-a-backend-per-need-proposed) below);
+2. else the env's binding for the first API in the need's `apis` that the env binds;
+3. else none, and `plan` shows a blocker.
+
+A backend whose API isn't in the need's `apis` is refused by `--backend` and `res bind`, and not
+offered by the wizard. Env bindings stay keyed by API, so no new table is needed: the choice is
+the existing `workload_resources.backend_id`, written when the resource is recorded.
+
+**Shared needs.** A need with `use` has no choice: it follows the owner's backend. Its own `apis`
+must include the owner's API, or `sg add` warns and `plan` fails with e.g.
+`simulation-worker.jobs speaks sqs; simulation-service.jobs is on rabbitmq (amqp)`.
+
+**Changing a choice.** A workload service's backend can be changed at any time, with
+`ikit res bind <instance>.<need> <backend>` or "Change backend" on the service in the console.
+
+- *Pending* (never created): the choice is simply replaced, as today.
+- *Ready* (exists, may hold data): the existing resource is **replaced**, not moved. ikit records a
+  new `pending` resource on the new backend and marks the old one `orphaned`, replaced by the new
+  one. Nothing is created, deleted or copied until `apply`.
+
+`plan` shows the switch and what it costs:
+
+```text
+~ simulation-service.jobs  aws-sqs (sqs) → rabbitmq (amqp)
+    + queue wl-acme-dev-002-simulation-service-jobs  (amqp via rabbitmq)
+    - env SQS_QUEUE_URL   + env AMQP_URL   ~ env QUEUE_API sqs → amqp
+    ~ recreates simulation-service, simulation-worker (uses simulation-service.jobs)
+    ! wl-acme-dev-002-simulation-service-jobs on aws-sqs is kept, orphaned: ikit does not copy
+      objects or messages. Drain or copy it, then `ikit res rm simulation-service.jobs --replaced`.
+```
+
+`apply` creates the new resource, re-renders the service's env for the new API (its `when:`
+entries switch), and recreates the service's container and those of services that `use` it.
+
+- **Data is not migrated.** A bucket's objects stay in the old bucket (copy them with `rclone` or
+  `aws s3 sync` if needed); a queue's unread messages stay in the old queue. ikit does not stop
+  producers first: drain the old queue, or accept losing what is in it.
+- **The old resource is kept** and listed by `res list` as `orphaned (replaced by …)` until
+  `ikit res rm <instance>.<need> --replaced` deletes it (a bucket must be empty) or, with
+  `--keep`, forgets it. An adopted old resource is only ever forgotten. `wl rm` treats replaced
+  resources like any other it created.
+- **Switching back** to a backend that still holds the replaced resource reuses it (un-orphans
+  it) instead of creating another.
+- **Shared needs follow.** Services that `use` it move with it; if one of them doesn't speak the
+  new API, the change is refused, naming it.
+- **Credentials follow.** With per-service keys, the service's IAM policy is rewritten on the next
+  apply to cover the new resource and drop the old one; an identity left with no resources is
+  orphaned like today.
+
+In `state.db` this needs one change to `workload_resources`: `UNIQUE (workload_id, service, name)`
+becomes a partial unique index over rows that aren't replaced, plus a
+`replaced_by INTEGER REFERENCES workload_resources (id)` column (a table rebuild in SQLite), and
+the `api` CHECK grows the new APIs.
+
+**What it needs in the code:**
+
+- `Need.api` becomes `apis: Vec<ResourceApi>` (`api` still parsed); env entries get `when`;
+  `ResourceApi::fields` gains `api` for every API.
+- `sg add` / `svc add` get `--backend <service>.<need>=<backend>`; the console wizard a needs step.
+- New APIs, each with a driver: `amqp` first (RabbitMQ, CloudAMQP: vhost, queue, user), then
+  `azure-blob` and `gcs`.
+- In-workload backends (phase 2) so RustFS, ElasticMQ and RabbitMQ can be chosen without running
+  a server outside the workload.
+
 ## State
 
 Three new tables in `state.db` (migration `0013_resources.sql`), so resources travel with remote
@@ -183,7 +304,7 @@ spec shows what each service is wired to.
 | `ikit res list` / `show` | Resources of a workload or the org, with backend, status and origin. |
 | `ikit res adopt <svc>.<name> <id>` | Records an existing bucket/queue/database (`origin: adopted`). Adopted resources are never deleted by ikit, only forgotten. |
 | `ikit res rm <svc>.<name> [--keep]` | Deletes one orphaned resource (a bucket must be empty), or with `--keep` forgets it. |
-| `ikit res bind <svc>.<name> <backend>` | Puts a pending resource on another backend than the env's. |
+| `ikit res bind <svc>.<name> <backend>` | Puts a pending resource on another backend than the env's. (Proposed: a ready one is replaced on the next apply; see [Choosing a backend per need](#choosing-a-backend-per-need-proposed).) |
 
 Later: drift (`ikit status --drift`) also reports resources that are recorded but missing, or
 whose settings (visibility timeout, DLQ) differ from the spec.
@@ -379,6 +500,9 @@ existing RDS instance named by the backend (creating RDS instances themselves is
 - **Phase 2, self-hosted.** In-workload backends with init services: RustFS (or MinIO) for `s3`,
   ElasticMQ for `sqs`; `database`/`postgres` on the workload's postgres; retire
   `create-platform-dbs`.
+- **Backend per need** (proposed; can land before phase 2 for external backends). `apis` lists,
+  `when:` env entries, `--backend` on `sg add`/`svc add` and the wizard's needs step; see
+  [Choosing a backend per need](#choosing-a-backend-per-need-proposed).
 - **Phase 3, more providers and APIs.** Azure Blob and GCS, `amqp` on RabbitMQ, per-service
   credentials on self-hosted backends, drift for resource settings. (External S3/SQS-compatible
   servers already work.)
@@ -416,8 +540,9 @@ acme-dev-simulation-b88b643e`.
 
 ## Open questions
 
-- Should a binding be per env only, or also per target (a laptop dev workload on RustFS, a dev
-  workload on `acme-vm` on S3)?
+- ~~Should a binding be per env only, or also per target?~~ Decided: per need, chosen when the
+  service is added, with the env's binding as the default. See
+  [Choosing a backend per need](#choosing-a-backend-per-need-proposed).
 - Resource `options` are per kind (visibility timeout, versioning, retention). Which belong in the
   registry spec and which can a workload override?
 - Should `ikit destroy --purge` empty and delete buckets for throwaway dev workloads, or is
