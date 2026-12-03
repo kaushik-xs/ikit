@@ -453,11 +453,11 @@ mod tests {
         let globex_app = App::open(&paths, "globex", secrets.clone()).await.unwrap();
         assert_eq!(
             acme_app.workload_list(None).await.unwrap()[0].name,
-            "wl-acme-dev-001"
+            "dev-wl-acme-00001"
         );
         assert_eq!(
             globex_app.workload_list(None).await.unwrap()[0].name,
-            "gx-dev-001"
+            "dev-gx-00001"
         );
         assert!(
             globex_app.workload_create("qa", "vm", None).await.is_err(),
@@ -465,18 +465,18 @@ mod tests {
         );
 
         assert_eq!(
-            find_org_for_workload(&paths, "gx-dev-001")
+            find_org_for_workload(&paths, "dev-gx-00001")
                 .unwrap()
                 .as_deref(),
             Some("globex")
         );
         assert_eq!(
-            find_org_for_workload(&paths, "wl-acme-dev-001")
+            find_org_for_workload(&paths, "dev-wl-acme-00001")
                 .unwrap()
                 .as_deref(),
             Some("acme")
         );
-        assert_eq!(find_org_for_workload(&paths, "zz-dev-001").unwrap(), None);
+        assert_eq!(find_org_for_workload(&paths, "dev-zz-00001").unwrap(), None);
 
         let listed = org_list(&paths).await.unwrap();
         assert_eq!(
@@ -533,7 +533,7 @@ mod tests {
             org_remove(&paths, "acme", secrets.as_ref()).await,
             Err(AppError::Invalid(_))
         ));
-        app.workload_remove("wl-acme-dev-001", crate::ResourcePolicy::Refuse)
+        app.workload_remove("dev-wl-acme-00001", crate::ResourcePolicy::Refuse)
             .await
             .unwrap();
         drop(app);

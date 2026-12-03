@@ -61,7 +61,10 @@ impl Ikit {
         // A new org's registry is empty; the tests deploy the built-ins, the services that
         // used to be built in (mysql, nginx, traefik) and a redis.
         ikit.ok(&["registry", "builtin", "add", "postgres", "valkey"]);
-        for (file, yaml) in [("test-extra.yaml", TEST_EXTRA), ("test-redis.yaml", TEST_REDIS)] {
+        for (file, yaml) in [
+            ("test-extra.yaml", TEST_EXTRA),
+            ("test-redis.yaml", TEST_REDIS),
+        ] {
             let path = ikit.home.path().join(file);
             std::fs::write(&path, yaml).unwrap();
             ikit.ok(&["registry", "import", &path.display().to_string()]);
@@ -112,7 +115,7 @@ impl Ikit {
     }
 
     fn wl(&self) -> String {
-        format!("wl-{}-dev-001", self.org)
+        format!("dev-wl-{}-00001", self.org)
     }
 }
 

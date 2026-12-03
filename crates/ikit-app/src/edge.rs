@@ -1557,7 +1557,7 @@ mod tests {
         acme.edge_install("box", req(EdgeKind::Caddy))
             .await
             .unwrap();
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         let site = dir.path().join("dist");
         std::fs::create_dir_all(&site).unwrap();
         std::fs::write(site.join("index.html"), "<h1>hi</h1>").unwrap();
@@ -1702,7 +1702,7 @@ mod tests {
         // Routes need a proxy first.
         let route = acme
             .route_add(
-                "wl-acme-dev-001",
+                "dev-wl-acme-00001",
                 crate::RouteRequest {
                     service: "web".into(),
                     ..Default::default()
@@ -1710,10 +1710,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(route.host, "web.wl-acme-dev-001.acme.invalid");
+        assert_eq!(route.host, "web.dev-wl-acme-00001.acme.invalid");
         assert_eq!(route.port, 80);
         assert_eq!(route.upstream_port, 20000);
-        let plan = acme.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = acme.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(
             plan.blockers[0].contains("no reverse proxy"),
             "{:?}",
@@ -1763,23 +1763,23 @@ mod tests {
         assert_eq!(r.action, EdgeInstallAction::Updated);
 
         // Apply puts the site in place and publishes the upstream on loopback.
-        let plan = acme.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = acme.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
         let edge = plan.edge.as_ref().unwrap();
         assert_eq!(edge.changes.len(), 1);
         assert!(plan.rendered.compose.contains("127.0.0.1:20000:80"));
         acme.deploy_apply(&plan, "test", false).await.unwrap();
-        let site = host.sites.lock().unwrap()["acme__wl-acme-dev-001.conf"].clone();
-        assert!(site.contains("web.wl-acme-dev-001.acme.invalid {"));
+        let site = host.sites.lock().unwrap()["acme__dev-wl-acme-00001.conf"].clone();
+        assert!(site.contains("web.dev-wl-acme-00001.acme.invalid {"));
         assert!(site.contains("tls ops@acme.invalid"));
         assert!(site.contains("reverse_proxy 127.0.0.1:20000"));
-        let plan = acme.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = acme.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(!plan.needs_apply());
 
         // Globex may not take acme's domain, and gets its own upstream port.
         let theirs = globex
             .route_add(
-                "wl-globex-dev-001",
+                "dev-wl-globex-00001",
                 crate::RouteRequest {
                     service: "web".into(),
                     host: Some(route.host.clone()),
@@ -1789,11 +1789,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(theirs.upstream_port, 20001);
-        let plan = globex.deploy_plan("wl-globex-dev-001").await.unwrap();
+        let plan = globex.deploy_plan("dev-wl-globex-00001").await.unwrap();
         assert!(
             plan.blockers
                 .iter()
-                .any(|b| b.contains("already served") && b.contains("wl-acme-dev-001 (org acme)")),
+                .any(|b| b.contains("already served") && b.contains("dev-wl-acme-00001 (org acme)")),
             "{:?}",
             plan.blockers
         );
@@ -1806,7 +1806,7 @@ mod tests {
 
         // Acme cannot leave while its site is up; destroy takes the site down first.
         assert!(acme.edge_uninstall("box", false).await.is_err());
-        acme.deploy_destroy("wl-acme-dev-001", false, "test")
+        acme.deploy_destroy("dev-wl-acme-00001", false, "test")
             .await
             .unwrap();
         assert!(host.sites.lock().unwrap().is_empty());
@@ -1828,7 +1828,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = std::sync::Arc::new(FakeHost::default());
         let app = org_app(dir.path(), "acme", host).await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         // `web` was added to the app group.
         let list = app
             .route_auto_on(wl, vec![ikit_core::Category::Platform], None)

@@ -990,7 +990,7 @@ mod tests {
 
         let report = app
             .services_add(
-                "wl-acme-dev-001",
+                "dev-wl-acme-00001",
                 vec![req("orders-api", "^1", Category::App, &[])],
             )
             .await
@@ -1005,7 +1005,10 @@ mod tests {
             Category::Data,
             &[("POSTGRES_PASSWORD", "pw"), ("POSTGRES_DB", "orders")],
         );
-        let report = app.services_add("wl-acme-dev-001", vec![pg]).await.unwrap();
+        let report = app
+            .services_add("dev-wl-acme-00001", vec![pg])
+            .await
+            .unwrap();
         let svc = &report.added[0];
         assert_eq!(svc.version, Version::new(16, 6, 0));
         assert_eq!(
@@ -1015,19 +1018,19 @@ mod tests {
         assert_eq!(svc.secret_env, ["POSTGRES_PASSWORD"]);
         assert_eq!(
             secrets
-                .get("org/acme/workload/wl-acme-dev-001/postgres")
+                .get("org/acme/workload/dev-wl-acme-00001/postgres")
                 .unwrap()
                 .as_deref(),
             Some(r#"{"POSTGRES_PASSWORD":"pw"}"#)
         );
         assert!(
-            app.workload_unmet_dependencies("wl-acme-dev-001")
+            app.workload_unmet_dependencies("dev-wl-acme-00001")
                 .await
                 .unwrap()
                 .is_empty()
         );
 
-        let spec = std::fs::read_to_string(app.org().workload_spec("wl-acme-dev-001")).unwrap();
+        let spec = std::fs::read_to_string(app.org().workload_spec("dev-wl-acme-00001")).unwrap();
         assert!(
             spec.contains("resolved: 16.6.0") && !spec.contains("pw"),
             "{spec}"
@@ -1039,14 +1042,14 @@ mod tests {
         let (_dir, app, _) = setup().await;
         let missing = app
             .services_add(
-                "wl-acme-dev-001",
+                "dev-wl-acme-00001",
                 vec![req("postgres", "16", Category::Data, &[])],
             )
             .await;
         assert!(matches!(missing, Err(AppError::Invalid(m)) if m.contains("POSTGRES_PASSWORD")));
         let unknown = app
             .services_add(
-                "wl-acme-dev-001",
+                "dev-wl-acme-00001",
                 vec![req(
                     "postgres",
                     "16",
@@ -1064,11 +1067,11 @@ mod tests {
             &[("POSTGRES_PASSWORD", "x")],
         );
         let dup = app
-            .services_add("wl-acme-dev-001", vec![pg.clone(), pg])
+            .services_add("dev-wl-acme-00001", vec![pg.clone(), pg])
             .await;
         assert!(matches!(dup, Err(AppError::AlreadyExists(_))));
         assert!(
-            app.services_list("wl-acme-dev-001")
+            app.services_list("dev-wl-acme-00001")
                 .await
                 .unwrap()
                 .is_empty(),
@@ -1085,9 +1088,11 @@ mod tests {
             Category::Data,
             &[("POSTGRES_PASSWORD", "pw"), ("POSTGRES_DB", "orders")],
         );
-        app.services_add("wl-acme-dev-001", vec![pg]).await.unwrap();
+        app.services_add("dev-wl-acme-00001", vec![pg])
+            .await
+            .unwrap();
 
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         assert_eq!(
             app.service_secret_value(wl, "postgres", "POSTGRES_PASSWORD")
                 .await
@@ -1117,10 +1122,16 @@ mod tests {
             Category::Data,
             &[("POSTGRES_PASSWORD", "pw")],
         );
-        app.services_add("wl-acme-dev-001", vec![pg]).await.unwrap();
+        app.services_add("dev-wl-acme-00001", vec![pg])
+            .await
+            .unwrap();
 
         let (old, new) = app
-            .service_upgrade("wl-acme-dev-001", "postgres", Some("^17".parse().unwrap()))
+            .service_upgrade(
+                "dev-wl-acme-00001",
+                "postgres",
+                Some("^17".parse().unwrap()),
+            )
             .await
             .unwrap();
         assert_eq!(old, Version::new(16, 6, 0));
@@ -1132,13 +1143,13 @@ mod tests {
             ("POSTGRES_PASSWORD".to_owned(), "new".to_owned()),
         ]);
         let svc = app
-            .service_set_env("wl-acme-dev-001", "postgres", set, &[])
+            .service_set_env("dev-wl-acme-00001", "postgres", set, &[])
             .await
             .unwrap();
         assert_eq!(svc.env["POSTGRES_DB"], "x");
         assert_eq!(
             secrets
-                .get("org/acme/workload/wl-acme-dev-001/postgres")
+                .get("org/acme/workload/dev-wl-acme-00001/postgres")
                 .unwrap()
                 .as_deref(),
             Some(r#"{"POSTGRES_PASSWORD":"new"}"#)
@@ -1146,7 +1157,7 @@ mod tests {
         // The password is required, so it cannot be unset.
         assert!(
             app.service_set_env(
-                "wl-acme-dev-001",
+                "dev-wl-acme-00001",
                 "postgres",
                 BTreeMap::new(),
                 &["POSTGRES_PASSWORD".into()]
@@ -1156,14 +1167,14 @@ mod tests {
         );
 
         assert_eq!(
-            app.group_remove("wl-acme-dev-001", Category::Data)
+            app.group_remove("dev-wl-acme-00001", Category::Data)
                 .await
                 .unwrap(),
             ["postgres"]
         );
         assert_eq!(
             secrets
-                .get("org/acme/workload/wl-acme-dev-001/postgres")
+                .get("org/acme/workload/dev-wl-acme-00001/postgres")
                 .unwrap(),
             None
         );
@@ -1176,7 +1187,7 @@ mod tests {
     #[tokio::test]
     async fn edit_moves_groups_and_changes_version_and_env_together() {
         let (_dir, app, secrets) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         let pg = req(
             "postgres",
             "16",
@@ -1209,7 +1220,7 @@ mod tests {
         assert_eq!(svc.secret_env, ["POSTGRES_PASSWORD"]);
         assert_eq!(
             secrets
-                .get("org/acme/workload/wl-acme-dev-001/postgres")
+                .get("org/acme/workload/dev-wl-acme-00001/postgres")
                 .unwrap()
                 .as_deref(),
             Some(r#"{"POSTGRES_PASSWORD":"pw"}"#)
@@ -1258,8 +1269,8 @@ mod tests {
     async fn generated_secrets_come_only_with_adds_and_version_switches() {
         use ikit_core::registry::EnvVar;
         let (_dir, app, secrets) = setup().await;
-        let wl = "wl-acme-dev-001";
-        let key = "org/acme/workload/wl-acme-dev-001/worker";
+        let wl = "dev-wl-acme-00001";
+        let key = "org/acme/workload/dev-wl-acme-00001/worker";
         let generated = |name: &str| EnvVar {
             name: name.into(),
             secret: true,
@@ -1345,13 +1356,13 @@ mod tests {
     async fn registry_entries_in_use_cannot_be_removed() {
         let (_dir, app, _) = setup().await;
         app.services_add(
-            "wl-acme-dev-001",
+            "dev-wl-acme-00001",
             vec![req("redis", "latest", Category::Data, &[])],
         )
         .await
         .unwrap();
         match app.registry_remove("redis").await {
-            Err(AppError::InUse { by, .. }) => assert_eq!(by, ["wl-acme-dev-001/redis"]),
+            Err(AppError::InUse { by, .. }) => assert_eq!(by, ["dev-wl-acme-00001/redis"]),
             other => panic!("{other:?}"),
         }
         assert!(matches!(

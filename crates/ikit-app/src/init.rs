@@ -345,7 +345,7 @@ mod tests {
                 .await
                 .unwrap()
                 .name,
-            "wl-dev-002"
+            "dev-wl-00002"
         );
 
         // Re-running finds nothing left to migrate.

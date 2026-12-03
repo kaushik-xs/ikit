@@ -86,7 +86,7 @@ pub struct ScriptPreview {
     pub runs_on: RunsOn,
     pub workload: String,
     pub env: String,
-    /// Where it runs, e.g. `ssh ubuntu@10.0.0.5, in .ikit/acme/wl-acme-dev-001`.
+    /// Where it runs, e.g. `ssh ubuntu@10.0.0.5, in .ikit/acme/dev-wl-acme-00001`.
     pub location: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -1026,7 +1026,7 @@ echo "creating in $PGCONTAINER"
         }
     }
 
-    /// An app with a recorder, an ssh target `vm` and `wl-acme-dev-001` on it holding
+    /// An app with a recorder, an ssh target `vm` and `dev-wl-acme-00001` on it holding
     /// postgres, core (with database env) and web.
     async fn setup() -> (tempfile::TempDir, App, Arc<Recorder>) {
         let (dir, app, _) = app().await;
@@ -1077,7 +1077,7 @@ echo "creating in $PGCONTAINER"
     fn run_req(script: &str) -> ScriptRunRequest {
         ScriptRunRequest {
             script: script.into(),
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             ..Default::default()
         }
     }
@@ -1180,7 +1180,7 @@ echo "creating in $PGCONTAINER"
             .iter()
             .map(|p| (p.name.as_str(), p.value.as_str()))
             .collect();
-        assert_eq!(shown["PGCONTAINER"], "wl-acme-dev-001-postgres-1");
+        assert_eq!(shown["PGCONTAINER"], "dev-wl-acme-00001-postgres-1");
         assert_eq!(shown["PGSUPERUSER"], "postgres");
         assert_eq!(shown["PGSUPERPASS"], "<secret>");
         let input = preview.input.as_ref().unwrap();
@@ -1205,7 +1205,7 @@ echo "creating in $PGCONTAINER"
         assert!(args.contains(&"ubuntu@10.0.0.5".to_owned()), "{args:?}");
         assert_eq!(
             args.last().unwrap(),
-            "mkdir -p '.ikit/acme/wl-acme-dev-001' && cd '.ikit/acme/wl-acme-dev-001' && sh -s"
+            "mkdir -p '.ikit/acme/dev-wl-acme-00001' && cd '.ikit/acme/dev-wl-acme-00001' && sh -s"
         );
         for secret in ["pg-s3cret", "core-s3cret"] {
             assert!(
@@ -1233,7 +1233,7 @@ echo "creating in $PGCONTAINER"
         assert_eq!(history[0].params["PGSUPERPASS"], "<secret>");
         assert_eq!(history[0].run_id, Some(report.run_id));
         assert_eq!(history[0].checksum, script.checksum);
-        let runs = app.workload_runs("wl-acme-dev-001", 5).await.unwrap();
+        let runs = app.workload_runs("dev-wl-acme-00001", 5).await.unwrap();
         assert_eq!(
             (runs[0].action, runs[0].result),
             (RunAction::Script, RunResult::Ok)
@@ -1271,7 +1271,7 @@ echo "creating in $PGCONTAINER"
         let last = &app.script_history(None, None, 1).await.unwrap()[0];
         assert_eq!(last.result, RunResult::Failed);
         assert!(last.output_tail.as_deref().unwrap().contains("boom"));
-        let runs = app.workload_runs("wl-acme-dev-001", 1).await.unwrap();
+        let runs = app.workload_runs("dev-wl-acme-00001", 1).await.unwrap();
         assert_eq!(runs[0].result, RunResult::Failed);
     }
 
@@ -1326,7 +1326,7 @@ echo "creating in $PGCONTAINER"
         let e = app.script_preview(&run_req("copy-dump")).await.unwrap_err();
         assert!(e.to_string().contains("--from"), "{e}");
         let mut req = run_req("copy-dump");
-        req.from = Some("wl-acme-dev-001".into());
+        req.from = Some("dev-wl-acme-00001".into());
         let e = app.script_preview(&req).await.unwrap_err();
         assert!(e.to_string().contains("same"), "{e}");
 
@@ -1343,8 +1343,8 @@ echo "creating in $PGCONTAINER"
             "export SRC_SSH='ubuntu@10.0.0.9'",
             "export SRC_ARGS='-o BatchMode=yes -o ConnectTimeout=10 -p 2222'",
             "export DEST_SSH='ubuntu@10.0.0.5'",
-            "export DEST_DIR='.ikit/acme/wl-acme-dev-001'",
-            "export IKIT_FROM_WORKLOAD='wl-acme-prod-001'",
+            "export DEST_DIR='.ikit/acme/dev-wl-acme-00001'",
+            "export IKIT_FROM_WORKLOAD='prod-wl-acme-00001'",
             "export IKIT_TO_SSH='ubuntu@10.0.0.5'",
             "mktemp -d",
             "sh 'scripts/copy-dump.sh' -g platform </dev/null",
@@ -1370,16 +1370,16 @@ echo "creating in $PGCONTAINER"
             .await
             .unwrap_err();
         assert!(e.to_string().contains("must be deployed"), "{e}");
-        let runs = app.workload_runs("wl-acme-dev-001", 1).await.unwrap();
+        let runs = app.workload_runs("dev-wl-acme-00001", 1).await.unwrap();
         assert_eq!(runs[0].result, RunResult::Failed);
 
-        set_applied(&app, "wl-acme-dev-001").await;
+        set_applied(&app, "dev-wl-acme-00001").await;
         app.script_run(&run_req("vacuum"), "test").await.unwrap();
         let (program, args, stdin) = rec.calls().last().unwrap().clone();
         assert_eq!(program, "ssh");
         let remote = args.last().unwrap();
         assert!(
-            remote.contains("docker compose -p 'wl-acme-dev-001'")
+            remote.contains("docker compose -p 'dev-wl-acme-00001'")
                 && remote.ends_with("exec -T postgres sh -s"),
             "{remote}"
         );
@@ -1401,7 +1401,7 @@ echo "creating in $PGCONTAINER"
     #[tokio::test]
     async fn script_hooks_run_in_their_phase() {
         let (dir, app, rec) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         add(&app, &dir, "create-db.sh", CREATE_DB).await;
         add(
             &app,
@@ -1496,7 +1496,7 @@ echo "creating in $PGCONTAINER"
     #[tokio::test]
     async fn sql_scripts_run_in_the_database_container() {
         let (dir, app, rec) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         let body = "-- ikit:\n--   name: grants\n--   runs_on: service:postgres\n--   database: core\n--   transaction: true\n--   params:\n--     PGPASS: service.postgres.env.POSTGRES_PASSWORD\n--     DB_OWNER: service.core.env.DB_USER\nALTER ROLE :\"DB_OWNER\" PASSWORD :'PGPASS';\n";
         let added = add(&app, &dir, "grants.sql", body).await.script;
         assert_eq!(added.interpreter, Interpreter::Sql);
@@ -1524,7 +1524,7 @@ echo "creating in $PGCONTAINER"
         for line in [
             "\\set PGPASS 'pg-s3cret'\n",
             "\\set DB_OWNER 'core_user'\n",
-            "\\set IKIT_WORKLOAD 'wl-acme-dev-001'\n",
+            "\\set IKIT_WORKLOAD 'dev-wl-acme-00001'\n",
             "--single-transaction -U \"${POSTGRES_USER:-postgres}\" -d 'app' -f 'scripts/grants.vars.sql' -f 'scripts/grants.sql'",
         ] {
             assert!(stdin.contains(line), "{line} missing from:\n{stdin}");

@@ -73,7 +73,7 @@ fn not_found(name: &str) -> AppError {
 
 impl App {
     /// Creates a workload on `target` and makes it the active workload. `name` is a template
-    /// ([`ikit_core::workload::NAME_PLACEHOLDERS`]); without one it is `<prefix>-<env>-<nnn>`.
+    /// ([`ikit_core::workload::NAME_PLACEHOLDERS`]); without one it is `{env}-{prefix}-{nnnnn}`.
     pub async fn workload_create(
         &self,
         env: &str,
@@ -295,12 +295,12 @@ mod tests {
             .unwrap();
 
         let wl = app.workload_create("dev", "laptop", None).await.unwrap();
-        assert_eq!(wl.name, "wl-acme-dev-001");
+        assert_eq!(wl.name, "dev-wl-acme-00001");
         assert_eq!(
             app.current_workload().unwrap().as_deref(),
-            Some("wl-acme-dev-001")
+            Some("dev-wl-acme-00001")
         );
-        let spec = fs::read_to_string(app.org().workload_spec("wl-acme-dev-001")).unwrap();
+        let spec = fs::read_to_string(app.org().workload_spec("dev-wl-acme-00001")).unwrap();
         assert!(
             spec.starts_with(SPEC_HEADER) && spec.contains("target: laptop"),
             "{spec}"
@@ -315,17 +315,17 @@ mod tests {
             Err(AppError::NotFound(_))
         ));
 
-        app.workload_remove("wl-acme-dev-001", crate::ResourcePolicy::Refuse)
+        app.workload_remove("dev-wl-acme-00001", crate::ResourcePolicy::Refuse)
             .await
             .unwrap();
         assert_eq!(app.current_workload().unwrap(), None);
-        assert!(!app.org().workload_spec("wl-acme-dev-001").exists());
+        assert!(!app.org().workload_spec("dev-wl-acme-00001").exists());
         assert_eq!(
             app.workload_create("dev", "laptop", None)
                 .await
                 .unwrap()
                 .name,
-            "wl-acme-dev-002"
+            "dev-wl-acme-00002"
         );
     }
 
@@ -361,8 +361,8 @@ mod tests {
             "{nope}",
             "{nnn}",
             "Api",
-            "wl-acme-dev-001",
-            "wl-acme-dev-00003",
+            "dev-wl-acme-00001",
+            "dev-wl-acme-00003",
         ] {
             assert!(
                 matches!(
@@ -378,7 +378,7 @@ mod tests {
                 .await
                 .unwrap()
                 .name,
-            "wl-acme-dev-003"
+            "dev-wl-acme-00003"
         );
     }
 
@@ -390,7 +390,7 @@ mod tests {
             .unwrap();
         app.workload_create("dev", "laptop", None).await.unwrap();
         match app.target_detach("laptop").await {
-            Err(AppError::InUse { by, .. }) => assert_eq!(by, ["wl-acme-dev-001"]),
+            Err(AppError::InUse { by, .. }) => assert_eq!(by, ["dev-wl-acme-00001"]),
             other => panic!("{other:?}"),
         }
     }

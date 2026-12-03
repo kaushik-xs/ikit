@@ -650,12 +650,12 @@ mod tests {
     async fn networks_are_created_linked_and_removed() {
         let (_dir, app, _) = zt_app().await;
         let n = app
-            .zt_create("dev-net", "zt", None, Some("wl-acme-dev-001"))
+            .zt_create("dev-net", "zt", None, Some("dev-wl-acme-00001"))
             .await
             .unwrap();
         assert_eq!(n.cidr.as_deref(), Some("10.147.17.0/24"));
         assert_eq!(n.origin, NetworkOrigin::Created);
-        assert_eq!(n.workloads, ["wl-acme-dev-001"]);
+        assert_eq!(n.workloads, ["dev-wl-acme-00001"]);
         let detail = app.zt_show("dev-net").await.unwrap();
         assert!(detail.central.private);
         assert_eq!(detail.central.name, "acme-dev-net");
@@ -680,14 +680,14 @@ mod tests {
             app.zt_remove("dev-net", true).await,
             Err(AppError::InUse { .. })
         ));
-        app.zt_link("qa-net", "wl-acme-dev-001", true)
+        app.zt_link("qa-net", "dev-wl-acme-00001", true)
             .await
             .unwrap();
-        let n = app.zt_sidecar("wl-acme-dev-001", false).await.unwrap();
+        let n = app.zt_sidecar("dev-wl-acme-00001", false).await.unwrap();
         assert_eq!(n.name, "qa-net");
         assert!(n.sidecars.is_empty());
         assert_eq!(
-            app.zt_for_workload("wl-acme-dev-001")
+            app.zt_for_workload("dev-wl-acme-00001")
                 .await
                 .unwrap()
                 .unwrap()
@@ -695,9 +695,9 @@ mod tests {
             "qa-net"
         );
         app.zt_remove("dev-net", true).await.unwrap();
-        app.zt_unlink("wl-acme-dev-001").await.unwrap();
-        assert!(app.zt_unlink("wl-acme-dev-001").await.is_err());
-        assert!(app.zt_sidecar("wl-acme-dev-001", true).await.is_err());
+        app.zt_unlink("dev-wl-acme-00001").await.unwrap();
+        assert!(app.zt_unlink("dev-wl-acme-00001").await.is_err());
+        assert!(app.zt_sidecar("dev-wl-acme-00001", true).await.is_err());
         app.zt_remove("qa-net", false).await.unwrap();
         assert!(app.zt_list().await.unwrap().is_empty());
     }

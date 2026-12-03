@@ -1,4 +1,4 @@
-//! Workloads (`{prefix}-{env}-{nnn}`) and the service instances inside their groups.
+//! Workloads (`{env}-{prefix}-{nnnnn}`) and the service instances inside their groups.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -24,13 +24,17 @@ string_enum! {
     }
 }
 
-/// `{prefix}-{env}-{nnn}`, e.g. `wl-acme-dev-001`. The prefix may contain `-`; the env
-/// may not, so names split unambiguously from the right. Numbers go past 999 if needed.
+/// A generated workload name: `{env}-{prefix}-{nnnnn}`, e.g. `dev-wl-acme-00001`. Names
+/// generated before that, `{prefix}-{env}-{nnn}` (`wl-acme-dev-001`), still parse, as
+/// [`legacy`](Self::legacy). The env has no `-` and the prefix may, so a name splits at its
+/// first and last `-`; the number's width (5+ digits, else 3-4) tells the two forms apart.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WorkloadName {
     pub prefix: String,
     pub env: String,
     pub seq: u32,
+    /// `{prefix}-{env}-{nnn}`, the form generated before `{env}-{prefix}-{nnnnn}`.
+    pub legacy: bool,
 }
 
 impl WorkloadName {
@@ -39,13 +43,43 @@ impl WorkloadName {
             prefix: prefix.into(),
             env: env.into(),
             seq,
+            legacy: false,
         }
+    }
+
+    fn parse_current(s: &str) -> Option<Self> {
+        let (env, rest) = s.split_once('-')?;
+        let (prefix, seq) = rest.rsplit_once('-')?;
+        let ok = is_env(env)
+            && crate::is_slug(prefix)
+            && seq.len() >= 5
+            && seq.chars().all(|c| c.is_ascii_digit());
+        let seq: u32 = seq.parse().ok().filter(|n| ok && *n > 0)?;
+        Some(Self::new(prefix, env, seq))
+    }
+
+    fn parse_legacy(s: &str) -> Option<Self> {
+        let mut parts = s.rsplitn(3, '-');
+        let (seq, env, prefix) = (parts.next()?, parts.next()?, parts.next()?);
+        let ok = crate::is_slug(prefix)
+            && is_env(env)
+            && (3..5).contains(&seq.len())
+            && seq.chars().all(|c| c.is_ascii_digit());
+        let seq: u32 = seq.parse().ok().filter(|n| ok && *n > 0)?;
+        Some(Self {
+            legacy: true,
+            ..Self::new(prefix, env, seq)
+        })
     }
 }
 
 impl fmt::Display for WorkloadName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}-{}-{:03}", self.prefix, self.env, self.seq)
+        if self.legacy {
+            write!(f, "{}-{}-{:03}", self.prefix, self.env, self.seq)
+        } else {
+            write!(f, "{}-{}-{:05}", self.env, self.prefix, self.seq)
+        }
     }
 }
 
@@ -53,30 +87,18 @@ impl FromStr for WorkloadName {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let invalid = || {
-            format!(
-                "invalid workload name `{s}` (expected <prefix>-<env>-<nnn>, e.g. wl-acme-dev-001)"
-            )
-        };
-        let mut parts = s.rsplitn(3, '-');
-        let (Some(seq), Some(env), Some(prefix)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return Err(invalid());
-        };
-        if !crate::is_slug(prefix)
-            || !is_env(env)
-            || seq.len() < 3
-            || !seq.chars().all(|c| c.is_ascii_digit())
-        {
-            return Err(invalid());
-        }
-        let seq = seq.parse().map_err(|_| invalid())?;
-        if seq == 0 {
-            return Err(invalid());
-        }
-        Ok(Self::new(prefix, env, seq))
+        Self::parse_current(s)
+            .or_else(|| Self::parse_legacy(s))
+            .ok_or_else(|| {
+                format!(
+                    "invalid workload name `{s}` (expected <env>-<prefix>-<nnnnn>, e.g. dev-wl-acme-00001)"
+                )
+            })
     }
 }
+
+/// The name a workload gets when none is given ([`WorkloadName`]).
+pub const DEFAULT_NAME_TEMPLATE: &str = "{env}-{prefix}-{nnnnn}";
 
 /// The placeholders a workload name template may use, with what each stands for.
 pub const NAME_PLACEHOLDERS: [(&str, &str); 5] = [
@@ -97,7 +119,7 @@ pub struct NameVars<'a> {
 }
 
 impl NameVars<'_> {
-    /// The name a workload gets when none is given: `<prefix>-<env>-<nnn>` ([`WorkloadName`]).
+    /// The name a workload gets when none is given ([`DEFAULT_NAME_TEMPLATE`]).
     pub fn generated(&self, seq: u32) -> String {
         WorkloadName::new(self.prefix, self.env, seq).to_string()
     }
@@ -140,7 +162,7 @@ impl NameVars<'_> {
     }
 
     /// The workload name `template` gives for number `seq`. It must be a slug, and may only
-    /// have the form of this org's generated names (`<prefix>-<env>-<nnn>`) with this
+    /// have the form of this org's generated names (either form) with this
     /// workload's env and number, so it never takes another workload's generated name.
     pub fn render(&self, template: &str, seq: u32) -> Result<String, String> {
         let name = self.fill(template, seq)?;
@@ -155,7 +177,7 @@ impl NameVars<'_> {
             .is_ok_and(|n| n.prefix == self.prefix && (n.env != self.env || n.seq != seq))
         {
             return Err(format!(
-                "workload name `{name}` has the form of the org's generated names ({}-<env>-<nnn>); pick another, or leave the number to {{nnnnn}}",
+                "workload name `{name}` has the form of the org's generated names (<env>-{}-<nnnnn>) but not this workload's env and number; pick another, or leave the number to {{nnnnn}}",
                 self.prefix
             ));
         }
@@ -461,7 +483,11 @@ mod tests {
             env: "dev",
             target: "laptop",
         };
-        assert_eq!(v.generated(7), "wl-acme-dev-007");
+        assert_eq!(v.generated(7), "dev-wl-acme-00007");
+        assert_eq!(
+            v.render(DEFAULT_NAME_TEMPLATE, 7).unwrap(),
+            "dev-wl-acme-00007"
+        );
         assert_eq!(v.render("api-{env}", 7).unwrap(), "api-dev");
         assert_eq!(
             v.render("{org}-{target}-{nnnnn}", 12).unwrap(),
@@ -469,7 +495,7 @@ mod tests {
         );
         assert_eq!(v.render("billing", 1).unwrap(), "billing");
         assert_eq!(v.render("api-{env}-{nnnnn}", 4).unwrap(), "api-dev-00004");
-        // The org's generated form, but with this workload's env and number.
+        // The old generated form, with this workload's env and number.
         assert_eq!(
             v.render("{prefix}-{env}-{nnnnn}", 3).unwrap(),
             "wl-acme-dev-00003"
@@ -482,9 +508,11 @@ mod tests {
             "API",
             "",
             "{env}-",
+            // Another workload's generated name, in either form.
+            "dev-wl-acme-00009",
+            "prod-{prefix}-{nnnnn}",
             "wl-acme-dev-009",
-            "wl-acme-dev-00009",
-            "wl-acme-prod-{nnnnn}",
+            "wl-acme-prod-003",
         ] {
             assert!(v.render(bad, 3).is_err(), "{bad}");
         }
@@ -493,11 +521,27 @@ mod tests {
     #[test]
     fn workload_names_round_trip() {
         let n = WorkloadName::new("wl-acme", "dev", 1);
-        assert_eq!(n.to_string(), "wl-acme-dev-001");
-        assert_eq!("wl-acme-dev-001".parse::<WorkloadName>(), Ok(n));
-        assert_eq!("wl-dev-001".parse::<WorkloadName>().unwrap().prefix, "wl");
+        assert_eq!(n.to_string(), "dev-wl-acme-00001");
+        assert_eq!("dev-wl-acme-00001".parse::<WorkloadName>(), Ok(n));
+        assert_eq!("dev-wl-00001".parse::<WorkloadName>().unwrap().prefix, "wl");
+        assert_eq!(
+            "prod-gx-123456".parse::<WorkloadName>().unwrap().seq,
+            123456
+        );
+        // Names generated before keep parsing, and printing, as they were.
+        let old: WorkloadName = "wl-acme-dev-001".parse().unwrap();
+        assert_eq!(
+            (old.prefix.as_str(), old.env.as_str(), old.seq, old.legacy),
+            ("wl-acme", "dev", 1, true)
+        );
+        assert_eq!(old.to_string(), "wl-acme-dev-001");
         assert_eq!("gx-prod-1234".parse::<WorkloadName>().unwrap().seq, 1234);
         for bad in [
+            "dev-00001",
+            "dev-wl-0001a",
+            "dev-wl-00000",
+            "Dev-wl-00001",
+            "dev--00001",
             "dev-001",
             "wl-dev-1",
             "wl-dev-000",

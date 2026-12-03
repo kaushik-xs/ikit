@@ -18,7 +18,7 @@ Create an org with its own state database, an empty registry and config
 
 - `<NAME>`
 - `--display-name`
-- `--prefix` Workload name prefix (default: wl-<name>, giving wl-<name>-<env>-<nnn>)
+- `--prefix` Workload name prefix (default: wl-<name>, giving <env>-wl-<name>-<nnnnn>)
 - `--envs` Environments, comma-separated (default: dev,qa,stg,prod)
 - `--color` The org's color, #rrggbb: the console's accent while it shows this org
 - `--logo` The org's logo, an https:// image URL, shown by the console
@@ -611,7 +611,7 @@ Remove an attached target from ikit (the host or cluster is not touched)
 
 ## `ikit wl`
 
-Manage workloads (named <prefix>-<env>-<nnn>, e.g. wl-acme-dev-001, unless given a name)
+Manage workloads (named <env>-<prefix>-<nnnnn>, e.g. dev-wl-acme-00001, unless given a name)
 
 ### `ikit wl create`
 
@@ -619,7 +619,7 @@ Create a workload on a target and select it
 
 - `--env` Environment from config.yaml (dev, qa, stg, prod by default)
 - `--target` Target to run on (see `ikit target list`)
-- `--name` Its name, with any of {org}, {prefix}, {env}, {target} and {nnnnn} (the env's next number, 00001…), e.g. `api-{env}` [default: <prefix>-<env>-<nnn>]
+- `--name` Its name, with any of {org}, {prefix}, {env}, {target} and {nnnnn} (the env's next number, 00001…), e.g. `api-{env}` [default: {env}-{prefix}-{nnnnn}]
 
 ### `ikit wl list`
 

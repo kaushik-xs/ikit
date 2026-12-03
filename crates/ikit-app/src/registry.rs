@@ -439,7 +439,7 @@ mod tests {
             group: Category::Data,
             env: [("POSTGRES_PASSWORD".to_owned(), "x".to_owned())].into(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         let o = &app.registry_outdated(None).await.unwrap()[0];
@@ -461,7 +461,7 @@ mod tests {
             .await
             .unwrap();
         let o = &app
-            .registry_outdated(Some("wl-acme-dev-001"))
+            .registry_outdated(Some("dev-wl-acme-00001"))
             .await
             .unwrap()[0];
         assert_eq!(o.wanted, Some(Version::new(16, 7, 0)));

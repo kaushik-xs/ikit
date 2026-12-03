@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ikit_core::resource::default_external_id;
+use ikit_core::resource::{default_external_id, resource_root};
 use ikit_core::{
     Backend, BackendOptions, Binding, Need, NeedOptions, ProfileKind, Resource, ResourceApi,
     ResourceOrigin, ResourceProvider, ResourceStatus, ServiceSpec, Workload,
@@ -404,7 +404,7 @@ impl App {
                     None => {
                         let external_id = default_external_id(
                             api,
-                            &wl.name,
+                            &resource_root(&wl.name, &self.config()?.prefix),
                             service,
                             &need.name,
                             &random_suffix(),

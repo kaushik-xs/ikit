@@ -93,19 +93,23 @@ pub struct Workload {
     pub runs: Vec<Json>,
 }
 
-/// The number of a workload named `…-<env>-<nnn>` in `env` (generated names, and named
-/// ones that end that way); other names have none to show.
+/// The number of a workload in `env` with a generated name: `<env>-<prefix>-<nnnnn>`, or
+/// `<prefix>-<env>-<nnn>` from before (and named ones of those forms); others have none.
 pub(crate) fn wl_number<'a>(name: &'a str, env: &str) -> Option<&'a str> {
-    let parts: Vec<&str> = name.rsplitn(3, '-').collect();
-    (parts.len() == 3
-        && parts[1] == env
-        && parts[0].len() >= 3
-        && parts[0].chars().all(|c| c.is_ascii_digit()))
-    .then_some(parts[0])
+    let (rest, n) = name.rsplit_once('-')?;
+    if !n.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let current = n.len() >= 5
+        && rest
+            .strip_prefix(env)
+            .is_some_and(|p| p.len() > 1 && p.starts_with('-'));
+    let legacy = (3..5).contains(&n.len()) && rest.rsplit_once('-').is_some_and(|(_, e)| e == env);
+    (current || legacy).then_some(n)
 }
 
 impl Workload {
-    /// `<env>-<nnn>`, or the whole name if it doesn't end that way.
+    /// `<env>-<number>`, or the whole name if it isn't a generated one.
     pub fn short(&self) -> String {
         match wl_number(&self.name, &self.env) {
             Some(n) => format!("{}-{n}", self.env),
@@ -113,7 +117,7 @@ impl Workload {
         }
     }
 
-    /// `<nnn>`, or the whole name if it doesn't end in its env and a number.
+    /// The number, or the whole name if it isn't a generated one.
     pub fn number(&self) -> String {
         wl_number(&self.name, &self.env)
             .unwrap_or(&self.name)

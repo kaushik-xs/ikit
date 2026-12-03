@@ -14,7 +14,7 @@ pub enum OrgCmd {
         name: String,
         #[arg(long)]
         display_name: Option<String>,
-        /// Workload name prefix (default: wl-<name>, giving wl-<name>-<env>-<nnn>).
+        /// Workload name prefix (default: wl-<name>, giving <env>-wl-<name>-<nnnnn>).
         #[arg(long)]
         prefix: Option<String>,
         /// Environments, comma-separated (default: dev,qa,stg,prod).
@@ -264,7 +264,10 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
             } else {
                 format!("Switch to it with `ikit org use {}`.", org.name)
             };
-            println!("{next} Workloads will be named {}-<env>-<nnn>.", org.prefix);
+            println!(
+                "{next} Workloads will be named <env>-{}-<nnnnn>.",
+                org.prefix
+            );
         }
         OrgCmd::List => {
             let orgs = ikit_app::org_list(&ctx.paths).await?;

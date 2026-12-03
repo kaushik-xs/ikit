@@ -8,7 +8,7 @@
 # which service and variable slot i is for, and the server reads them in the same order.
 # The name is a template `ikit wl create --name` fills in: nameVars [{ key, about, value }]
 # lists its placeholders, and the preview fills them from the picks, prefix and nextNnn
-# ({ env: { nnn: "004", nnnnn: "00004" } }, one past the env's highest number: removed workloads' numbers aren't
+# ({ env: "00004" }, one past the env's highest number: removed workloads' numbers aren't
 # reused, so the real one can be higher). Empty means the generated name.
 # Data: org, orgOptions, envOptions, targetOptions, firstEnv, firstTarget, firstName,
 # prefix, nextNnn, nameVars, services [{ name, label, category, description, version,
@@ -47,7 +47,7 @@ fragments:
     type: text
     props:
       tag: "{{ tag }}"
-      value: "{{ trim(name) == '' ? prefix + '-' + env + '-' + nextNnn[env].nnn : replace(replace(replace(replace(replace(trim(name), '{org}', org), '{prefix}', prefix), '{env}', env), '{target}', target), '{nnnnn}', nextNnn[env].nnnnn) }}"
+      value: "{{ replace(replace(replace(replace(replace(trim(name) == '' ? '{env}-{prefix}-{nnnnn}' : trim(name), '{org}', org), '{prefix}', prefix), '{env}', env), '{target}', target), '{nnnnn}', nextNnn[env]) }}"
   # A service to pick: a card that toggles it in `picked`.
   pick-card:
     type: element
@@ -141,13 +141,13 @@ root:
                           props: { label: Target, description: The machine it runs on }
                           children: [ { type: ui-select, props: { options: "{{ targetOptions }}", bind: target } } ]
                         - type: ui-field
-                          props: { label: Name, description: "Type it, or build it from the variables below; click one to add it. Leave it empty for the generated <prefix>-<env>-<nnn>." }
+                          props: { label: Name, description: "Type it, or build it from the variables below; click one to add it. Leave it empty for {env}-{prefix}-{nnnnn}." }
                           style: { grid-column: 1 / -1 }
                           children:
                             - type: stack
                               props: { gap: 10 }
                               children:
-                                - { type: ui-input, props: { bind: name, placeholder: "Generated: <prefix>-<env>-<nnn>" } }
+                                - { type: ui-input, props: { bind: name, placeholder: "{env}-{prefix}-{nnnnn}" } }
                                 - type: element
                                   attrs: { class: k-chips }
                                   children:
@@ -160,13 +160,13 @@ root:
                                           attrs:
                                             type: button
                                             class: k-chip
-                                            title: "{{ v.about }}: {{ v.key == '{env}' ? env : (v.key == '{target}' ? target : (v.key == '{nnnnn}' ? nextNnn[env].nnnnn : v.value)) }}"
+                                            title: "{{ v.about }}: {{ v.key == '{env}' ? env : (v.key == '{target}' ? target : (v.key == '{nnnnn}' ? nextNnn[env] : v.value)) }}"
                                           on:
                                             click:
                                               - { action: set_state, key: name, value: "{{ name + v.key }}" }
                                           children:
                                             - { type: text, props: { value: "{{ v.key }}", tag: b } }
-                                            - { type: text, props: { value: "{{ ' ' + v.about + ' · ' + (v.key == '{env}' ? env : (v.key == '{target}' ? target : (v.key == '{nnnnn}' ? nextNnn[env].nnnnn : v.value))) }}" } }
+                                            - { type: text, props: { value: "{{ ' ' + v.about + ' · ' + (v.key == '{env}' ? env : (v.key == '{target}' ? target : (v.key == '{nnnnn}' ? nextNnn[env] : v.value))) }}" } }
                                 - type: element
                                   style: { display: flex, gap: 8, align-items: baseline, flex-wrap: wrap }
                                   children:
@@ -256,8 +256,8 @@ root:
                               props: { divided: true }
                               children:
                                 - { type: ui-description-item, props: { label: Org, value: "{{ org }}" } }
-                                - { type: ui-description-item, props: { label: Name, value: "{{ trim(name) == '' ? prefix + '-' + env + '-' + nextNnn[env].nnn : replace(replace(replace(replace(replace(trim(name), '{org}', org), '{prefix}', prefix), '{env}', env), '{target}', target), '{nnnnn}', nextNnn[env].nnnnn) }}" } }
-                                - { type: ui-description-item, props: { label: Name template, value: "{{ trim(name) == '' ? '(generated)' : trim(name) }}" } }
+                                - { type: ui-description-item, props: { label: Name, value: "{{ replace(replace(replace(replace(replace(trim(name) == '' ? '{env}-{prefix}-{nnnnn}' : trim(name), '{org}', org), '{prefix}', prefix), '{env}', env), '{target}', target), '{nnnnn}', nextNnn[env]) }}" } }
+                                - { type: ui-description-item, props: { label: Name template, value: "{{ trim(name) == '' ? '{env}-{prefix}-{nnnnn}' : trim(name) }}" } }
                                 - { type: ui-description-item, props: { label: Environment, value: "{{ env }}" } }
                                 - { type: ui-description-item, props: { label: Target, value: "{{ target }}" } }
                                 - { type: ui-description-item, props: { label: Services, value: "{{ chosen.length + ' (' + depsAdded + ' added as dependencies)' }}" } }

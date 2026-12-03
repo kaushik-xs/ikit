@@ -32,7 +32,8 @@ pub struct Config {
     /// The org's logo, an `https://` image URL, shown by the console next to its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
-    /// Workload names are `{prefix}-{env}-{nnn}`. Homes created before orgs existed keep `wl`.
+    /// Workload names are `{env}-{prefix}-{nnnnn}` by default. Homes created before orgs existed
+    /// keep `wl`.
     #[serde(default = "legacy_prefix")]
     pub prefix: String,
     /// Environments a workload can be created in.

@@ -1299,12 +1299,12 @@ mod tests {
     #[test]
     fn compose_images_are_keyed_by_service() {
         let json = r#"[
-          {"ID":"sha256:aa","ContainerName":"wl-x-dev-001-web-1","Repository":"ghcr.io/acme/web","Tag":"latest"},
-          {"ID":"sha256:bb","ContainerName":"wl-x-dev-001-sim-worker-2","Repository":"ghcr.io/acme/sim-worker","Tag":"1.0"},
-          {"ID":"sha256:cc","ContainerName":"wl-x-dev-001-sim-worker-1","Repository":"ghcr.io/acme/sim-worker","Tag":"1.0"},
+          {"ID":"sha256:aa","ContainerName":"dev-wl-x-00001-web-1","Repository":"ghcr.io/acme/web","Tag":"latest"},
+          {"ID":"sha256:bb","ContainerName":"dev-wl-x-00001-sim-worker-2","Repository":"ghcr.io/acme/sim-worker","Tag":"1.0"},
+          {"ID":"sha256:cc","ContainerName":"dev-wl-x-00001-sim-worker-1","Repository":"ghcr.io/acme/sim-worker","Tag":"1.0"},
           {"ID":"sha256:dd","ContainerName":"other-project-web-1","Repository":"web","Tag":"latest"}
         ]"#;
-        let images = parse_compose_images("wl-x-dev-001", json);
+        let images = parse_compose_images("dev-wl-x-00001", json);
         assert_eq!(images.len(), 2);
         assert_eq!(
             images["web"],
@@ -1541,7 +1541,7 @@ mod tests {
             group: Category::Data,
             env: BTreeMap::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         (dir, app, docker)
@@ -1550,13 +1550,13 @@ mod tests {
     #[tokio::test]
     async fn apply_pull_pulls_before_up_and_reports_new_images() {
         let (_dir, app, docker) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
         // Nothing changed in the plan, yet a pull still runs and recreates what changed.
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(!plan.needs_apply());
         assert!(
-            app.deploy_check_pull("wl-acme-dev-001", &["nope".into()])
+            app.deploy_check_pull("dev-wl-acme-00001", &["nope".into()])
                 .await
                 .unwrap_err()
                 .to_string()
@@ -1592,11 +1592,11 @@ mod tests {
     #[tokio::test]
     async fn svc_deploy_registers_pins_and_applies_a_version() {
         let (_dir, app, _) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
 
         let report = app
-            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('a')), "test")
+            .service_deploy_version("dev-wl-acme-00001", &release("7.9.0", Some('a')), "test")
             .await
             .unwrap();
         let p = &report.prepared;
@@ -1604,11 +1604,11 @@ mod tests {
         assert_eq!(p.previous.to_string(), "7.4.1");
         assert_eq!(p.image, "redis:7.9.0");
         assert!(report.apply.is_some());
-        let svc = &app.services_list("wl-acme-dev-001").await.unwrap()[0];
+        let svc = &app.services_list("dev-wl-acme-00001").await.unwrap()[0];
         assert_eq!(svc.version.to_string(), "7.9.0");
         assert_eq!(svc.constraint.to_string(), "7.9.0");
         let compose = app
-            .render_workload("wl-acme-dev-001")
+            .render_workload("dev-wl-acme-00001")
             .await
             .unwrap()
             .compose;
@@ -1616,18 +1616,18 @@ mod tests {
 
         // Again with the same digest: nothing to do. With another one: the tag moved.
         let again = app
-            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('a')), "test")
+            .service_deploy_version("dev-wl-acme-00001", &release("7.9.0", Some('a')), "test")
             .await
             .unwrap();
         assert!(!again.prepared.registered && again.apply.is_none());
         let err = app
-            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('b')), "test")
+            .service_deploy_version("dev-wl-acme-00001", &release("7.9.0", Some('b')), "test")
             .await
             .unwrap_err()
             .to_string();
         assert!(err.contains("must never move"), "{err}");
         let err = app
-            .service_deploy_version("wl-acme-dev-001", &release("7.9.1", Some('z')), "test")
+            .service_deploy_version("dev-wl-acme-00001", &release("7.9.1", Some('z')), "test")
             .await
             .unwrap_err()
             .to_string();
@@ -1637,12 +1637,12 @@ mod tests {
     #[tokio::test]
     async fn svc_deploy_rolls_back_when_the_apply_fails() {
         let (_dir, app, docker) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
 
         docker.fail_up.lock().unwrap().push_back(true);
         let err = app
-            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('c')), "test")
+            .service_deploy_version("dev-wl-acme-00001", &release("7.9.0", Some('c')), "test")
             .await
             .unwrap_err()
             .to_string();
@@ -1650,10 +1650,10 @@ mod tests {
         assert!(err.contains("removed from the registry"), "{err}");
         let entry = app.registry_show("redis").await.unwrap();
         assert!(entry.version(&"7.9.0".parse().unwrap()).is_none());
-        let svc = &app.services_list("wl-acme-dev-001").await.unwrap()[0];
+        let svc = &app.services_list("dev-wl-acme-00001").await.unwrap()[0];
         assert_eq!(svc.version.to_string(), "7.4.1");
         assert_eq!(
-            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            app.workload_get("dev-wl-acme-00001").await.unwrap().status,
             WorkloadStatus::Applied
         );
     }
@@ -1699,7 +1699,7 @@ mod tests {
             .unwrap();
         app.workload_create("prod", "laptop", None).await.unwrap();
         let err = app
-            .deploy_check_pull("wl-acme-prod-001", &[])
+            .deploy_check_pull("prod-wl-acme-00001", &[])
             .await
             .unwrap_err()
             .to_string();
@@ -1709,12 +1709,12 @@ mod tests {
     #[tokio::test]
     async fn plan_apply_then_nothing_to_do() {
         let (_dir, app, docker) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(plan.plan.first_apply && plan.needs_apply());
 
         let report = app.deploy_apply(&plan, "test", false).await.unwrap();
         assert_eq!(report.containers[0].ports, ["0.0.0.0:16379->6379/tcp"]);
-        let dir = app.org().dir.join("deploy/wl-acme-dev-001");
+        let dir = app.org().dir.join("deploy/dev-wl-acme-00001");
         assert!(dir.join(COMPOSE_FILE).exists());
         #[cfg(unix)]
         {
@@ -1729,18 +1729,18 @@ mod tests {
         assert!(
             calls
                 .iter()
-                .any(|c| c.contains("-p wl-acme-dev-001") && c.contains(" up --detach")),
+                .any(|c| c.contains("-p dev-wl-acme-00001") && c.contains(" up --detach")),
             "{calls:?}"
         );
         assert_eq!(
-            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            app.workload_get("dev-wl-acme-00001").await.unwrap().status,
             WorkloadStatus::Applied
         );
 
-        let again = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let again = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(!again.needs_apply(), "{:?}", again.plan);
         assert_eq!(
-            app.workload_runs("wl-acme-dev-001", 5).await.unwrap()[0].result,
+            app.workload_runs("dev-wl-acme-00001", 5).await.unwrap()[0].result,
             RunResult::Ok
         );
     }
@@ -1750,17 +1750,17 @@ mod tests {
         let (_dir, app, docker) = setup().await;
         crate::testing::zt_profile(&app).await;
         let n = app
-            .zt_create("dev-net", "zt", None, Some("wl-acme-dev-001"))
+            .zt_create("dev-net", "zt", None, Some("dev-wl-acme-00001"))
             .await
             .unwrap();
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(
             !plan.rendered.compose.contains(ZT_SIDECAR),
             "off by default"
         );
 
-        app.zt_sidecar("wl-acme-dev-001", true).await.unwrap();
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        app.zt_sidecar("dev-wl-acme-00001", true).await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(
             plan.plan.changes.iter().any(|c| c.service() == ZT_SIDECAR),
             "{:?}",
@@ -1770,10 +1770,10 @@ mod tests {
         let member = report.zerotier.unwrap();
         assert_eq!(member.node_id, "f1e2d3c4b5");
         assert!(member.authorized);
-        assert_eq!(member.name, "wl-acme-dev-001");
+        assert_eq!(member.name, "dev-wl-acme-00001");
         assert!(!member.ips.is_empty());
 
-        app.deploy_destroy("wl-acme-dev-001", true, "test")
+        app.deploy_destroy("dev-wl-acme-00001", true, "test")
             .await
             .unwrap();
         let members = app.zt_members(&n.name).await.unwrap();
@@ -1789,9 +1789,9 @@ mod tests {
     #[tokio::test]
     async fn stale_plan_is_refused() {
         let (_dir, app, _) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         let publish = vec!["16379:6379".parse().unwrap()];
-        app.service_publish("wl-acme-dev-001", "redis", publish, &[])
+        app.service_publish("dev-wl-acme-00001", "redis", publish, &[])
             .await
             .unwrap();
         let err = app.deploy_apply(&plan, "test", false).await.unwrap_err();
@@ -1829,19 +1829,19 @@ mod tests {
     async fn failed_apply_is_recorded_and_retried() {
         let (_dir, app, docker) = setup().await;
         docker.fail_up.lock().unwrap().push_back(true);
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         let err = app.deploy_apply(&plan, "test", false).await.unwrap_err();
         assert!(err.to_string().contains("unhealthy"), "{err}");
         assert_eq!(
-            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            app.workload_get("dev-wl-acme-00001").await.unwrap().status,
             WorkloadStatus::Failed
         );
 
         // Files are already on the target, but a failed workload still needs an apply.
-        let retry = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let retry = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(retry.plan.is_empty() && retry.needs_apply());
         app.deploy_apply(&retry, "test", false).await.unwrap();
-        let runs = app.workload_runs("wl-acme-dev-001", 5).await.unwrap();
+        let runs = app.workload_runs("dev-wl-acme-00001", 5).await.unwrap();
         assert_eq!(
             runs.iter().map(|r| r.result).collect::<Vec<_>>(),
             [RunResult::Ok, RunResult::Failed]
@@ -1851,21 +1851,21 @@ mod tests {
     #[tokio::test]
     async fn destroy_removes_project_and_returns_to_draft() {
         let (_dir, app, docker) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
         assert!(
-            app.workload_remove("wl-acme-dev-001", crate::ResourcePolicy::Refuse)
+            app.workload_remove("dev-wl-acme-00001", crate::ResourcePolicy::Refuse)
                 .await
                 .is_err(),
             "applied workloads must be destroyed first"
         );
 
-        app.deploy_destroy("wl-acme-dev-001", false, "test")
+        app.deploy_destroy("dev-wl-acme-00001", false, "test")
             .await
             .unwrap();
-        assert!(!app.org().dir.join("deploy/wl-acme-dev-001").exists());
+        assert!(!app.org().dir.join("deploy/dev-wl-acme-00001").exists());
         assert_eq!(
-            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            app.workload_get("dev-wl-acme-00001").await.unwrap().status,
             WorkloadStatus::Draft
         );
         let calls = docker.calls.lock().unwrap().clone();
@@ -1873,7 +1873,7 @@ mod tests {
             calls.iter().any(|c| c.ends_with("down --remove-orphans")),
             "{calls:?}"
         );
-        app.workload_remove("wl-acme-dev-001", crate::ResourcePolicy::Refuse)
+        app.workload_remove("dev-wl-acme-00001", crate::ResourcePolicy::Refuse)
             .await
             .unwrap();
     }
@@ -1898,11 +1898,11 @@ mod tests {
             group: Category::Data,
             env: BTreeMap::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         assert!(
-            app.deploy_plan("wl-acme-dev-001")
+            app.deploy_plan("dev-wl-acme-00001")
                 .await
                 .unwrap_err()
                 .to_string()
@@ -1931,7 +1931,7 @@ mod tests {
             group: Category::Data,
             env: BTreeMap::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         app.registry_login("docker.io", "bot", "token")
@@ -1939,13 +1939,13 @@ mod tests {
             .unwrap();
 
         // The fake answers `cat` with an empty file, so this is a plan against an empty project.
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
 
         let calls = docker.calls.lock().unwrap().clone();
         let dest = "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@10.0.0.5";
         assert!(calls.iter().all(|c| c.starts_with(dest)), "{calls:#?}");
-        let dir = "'.ikit/acme/wl-acme-dev-001'";
+        let dir = "'.ikit/acme/dev-wl-acme-00001'";
         assert!(
             calls.iter().any(|c| c.ends_with(&format!(
                 "umask 077 && mkdir -p {dir} && cat > {dir}/secrets.compose.yaml"
@@ -1959,7 +1959,7 @@ mod tests {
             "{calls:#?}"
         );
         let up = calls.iter().find(|c| c.contains(" up ")).unwrap();
-        assert!(up.contains(&format!("cd {dir} && docker compose -p 'wl-acme-dev-001' -f compose.yaml -f secrets.compose.yaml up --detach")), "{up}");
+        assert!(up.contains(&format!("cd {dir} && docker compose -p 'dev-wl-acme-00001' -f compose.yaml -f secrets.compose.yaml up --detach")), "{up}");
     }
 
     fn sql_hook(name: &str, service: &str, source: std::path::PathBuf) -> crate::NewHookRequest {
@@ -1997,7 +1997,7 @@ mod tests {
     #[tokio::test]
     async fn shell_hooks_run_in_their_phase() {
         let (_dir, app, docker) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         app.hook_add(
             wl,
             shell_hook("warm", HookPhase::PreApply, "echo warm", Some("redis")),
@@ -2041,7 +2041,7 @@ mod tests {
         let smoke = calls.iter().find(|c| c.contains("redis-cli ping")).unwrap();
         assert!(
             smoke.contains("exec -T -e IKIT_ENV=dev")
-                && smoke.contains("-e IKIT_WORKLOAD=wl-acme-dev-001"),
+                && smoke.contains("-e IKIT_WORKLOAD=dev-wl-acme-00001"),
             "{smoke}"
         );
 
@@ -2070,7 +2070,7 @@ mod tests {
     #[tokio::test]
     async fn post_data_hooks_run_between_the_data_and_the_rest() {
         let (_dir, app, docker) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         app.hook_add(
             wl,
             shell_hook("dbs", HookPhase::PostData, "echo make-dbs", Some("redis")),
@@ -2102,7 +2102,7 @@ mod tests {
     #[tokio::test]
     async fn failing_hooks_follow_their_policy() {
         let (_dir, app, _) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         // The fake answers `exec` with SQL semantics; a shell command containing FAIL fails.
         let mut soft = shell_hook("soft", HookPhase::PostApply, "FAIL soft", Some("redis"));
         soft.fail_on_error = Some(false);
@@ -2155,14 +2155,14 @@ mod tests {
                 headers: BTreeMap::new(),
             },
         };
-        let hook = app.hook_add("wl-acme-dev-001", req).await.unwrap();
+        let hook = app.hook_add("dev-wl-acme-00001", req).await.unwrap();
         assert!(!hook.fail_on_error, "http hooks warn by default");
         let stored = serde_json::to_string(&hook).unwrap();
         assert!(
             !stored.contains("secret") && stored.contains("https://hooks.slack.com"),
             "{stored}"
         );
-        let key = "org/acme/hook/wl-acme-dev-001/slack";
+        let key = "org/acme/hook/dev-wl-acme-00001/slack";
         assert!(
             crate::SecretStore::get(secrets.as_ref(), key)
                 .unwrap()
@@ -2170,7 +2170,7 @@ mod tests {
                 .ends_with("/secret")
         );
 
-        app.workload_remove("wl-acme-dev-001", crate::ResourcePolicy::Refuse)
+        app.workload_remove("dev-wl-acme-00001", crate::ResourcePolicy::Refuse)
             .await
             .unwrap();
         assert_eq!(
@@ -2195,7 +2195,7 @@ mod tests {
             group: Category::Data,
             env: BTreeMap::from([("POSTGRES_PASSWORD".to_owned(), "pw".to_owned())]),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         let sql = tempfile::tempdir().unwrap();
@@ -2210,14 +2210,14 @@ mod tests {
         )
         .unwrap();
         let hook = sql_hook("schema", "postgres", sql.path().to_path_buf());
-        app.hook_add("wl-acme-dev-001", hook).await.unwrap();
+        app.hook_add("dev-wl-acme-00001", hook).await.unwrap();
         (dir, app, docker, sql)
     }
 
     #[tokio::test]
     async fn hooks_run_once_after_apply_and_repeatables_rerun() {
         let (_dir, app, docker, sql) = setup_postgres().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert_eq!(plan.hooks[0].pending(), 2);
 
         let report = app.deploy_apply(&plan, "test", false).await.unwrap();
@@ -2232,7 +2232,7 @@ mod tests {
         assert!(calls.iter().any(|c| c.contains("exec -T postgres sh -c exec psql -X -q -v ON_ERROR_STOP=1 -1")), "{calls:#?}");
 
         // Nothing left to do.
-        let again = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let again = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(!again.needs_apply(), "{:?}", again.hooks);
 
         // A repeatable script reruns when changed; a new script runs; nothing else does.
@@ -2247,7 +2247,7 @@ mod tests {
         )
         .unwrap();
         let ran = app
-            .hook_run("wl-acme-dev-001", None, false, "test")
+            .hook_run("dev-wl-acme-00001", None, false, "test")
             .await
             .unwrap();
         let ran: Vec<(&str, Option<ikit_core::ScriptStatus>)> =
@@ -2260,7 +2260,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            app.hook_history("wl-acme-dev-001", Some("schema"), 10)
+            app.hook_history("dev-wl-acme-00001", Some("schema"), 10)
                 .await
                 .unwrap()
                 .len(),
@@ -2271,7 +2271,7 @@ mod tests {
     #[tokio::test]
     async fn changed_scripts_are_refused_unless_allowed() {
         let (_dir, app, _, sql) = setup_postgres().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
 
         std::fs::write(
@@ -2279,17 +2279,17 @@ mod tests {
             "CREATE TABLE orders (id bigint);",
         )
         .unwrap();
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert_eq!(plan.hooks[0].changed(), ["001_init.sql"]);
         assert!(plan.needs_apply());
         let err = app.deploy_apply(&plan, "test", false).await.unwrap_err();
         assert!(err.to_string().contains("--allow-changed"), "{err}");
         assert_eq!(
-            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            app.workload_get("dev-wl-acme-00001").await.unwrap().status,
             WorkloadStatus::Failed
         );
 
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         let report = app.deploy_apply(&plan, "test", true).await.unwrap();
         assert_eq!(
             report.hooks_ran[0].reason,
@@ -2301,7 +2301,7 @@ mod tests {
     async fn failing_script_fails_the_apply_and_is_retried() {
         let (_dir, app, docker, sql) = setup_postgres().await;
         std::fs::write(sql.path().join("002_bad.sql"), "FAIL;").unwrap();
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         let err = app.deploy_apply(&plan, "test", false).await.unwrap_err();
         assert!(
             err.to_string().contains("002_bad.sql failed (rolled back)"),
@@ -2314,11 +2314,14 @@ mod tests {
                 .unwrap()
                 .contains_key(&("schema".into(), "001_init.sql".into()))
         );
-        let history = app.hook_history("wl-acme-dev-001", None, 10).await.unwrap();
+        let history = app
+            .hook_history("dev-wl-acme-00001", None, 10)
+            .await
+            .unwrap();
         assert_eq!(history[0].result, RunResult::Failed);
 
         std::fs::write(sql.path().join("002_bad.sql"), "SELECT 1;").unwrap();
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         let report = app.deploy_apply(&plan, "test", false).await.unwrap();
         let ran: Vec<&str> = report.hooks_ran.iter().map(|r| r.step.as_str()).collect();
         // The run stopped at the failure, so the script after it had not run either.
@@ -2334,24 +2337,26 @@ mod tests {
         let (_dir, app, _, sql) = setup_postgres().await;
         let mut req = sql_hook("seed", "nope", sql.path().to_path_buf());
         assert!(matches!(
-            app.hook_add("wl-acme-dev-001", req.clone()).await,
+            app.hook_add("dev-wl-acme-00001", req.clone()).await,
             Err(AppError::NotFound(_))
         ));
         req = sql_hook("schema", "postgres", sql.path().to_path_buf());
         assert!(matches!(
-            app.hook_add("wl-acme-dev-001", req.clone()).await,
+            app.hook_add("dev-wl-acme-00001", req.clone()).await,
             Err(AppError::AlreadyExists(_))
         ));
         req = sql_hook("seed", "postgres", sql.path().join("missing.sql"));
-        assert!(app.hook_add("wl-acme-dev-001", req).await.is_err());
+        assert!(app.hook_add("dev-wl-acme-00001", req).await.is_err());
 
         let err = app
-            .services_remove("wl-acme-dev-001", &["postgres".into()])
+            .services_remove("dev-wl-acme-00001", &["postgres".into()])
             .await
             .unwrap_err();
         assert!(err.to_string().contains("hook `schema`"), "{err}");
-        app.hook_remove("wl-acme-dev-001", "schema").await.unwrap();
-        app.services_remove("wl-acme-dev-001", &["postgres".into()])
+        app.hook_remove("dev-wl-acme-00001", "schema")
+            .await
+            .unwrap();
+        app.services_remove("dev-wl-acme-00001", &["postgres".into()])
             .await
             .unwrap();
     }
@@ -2359,7 +2364,7 @@ mod tests {
     #[tokio::test]
     async fn backups_round_trip_through_storage() {
         let (dir, app, docker, _sql) = setup_postgres().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         assert!(
             app.backup_run(wl, "postgres", None, None, "test")
                 .await
@@ -2396,7 +2401,7 @@ mod tests {
         assert!(
             first
                 .object_key
-                .starts_with("backups/acme/wl-acme-dev-001/postgres/app-"),
+                .starts_with("backups/acme/dev-wl-acme-00001/postgres/app-"),
             "{}",
             first.object_key
         );
@@ -2527,7 +2532,7 @@ services:
             group: Category::Platform,
             env: BTreeMap::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req("sim"), req("sim-worker")])
+        app.services_add("dev-wl-acme-00001", vec![req("sim"), req("sim-worker")])
             .await
             .unwrap();
         (dir, app, docker, driver)
@@ -2554,11 +2559,11 @@ services:
     #[tokio::test]
     async fn apply_brings_back_a_created_resource_that_was_deleted() {
         let (_dir, app, _docker, driver) = setup_sim().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         add_backends(&app).await;
         let plan = app.deploy_plan(wl).await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
-        let queue = "wl-acme-dev-001-sim-jobs";
+        let queue = "wl-acme-dev-00001-sim-jobs";
         assert!(driver.items.lock().unwrap().contains_key(queue));
 
         // Someone deletes the queue (or a mock backend restarts and forgets it).
@@ -2574,7 +2579,7 @@ services:
     #[tokio::test]
     async fn resources_are_created_on_apply_and_passed_to_services() {
         let (_dir, app, _docker, driver) = setup_sim().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         let listed = app.resources_list(Some(wl)).await.unwrap();
         let addresses: Vec<String> = listed.iter().map(|r| r.resource.address()).collect();
         assert_eq!(addresses, ["sim.assets", "sim.jobs"]);
@@ -2583,12 +2588,12 @@ services:
             listed[0]
                 .resource
                 .external_id
-                .starts_with("wl-acme-dev-001-sim-assets-")
+                .starts_with("wl-acme-dev-00001-sim-assets-")
         );
         let spec =
             std::fs::read_to_string(app.org().dir.join("workloads").join(format!("{wl}.yaml")))
                 .unwrap();
-        assert!(spec.contains("id: wl-acme-dev-001-sim-jobs"), "{spec}");
+        assert!(spec.contains("id: wl-acme-dev-00001-sim-jobs"), "{spec}");
 
         // No backend bound: plan says so, apply refuses.
         let plan = app.deploy_plan(wl).await.unwrap();
@@ -2626,7 +2631,7 @@ services:
         let written =
             std::fs::read_to_string(app.org().dir.join("deploy").join(wl).join(COMPOSE_FILE))
                 .unwrap();
-        let url = "https://sqs.test/1/wl-acme-dev-001-sim-jobs";
+        let url = "https://sqs.test/1/wl-acme-dev-00001-sim-jobs";
         assert_eq!(
             written.matches(url).count(),
             2,
@@ -2636,7 +2641,7 @@ services:
         assert_eq!(report.plan.resources.len(), 2);
         {
             let items = driver.items.lock().unwrap();
-            let (_, outputs) = &items["wl-acme-dev-001-sim-jobs"];
+            let (_, outputs) = &items["wl-acme-dev-00001-sim-jobs"];
             assert_eq!(outputs["tag ikit:service"], "sim");
             assert!(outputs.contains_key("dlq_url"));
         }
@@ -2672,7 +2677,7 @@ services:
                 .items
                 .lock()
                 .unwrap()
-                .contains_key("wl-acme-dev-001-sim-jobs")
+                .contains_key("wl-acme-dev-00001-sim-jobs")
         );
         app.workload_remove(wl, crate::ResourcePolicy::Delete)
             .await
@@ -2687,7 +2692,7 @@ services:
     #[tokio::test]
     async fn per_service_keys_give_each_service_its_own_iam_user() {
         let (_dir, app, _docker, driver) = setup_sim().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         add_backends(&app).await;
         let boundary = "arn:aws:iam::123456789012:policy/ikit-acme-boundary";
         // Needs a boundary.
@@ -2724,10 +2729,10 @@ services:
             users,
             [
                 (
-                    "wl-acme-dev-001-sim",
+                    "dev-wl-acme-00001-sim",
                     &["sim.assets".to_owned(), "sim.jobs".to_owned()][..]
                 ),
-                ("wl-acme-dev-001-sim-worker", &["sim.jobs".to_owned()][..]),
+                ("dev-wl-acme-00001-sim-worker", &["sim.jobs".to_owned()][..]),
             ]
         );
         assert!(
@@ -2738,15 +2743,15 @@ services:
         app.deploy_apply(&plan, "test", false).await.unwrap();
         {
             let users = driver.users.lock().unwrap();
-            let sim = &users["wl-acme-dev-001-sim"];
+            let sim = &users["dev-wl-acme-00001-sim"];
             assert_eq!(sim.path, "/ikit/acme/");
             assert_eq!(sim.boundary, boundary);
             assert!(
                 sim.policy
-                    .contains("arn:aws:s3:::wl-acme-dev-001-sim-assets-")
+                    .contains("arn:aws:s3:::wl-acme-dev-00001-sim-assets-")
             );
-            assert!(sim.policy.contains("wl-acme-dev-001-sim-jobs-dlq"));
-            let worker = &users["wl-acme-dev-001-sim-worker"];
+            assert!(sim.policy.contains("wl-acme-dev-00001-sim-jobs-dlq"));
+            let worker = &users["dev-wl-acme-00001-sim-worker"];
             assert!(
                 !worker.policy.contains("s3:::"),
                 "the worker only shares the queue"
@@ -2756,7 +2761,7 @@ services:
         let secrets_file =
             std::fs::read_to_string(app.org().dir.join("deploy").join(wl).join(SECRETS_FILE))
                 .unwrap();
-        let sim_key = driver.users.lock().unwrap()["wl-acme-dev-001-sim"].keys[0]
+        let sim_key = driver.users.lock().unwrap()["dev-wl-acme-00001-sim"].keys[0]
             .1
             .clone();
         assert!(secrets_file.contains(&sim_key), "{secrets_file}");
@@ -2799,7 +2804,7 @@ services:
         let rotated = app.identity_rotate(wl, "sim").await.unwrap();
         assert!(rotated[0].retiring_key_id.is_some());
         assert_eq!(
-            driver.users.lock().unwrap()["wl-acme-dev-001-sim"]
+            driver.users.lock().unwrap()["dev-wl-acme-00001-sim"]
                 .keys
                 .len(),
             2
@@ -2815,7 +2820,7 @@ services:
             "the new key is deployed"
         );
         app.deploy_apply(&plan, "test", false).await.unwrap();
-        let keys = driver.users.lock().unwrap()["wl-acme-dev-001-sim"]
+        let keys = driver.users.lock().unwrap()["dev-wl-acme-00001-sim"]
             .keys
             .clone();
         assert_eq!(keys.len(), 1);
@@ -2823,11 +2828,11 @@ services:
 
         // A lost secret (another machine with a keychain org): a new key replaces it.
         app.secrets
-            .delete("org/acme/workload/wl-acme-dev-001/identity/sim-worker")
+            .delete("org/acme/workload/dev-wl-acme-00001/identity/sim-worker")
             .unwrap();
         let plan = app.deploy_plan(wl).await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
-        let keys = driver.users.lock().unwrap()["wl-acme-dev-001-sim-worker"]
+        let keys = driver.users.lock().unwrap()["dev-wl-acme-00001-sim-worker"]
             .keys
             .clone();
         assert_eq!(keys.len(), 1);
@@ -2840,7 +2845,7 @@ services:
             .await
             .unwrap_err();
         assert!(
-            err.to_string().contains("IAM user wl-acme-dev-001-sim"),
+            err.to_string().contains("IAM user dev-wl-acme-00001-sim"),
             "{err}"
         );
         app.workload_remove(wl, crate::ResourcePolicy::Delete)
@@ -2849,7 +2854,7 @@ services:
         assert!(driver.users.lock().unwrap().is_empty());
         assert!(
             app.secrets
-                .get("org/acme/workload/wl-acme-dev-001/identity/sim")
+                .get("org/acme/workload/dev-wl-acme-00001/identity/sim")
                 .unwrap()
                 .is_none()
         );
@@ -2858,7 +2863,7 @@ services:
     #[tokio::test]
     async fn adopted_and_failed_resources() {
         let (_dir, app, _docker, driver) = setup_sim().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         add_backends(&app).await;
         // An existing queue, adopted by URL.
         let existing = crate::resources::Want {
@@ -2936,7 +2941,11 @@ services:
             group: Category::Platform,
             env: BTreeMap::new(),
         };
-        let (a, b, c) = ("wl-acme-dev-001", "wl-acme-dev-002", "wl-acme-dev-003");
+        let (a, b, c) = (
+            "dev-wl-acme-00001",
+            "dev-wl-acme-00002",
+            "dev-wl-acme-00003",
+        );
         for (wl, target) in [(a, "box"), (b, "box"), (c, "edge")] {
             app.workload_create("dev", target, None).await.unwrap();
             app.services_add(wl, vec![nginx()]).await.unwrap();
@@ -2959,7 +2968,7 @@ services:
         assert!(
             plan.blockers[0].contains("host port 8080 on `box`")
                 && plan.blockers[0].contains(a)
-                && plan.blockers[0].contains("--remove 8080 --wl wl-acme-dev-002"),
+                && plan.blockers[0].contains("--remove 8080 --wl dev-wl-acme-00002"),
             "{}",
             plan.blockers[0]
         );
@@ -2995,7 +3004,7 @@ services:
         let (_dir, app, _) = app().await;
         let app = app.with_exec(Arc::new(FakeDocker::default()));
         app.target_attach("box", Connection::Local).await.unwrap();
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         app.workload_create("dev", "box", None).await.unwrap();
         let nginx = ServiceRequest {
             name: None,
@@ -3049,7 +3058,7 @@ services:
             group: Category::Platform,
             env: BTreeMap::new(),
         };
-        let (a, b) = ("wl-acme-dev-001", "wl-acme-dev-002");
+        let (a, b) = ("dev-wl-acme-00001", "dev-wl-acme-00002");
         app.workload_create("dev", "box", None).await.unwrap();
         app.workload_create("dev", "box", None).await.unwrap();
         app.services_add(a, vec![svc("nginx")]).await.unwrap();
@@ -3134,7 +3143,7 @@ services:
         let docker = Arc::new(FakeDocker::default());
         let app = app.with_exec(docker.clone());
         app.target_attach("box", Connection::Local).await.unwrap();
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         app.workload_create("dev", "box", None).await.unwrap();
         let traefik = ServiceRequest {
             name: None,
@@ -3151,7 +3160,7 @@ services:
              tcp LISTEN 0 4096 0.0.0.0:30000 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\n\
              tcp LISTEN 0 4096 127.0.0.1:30003 0.0.0.0:*\n\
              ## docker\n\
-             wl-globex-dev-001|wl-globex-dev-001-web-1|0.0.0.0:30001->80/tcp\n\
+             dev-wl-globex-00001|dev-wl-globex-00001-web-1|0.0.0.0:30001->80/tcp\n\
              {wl}|{wl}-traefik-1|0.0.0.0:30002->80/tcp\n"
         );
         let publish = |p: &'static str| {
@@ -3179,7 +3188,7 @@ services:
             blockers[0]
         );
         assert!(
-            blockers[1].contains("container `wl-globex-dev-001-web-1`"),
+            blockers[1].contains("container `dev-wl-globex-00001-web-1`"),
             "{}",
             blockers[1]
         );
@@ -3229,7 +3238,7 @@ services:
         let docker = Arc::new(FakeDocker::default());
         let app = app.with_exec(docker.clone());
         app.target_attach("box", Connection::Local).await.unwrap();
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         app.workload_create("dev", "box", None).await.unwrap();
         let nginx = ServiceRequest {
             name: None,
@@ -3248,10 +3257,10 @@ services:
         *docker.listeners.lock().unwrap() = "## ss\n## claims\n\
              @@file /var/lib/ikit/ports/globex.json\n\
              {\"org\":\"globex\",\"ports\":[\
-             {\"workload\":\"wl-globex-dev-001\",\"service\":\"web\",\"host\":30000,\"container\":80},\
-             {\"workload\":\"wl-globex-dev-001\",\"service\":\"api\",\"host\":30001,\"container\":8080}]}\n\
+             {\"workload\":\"dev-wl-globex-00001\",\"service\":\"web\",\"host\":30000,\"container\":80},\
+             {\"workload\":\"dev-wl-globex-00001\",\"service\":\"api\",\"host\":30001,\"container\":8080}]}\n\
              @@file /var/lib/ikit/ports/acme.json\n\
-             {\"org\":\"acme\",\"ports\":[{\"workload\":\"wl-acme-dev-001\",\"service\":\"nginx\",\"host\":30002,\"container\":80}]}\n"
+             {\"org\":\"acme\",\"ports\":[{\"workload\":\"dev-wl-acme-00001\",\"service\":\"nginx\",\"host\":30002,\"container\":80}]}\n"
             .into();
 
         let s = app
@@ -3274,7 +3283,7 @@ services:
         let blockers = app.deploy_plan(wl).await.unwrap().blockers;
         assert_eq!(blockers.len(), 1, "{blockers:?}");
         assert!(
-            blockers[0].contains("claimed by org `globex` for `api` of wl-globex-dev-001"),
+            blockers[0].contains("claimed by org `globex` for `api` of dev-wl-globex-00001"),
             "{}",
             blockers[0]
         );
@@ -3286,7 +3295,7 @@ services:
         let docker = Arc::new(FakeDocker::default());
         let app = app.with_exec(docker.clone());
         app.target_attach("box", Connection::Local).await.unwrap();
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         app.workload_create("dev", "box", None).await.unwrap();
         let nginx = ServiceRequest {
             name: None,
@@ -3312,7 +3321,7 @@ services:
              {wl}|{wl}-nginx-1|0.0.0.0:30000->80/tcp\n\
              ## claims\n\
              @@file /var/lib/ikit/ports/globex.json\n\
-             {{\"org\":\"globex\",\"ports\":[{{\"workload\":\"wl-globex-dev-001\",\"service\":\"web\",\"host\":30002,\"container\":80}}]}}\n"
+             {{\"org\":\"globex\",\"ports\":[{{\"workload\":\"dev-wl-globex-00001\",\"service\":\"web\",\"host\":30002,\"container\":80}}]}}\n"
         );
 
         let r = app.target_ports("box").await.unwrap();
@@ -3325,9 +3334,9 @@ services:
             rows,
             [
                 (22, "process", "sshd"),
-                (30000, "service", "wl-acme-dev-001 / nginx"),
+                (30000, "service", "dev-wl-acme-00001 / nginx"),
                 (30001, "process", "unknown process"),
-                (30002, "org-claim", "org globex: wl-globex-dev-001 / web"),
+                (30002, "org-claim", "org globex: dev-wl-globex-00001 / web"),
             ]
         );
         assert_eq!(
@@ -3371,10 +3380,10 @@ services:
             group: Category::Data,
             env: BTreeMap::new(),
         };
-        app.services_add("wl-acme-prod-001", vec![req])
+        app.services_add("prod-wl-acme-00001", vec![req])
             .await
             .unwrap();
-        let plan = app.deploy_plan("wl-acme-prod-001").await.unwrap();
+        let plan = app.deploy_plan("prod-wl-acme-00001").await.unwrap();
         assert!(plan.blockers[0].contains("redis"), "{:?}", plan.blockers);
         assert!(
             app.deploy_apply(&plan, "test", false)
@@ -3391,7 +3400,7 @@ services:
         app.registry_version_update("redis", &semver::Version::new(7, 4, 1), changes)
             .await
             .unwrap();
-        let plan = app.deploy_plan("wl-acme-prod-001").await.unwrap();
+        let plan = app.deploy_plan("prod-wl-acme-00001").await.unwrap();
         assert!(plan.blockers.is_empty());
         assert!(
             plan.rendered.compose.contains("redis:7.4.1@sha256:0123"),

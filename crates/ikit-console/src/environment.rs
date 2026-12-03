@@ -988,7 +988,7 @@ pub async fn ready(n: &New, watch: &Watch) -> Json {
     json!({
         "items": items, "ok": stop.is_empty(), "stop": stop,
         "ports": [port(&n.ui_port, 0), port(&n.api_port, 1), port(&n.rt_port, 2)],
-        "becomes": if env_ok(name) { format!("becomes {prefix}-{name}-…") } else { String::new() },
+        "becomes": if env_ok(name) { format!("becomes {name}-{prefix}-…") } else { String::new() },
         "url": if n.access == "team" { format!("https://{}", n.ui_host) } else { format!("http://localhost:{}", port(&n.ui_port, 0)) },
     })
 }
@@ -1519,10 +1519,21 @@ pub async fn view(job: &Job, can_retry: bool) -> Json {
     now.truncate(7);
     let short = |i: usize| {
         pair.get(i)
-            .map(|(_, w)| w.rsplitn(3, '-').collect::<Vec<_>>())
-            // Only names that end in `<env>-<nnn>`; the env isn't known here.
-            .filter(|p| p.len() == 3 && p[0].len() >= 3 && p[0].chars().all(|c| c.is_ascii_digit()))
-            .map(|p| format!("{}-{}", p[1], p[0]))
+            // `<env>-<number>` of a generated name; the env isn't known here, so it is the
+            // first part of `<env>-<prefix>-<nnnnn>` or the second to last of the older
+            // `<prefix>-<env>-<nnn>`.
+            .and_then(|(_, w)| {
+                let (rest, n) = w.rsplit_once('-')?;
+                if !n.chars().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                let env = match n.len() {
+                    5.. => rest.split_once('-')?.0,
+                    3 | 4 => rest.rsplit_once('-')?.1,
+                    _ => return None,
+                };
+                Some(format!("{env}-{n}"))
+            })
     };
     let words = |s: &str, i: usize| match (s, counts.get(i)) {
         ("done", Some((u, a))) if *u > 0 => format!("{u} / {a} up"),

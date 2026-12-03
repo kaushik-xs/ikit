@@ -277,11 +277,11 @@ mod tests {
                 group: Category::Data,
                 env: BTreeMap::new(),
             };
-            app.services_add("wl-acme-dev-001", vec![req])
+            app.services_add("dev-wl-acme-00001", vec![req])
                 .await
                 .unwrap();
         }
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         let none = app.deploy_drift(wl).await.unwrap();
         assert!(
             !none.drifted(),

@@ -17,7 +17,7 @@ pub enum WorkloadCmd {
         #[arg(long)]
         target: Option<String>,
         /// Its name, with any of {org}, {prefix}, {env}, {target} and {nnnnn} (the env's next
-        /// number, 00001…), e.g. `api-{env}` [default: <prefix>-<env>-<nnn>].
+        /// number, 00001…), e.g. `api-{env}` [default: {env}-{prefix}-{nnnnn}].
         #[arg(long)]
         name: Option<String>,
     },

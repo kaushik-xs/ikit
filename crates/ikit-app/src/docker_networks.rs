@@ -167,7 +167,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         app.workload_create("dev", "laptop", None).await.unwrap();
         let redis = ServiceRequest {
             name: None,
@@ -207,7 +207,7 @@ mod tests {
         );
         let compose = &plan.rendered.compose;
         assert!(compose.contains("external: true"), "{compose}");
-        assert!(compose.contains("wl-acme-dev-001-redis"), "{compose}");
+        assert!(compose.contains("dev-wl-acme-00001-redis"), "{compose}");
         assert!(!compose.contains("edge"), "{compose}");
 
         docker.0.lock().unwrap().push("shared-db".into());

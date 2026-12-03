@@ -155,7 +155,7 @@ fn digest(parts: &[&str]) -> String {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WorkloadArgs {
-    /// Workload name, e.g. wl-acme-dev-001.
+    /// Workload name, e.g. dev-wl-acme-00001.
     pub workload: String,
 }
 
@@ -220,7 +220,7 @@ pub struct WorkloadCreateArgs {
     /// Target to run on (see target_list).
     pub target: String,
     /// Its name; may use {org}, {prefix}, {env}, {target} and {nnnnn} (the env's next
-    /// number, 00001…). Leave out for <prefix>-<env>-<nnn>.
+    /// number, 00001…). Leave out for <env>-<prefix>-<nnnnn>.
     #[serde(default)]
     pub name: Option<String>,
 }
@@ -786,7 +786,7 @@ impl IkitServer {
 #[tool_router(router = mutate_router)]
 impl IkitServer {
     #[tool(
-        description = "Create a workload on a target, named <prefix>-<env>-<nnn> unless `name` is given (a template with {org}, {prefix}, {env}, {target}, {nnnnn}). Needs `mutate` for the env in the org's mcp.yaml. Does not deploy."
+        description = "Create a workload on a target, named <env>-<prefix>-<nnnnn> unless `name` is given (a template with {org}, {prefix}, {env}, {target}, {nnnnn}). Needs `mutate` for the env in the org's mcp.yaml. Does not deploy."
     )]
     async fn workload_create(
         &self,
@@ -1717,7 +1717,7 @@ mod tests {
             .await
             .unwrap();
         let add = ServiceAddArgs {
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             group: None,
             services: vec!["redis@7".into()],
             name: None,
@@ -1729,7 +1729,7 @@ mod tests {
             .unwrap();
         // A second redis under its own name, in a group of its own.
         let add = ServiceAddArgs {
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             group: Some("app".into()),
             services: vec!["redis@7".into()],
             name: Some("cache".into()),
@@ -1740,7 +1740,7 @@ mod tests {
             .await
             .unwrap();
         let groups = || async {
-            app.services_list("wl-acme-dev-001")
+            app.services_list("dev-wl-acme-00001")
                 .await
                 .unwrap()
                 .into_iter()
@@ -1757,7 +1757,7 @@ mod tests {
 
         // Edit moves it; a secret cannot be touched; a bad edit changes nothing.
         let edit = |group: &str, set: &[(&str, &str)]| ServiceEditArgs {
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             service: "cache".into(),
             group: Some(group.into()),
             version: None,
@@ -1789,7 +1789,7 @@ mod tests {
 
         // Remove asks for a token first, which only confirms the same services.
         let remove = |services: &[&str], confirm: Option<String>| ServiceRemoveArgs {
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             services: services.iter().map(|s| s.to_string()).collect(),
             confirm,
         };
@@ -1841,7 +1841,7 @@ mod tests {
                 .is_err()
         );
         let secret = ServiceAddArgs {
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             group: Some("data".into()),
             services: vec!["postgres@16".into()],
             name: None,
@@ -1909,7 +1909,7 @@ mod tests {
             .unwrap();
         app.workload_create("dev", "laptop", None).await.unwrap();
         app.workload_create("dev", "edge", None).await.unwrap();
-        let (one, two) = ("wl-acme-dev-001", "wl-acme-dev-002");
+        let (one, two) = ("dev-wl-acme-00001", "dev-wl-acme-00002");
         let none = Extensions::default;
         let redis = |workload: &str| ServiceAddArgs {
             workload: workload.into(),
@@ -1944,12 +1944,12 @@ mod tests {
             .workload_show(Parameters(show(two)), none())
             .await
             .unwrap_err();
-        assert_eq!(hidden, "workload `wl-acme-dev-002` not found");
+        assert_eq!(hidden, "workload `dev-wl-acme-00002` not found");
         let e = org
-            .workload_show(Parameters(show("wl-acme-dev-009")), none())
+            .workload_show(Parameters(show("dev-wl-acme-00009")), none())
             .await
             .unwrap_err();
-        assert_eq!(e, "workload `wl-acme-dev-009` not found");
+        assert_eq!(e, "workload `dev-wl-acme-00009` not found");
 
         let e = server
             .service_add(Parameters(redis(two)), none())
@@ -2065,7 +2065,7 @@ mod tests {
         app.workload_create("dev", "laptop", None).await.unwrap();
 
         let apply = |id: &str| DeployApplyArgs {
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             plan_id: id.into(),
         };
         let e = server
@@ -2090,7 +2090,7 @@ mod tests {
 
         // Destroy needs a token, and a token works once.
         let destroy = |confirm: Option<&str>| DeployDestroyArgs {
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             confirm: confirm.map(Into::into),
         };
         let first: serde_json::Value = serde_json::from_str(

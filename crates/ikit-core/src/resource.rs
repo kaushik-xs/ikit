@@ -354,17 +354,31 @@ pub fn identity_user_name(workload: &str, service: &str, hash: impl Fn(&str) -> 
     format!("{cut}{tail}")
 }
 
-/// The default name of a resource at its backend: `<workload>-<service>-<resource>`, cut to
+/// What a workload's resources are named from, starting with the org's `prefix` as the IAM
+/// boundary and provisioning policies require (`<prefix>-*`): the workload's name when it
+/// starts with it (names generated before `{env}-{prefix}-{nnnnn}`), `<prefix>-<env>-<nnnnn>`
+/// for a generated name, else `<prefix>-<name>`.
+pub fn resource_root(workload: &str, prefix: &str) -> String {
+    if workload.starts_with(&format!("{prefix}-")) {
+        return workload.to_owned();
+    }
+    match workload.parse::<crate::WorkloadName>() {
+        Ok(n) if !n.legacy && n.prefix == prefix => format!("{prefix}-{}-{:05}", n.env, n.seq),
+        _ => format!("{prefix}-{workload}"),
+    }
+}
+
+/// The default name of a resource at its backend: `<root>-<service>-<resource>`, cut to
 /// the API's length limit (S3 63, SQS 80) and, for buckets, made unique with `suffix`,
-/// because bucket names are global.
+/// because bucket names are global. `root` is [`resource_root`].
 pub fn default_external_id(
     api: ResourceApi,
-    workload: &str,
+    root: &str,
     service: &str,
     resource: &str,
     suffix: &str,
 ) -> String {
-    let base = format!("{workload}-{service}-{resource}");
+    let base = format!("{root}-{service}-{resource}");
     let (max, tail) = match api {
         // A queue's dead-letter queue is `<name>-dlq`.
         ResourceApi::Sqs => (80 - "-dlq".len(), String::new()),
@@ -384,6 +398,20 @@ mod tests {
 
     fn need(yaml: &str) -> Need {
         serde_yaml_ng::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn resource_names_start_with_the_prefix() {
+        assert_eq!(
+            resource_root("wl-acme-dev-001", "wl-acme"),
+            "wl-acme-dev-001"
+        );
+        assert_eq!(
+            resource_root("dev-wl-acme-00007", "wl-acme"),
+            "wl-acme-dev-00007"
+        );
+        assert_eq!(resource_root("api-dev", "wl-acme"), "wl-acme-api-dev");
+        assert_eq!(resource_root("wl-acme-api", "wl-acme"), "wl-acme-api");
     }
 
     #[test]

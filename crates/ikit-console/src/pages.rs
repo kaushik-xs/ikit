@@ -1020,8 +1020,7 @@ pub async fn workload_new(
         .iter()
         .map(|e| json!({ "value": e, "label": e }))
         .collect();
-    // The env's next number for the preview, as {nnnnn} and as the generated name's <nnn>:
-    // one past the env's highest. Numbers of removed workloads aren't reused, so the real
+    // The env's next number for the preview, as {nnnnn}: one past the env's highest. Numbers of removed workloads aren't reused, so the real
     // one can be higher.
     let next_nnn: serde_json::Map<String, Json> = envs
         .iter()
@@ -1033,10 +1032,7 @@ pub async fn workload_new(
                 .filter_map(|w| w["seq"].as_u64())
                 .max()
                 .unwrap_or(0);
-            (
-                env,
-                json!({ "nnn": format!("{:03}", top + 1), "nnnnn": format!("{:05}", top + 1) }),
-            )
+            (env, json!(format!("{:05}", top + 1)))
         })
         .collect();
     // What `ikit wl create --name` fills in (ikit_core::workload::NAME_PLACEHOLDERS).

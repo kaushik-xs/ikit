@@ -468,7 +468,7 @@ mod tests {
             group: Category::Data,
             env,
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
 
@@ -482,7 +482,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            err.to_string().contains("wl-acme-dev-001/postgres"),
+            err.to_string().contains("dev-wl-acme-00001/postgres"),
             "{err}"
         );
         let new_required = VersionChanges {
@@ -508,8 +508,8 @@ mod tests {
             .registry_version_update("postgres", &v("16.6.0"), image)
             .await
             .unwrap();
-        assert_eq!(update.affected, ["wl-acme-dev-001/postgres"]);
-        let spec = std::fs::read_to_string(app.org().workload_spec("wl-acme-dev-001")).unwrap();
+        assert_eq!(update.affected, ["dev-wl-acme-00001/postgres"]);
+        let spec = std::fs::read_to_string(app.org().workload_spec("dev-wl-acme-00001")).unwrap();
         assert!(spec.contains("postgres:16.6-bookworm"), "{spec}");
     }
 }

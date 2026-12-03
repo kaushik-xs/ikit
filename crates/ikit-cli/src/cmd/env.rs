@@ -938,13 +938,11 @@ async fn undo(ctx: &Ctx, name: &str, yes: bool) -> anyhow::Result<()> {
 
 /// One line per environment.
 fn rows(all: &[WorkloadHealth], journals: &[Journal]) -> Vec<Value> {
-    // The number of `…-<env>-<nnn>`; a name that doesn't end that way is shown whole.
+    // The number of a generated name in its env; another name is shown whole.
     let num = |w: &WorkloadHealth| {
         let (name, env) = (&w.workload.name, &w.workload.env);
-        match name.rsplitn(3, '-').collect::<Vec<_>>()[..] {
-            [n, e, _] if e == env && n.len() >= 3 && n.chars().all(|c| c.is_ascii_digit()) => {
-                n.to_owned()
-            }
+        match name.parse::<ikit_core::WorkloadName>() {
+            Ok(n) if &n.env == env => name.rsplit('-').next().unwrap_or(name).to_owned(),
             _ => name.clone(),
         }
     };

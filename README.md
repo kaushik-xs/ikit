@@ -550,8 +550,13 @@ State lives in `~/.ikit` (override with `--home` or `IKIT_HOME`). Each org is fu
     └── workloads/<name>.yaml # spec generated after every change (not read back yet)
 ```
 
-- Workloads are named `<prefix>-<env>-<nnn>`, e.g. `wl-acme-dev-001`. Prefixes are unique across
-  orgs, so a name always identifies its org.
+- Workloads are named `<env>-<prefix>-<nnnnn>`, e.g. `dev-wl-acme-00001`, unless created with
+  `--name`: a template of `{org}`, `{prefix}`, `{env}`, `{target}` and `{nnnnn}` (the env's
+  next number). Prefixes are unique across orgs, so a generated name identifies its org; a
+  chosen one without `{prefix}` may not, and two orgs' workloads of the same name on one
+  target would share a compose project. Workloads made before keep their
+  `<prefix>-<env>-<nnn>` names, and their buckets, queues and IAM boundary are unchanged:
+  resources are always named `<prefix>-…`.
 - `state.db` is copied to `state.db.bak-<version>` before each schema migration.
 - A home created before orgs existed is moved into the `default` org by `ikit init`, keeping
   the `wl` prefix, so existing names don't change.
