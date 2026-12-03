@@ -199,10 +199,7 @@ fn array(v: Json) -> Vec<Json> {
 fn rows(kind: &str, v: Json) -> Vec<Json> {
     match kind {
         // A list of names: each as `{ name }`.
-        "strings" => array(v)
-            .into_iter()
-            .map(|n| json!({ "name": n }))
-            .collect(),
+        "strings" => array(v).into_iter().map(|n| json!({ "name": n })).collect(),
         "groups" => match v {
             Json::Object(m) => m
                 .into_iter()
