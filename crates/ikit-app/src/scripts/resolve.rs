@@ -235,7 +235,12 @@ impl App {
                 }
             }
             Field::Service { name, field } => {
-                let (svc, linked) = side.service(name)?;
+                // A service the workload doesn't have gives no value: an optional param is
+                // left out, a required one says what's missing.
+                let (svc, linked) = match side.service(name) {
+                    Err(AppError::NotFound(_)) => return Ok(None),
+                    r => r?,
+                };
                 let wl_name = linked.unwrap_or(&side.wl.name).to_owned();
                 let host = match linked {
                     Some(w) => format!("{w}-{}", svc.name),
@@ -253,6 +258,23 @@ impl App {
                                 svc.name
                             ))),
                         }
+                    }
+                    ServiceField::PublicUrl => {
+                        let (_, version) = self.service_show(&wl_name, &svc.name).await?;
+                        let port = version
+                            .spec
+                            .ports
+                            .iter()
+                            .find(|p| p.public)
+                            .or(version.spec.ports.first());
+                        Ok(port
+                            .and_then(|p| svc.publish.iter().find(|x| x.container == p.container))
+                            .map(|x| {
+                                (
+                                    ikit_provider::compose::browser_url(x.bind.as_deref(), x.host),
+                                    false,
+                                )
+                            }))
                     }
                     ServiceField::Image => plain(svc.image.clone()),
                     ServiceField::Version => plain(svc.version.to_string()),

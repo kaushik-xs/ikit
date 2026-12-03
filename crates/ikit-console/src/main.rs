@@ -1682,6 +1682,77 @@ struct WlAction {
     bind: String,
 }
 
+/// Saves the values the registry says to ask (`ask:`, the First login card), then re-runs
+/// the workload's seed hook so the admin exists with them. Secrets go through
+/// `IKIT_SECRET_*`, never the arguments or the log.
+async fn first_login_save(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, seed) = (s(&b, "org"), s(&b, "wl"), s(&b, "seed"));
+    if !name_ok(&org) || !name_ok(&wl) || (!seed.is_empty() && !name_ok(&seed)) {
+        return bad("no such workload");
+    }
+    // [(service, key, value, secret)], empty answers skipped.
+    let mut values: Vec<(String, String, String, bool)> = Vec::new();
+    for v in pages::arr(&b["values"]) {
+        let (svc, key) = (pages::st(&v["service"]), pages::st(&v["key"]));
+        let value = v["value"].as_str().unwrap_or("").to_string();
+        if svc.is_empty() && key.is_empty() {
+            continue; // an unused slot
+        }
+        if !name_ok(&svc) || !key_ok(&key) {
+            return bad("that value isn't one this workload asks for");
+        }
+        if !value.is_empty() {
+            let secret = v["secret"] == true || v["secret"] == "true";
+            values.push((svc, key, value, secret));
+        }
+    }
+    if values.is_empty() {
+        return bad("fill in at least one value");
+    }
+    let mut steps = vec!["Save"];
+    if !seed.is_empty() {
+        steps.push("Seed");
+    }
+    let id = app.jobs.start(
+        request_key(&("first-login", &b)),
+        &format!("First login of {wl}"),
+        "workload",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            ctx.step("Save");
+            let mut services: Vec<String> = values.iter().map(|v| v.0.clone()).collect();
+            services.dedup();
+            for svc in &services {
+                let mut args: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "set", svc]
+                    .iter()
+                    .map(|x| x.to_string())
+                    .collect();
+                let mut env = Vec::new();
+                for (_, key, value, secret) in values.iter().filter(|v| &v.0 == svc) {
+                    if *secret {
+                        ctx.secret(value);
+                        args.push(format!("--secret={key}"));
+                        env.push((secret_var(svc, key), value.clone()));
+                    } else {
+                        args.push(format!("{key}={value}"));
+                    }
+                }
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit_env(&refs, &env).await?;
+            }
+            if !seed.is_empty() {
+                ctx.step("Seed");
+                ctx.ikit(&["--org", &org, "--wl", &wl, "hook", "run", &seed])
+                    .await?;
+            }
+            ctx.link("Open the environment", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
 async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>) -> Response {
     if !name_ok(&b.org) || !name_ok(&b.wl) {
         return bad("no such workload");
@@ -3629,6 +3700,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/targets/edge", post(target_edge))
         .route("/api/registry/import", post(registry_import))
         .route("/api/workloads/action", post(workload_action))
+        .route("/api/workloads/first-login", post(first_login_save))
         .route("/api/jobs/{id}/cleanup", post(job_cleanup))
         .route("/orgs/new", get(org_new))
         .route("/targets/new", get(target_new))

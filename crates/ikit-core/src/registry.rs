@@ -112,6 +112,11 @@ pub struct EnvVar {
     /// declares it) and keeps in the org's secret store, so nobody pastes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generate: Option<Generate>,
+    /// Ask a person for it before the first deploy, with this question (e.g. "Admin
+    /// password"): the console's First login form. A default or generated value still
+    /// applies until someone answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
 }
 
 string_enum! {

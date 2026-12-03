@@ -167,6 +167,9 @@ pub enum ServiceField {
     Host,
     /// `http://<host>:<first registry port>`.
     InternalUrl,
+    /// Where browsers reach it: its browser-facing port (`public: true`, else its first)
+    /// where it is published (`ikit open`).
+    PublicUrl,
     Image,
     Version,
     /// A value of the service's env: registry default, instance value or keychain secret.
@@ -216,6 +219,7 @@ impl fmt::Display for SourcePath {
                     ServiceField::Container => f.write_str("container"),
                     ServiceField::Host => f.write_str("host"),
                     ServiceField::InternalUrl => f.write_str("internal_url"),
+                    ServiceField::PublicUrl => f.write_str("public_url"),
                     ServiceField::Image => f.write_str("image"),
                     ServiceField::Version => f.write_str("version"),
                     ServiceField::Env(v) => write!(f, "env.{v}"),
@@ -262,6 +266,7 @@ impl FromStr for SourcePath {
                     ["container"] => ServiceField::Container,
                     ["host"] => ServiceField::Host,
                     ["internal_url"] => ServiceField::InternalUrl,
+                    ["public_url"] => ServiceField::PublicUrl,
                     ["image"] => ServiceField::Image,
                     ["version"] => ServiceField::Version,
                     ["env", var] if is_env_name(var) => ServiceField::Env((*var).to_owned()),
@@ -384,6 +389,9 @@ pub struct ScriptSpec {
 pub struct ScriptAttach {
     pub hook: String,
     pub phase: crate::hook::HookPhase,
+    /// Only workloads with every one of these services (instance or registry names).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<String>,
 }
 
 fn default_timeout() -> u64 {

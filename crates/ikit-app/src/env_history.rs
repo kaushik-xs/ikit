@@ -252,6 +252,7 @@ mod tests {
                     when: None,
                     description: None,
                     generate: None,
+                    ask: None,
                 })
                 .collect(),
             ..Default::default()
@@ -353,6 +354,7 @@ mod tests {
             when: None,
             description: None,
             generate: None,
+            ask: None,
         };
         let changes = crate::VersionChanges {
             env: vec![token],

@@ -341,6 +341,11 @@ pub fn attached_hooks(services: &[Json], scripts: &Json) -> Vec<Json> {
     arr(scripts)
         .iter()
         .filter(|sc| sc["spec"]["attach"].is_object())
+        .filter(|sc| {
+            arr(&sc["spec"]["attach"]["services"])
+                .iter()
+                .all(|want| declared.iter().any(|(n, _)| n == &st(want)))
+        })
         .filter(|sc| match st(&sc["runs_on"]).strip_prefix("service:") {
             Some(svc) => declared.iter().any(|(n, _)| n == svc),
             None => true,

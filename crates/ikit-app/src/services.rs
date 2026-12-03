@@ -1357,6 +1357,7 @@ mod tests {
             name: name.into(),
             secret: true,
             generate: Some(Generate::Password),
+            ask: None,
             ..EnvVar::default()
         };
         let spec = |env: Vec<EnvVar>| ServiceSpec {

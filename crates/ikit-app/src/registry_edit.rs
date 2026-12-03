@@ -838,6 +838,7 @@ mod tests {
                 name: "TOKEN".into(),
                 secret: true,
                 generate: Some(ikit_core::Generate::Hex32),
+                ask: None,
                 ..Default::default()
             }],
             ..Default::default()

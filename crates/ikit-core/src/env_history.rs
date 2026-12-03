@@ -257,6 +257,7 @@ mod tests {
             when: None,
             description: None,
             generate: None,
+            ask: None,
         }
     }
 

@@ -8,6 +8,10 @@
 version: 1
 state:
   openBind: ""
+  fl0: ""
+  fl1: ""
+  fl2: ""
+  fl3: ""
   tab: summary
   confirm: ""
   volumes: false
@@ -42,6 +46,17 @@ fragments:
       click:
         - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: "{{ action }}" }, into: resp }
         - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+  # One asked value of the First login card: asks[i] in state key `slot`.
+  ask-slot:
+    type: if
+    props: { when: "{{ firstLogin.asks.length > i }}" }
+    children:
+      - type: ui-field
+        props: { label: "{{ firstLogin.asks[i].label }}", description: "{{ firstLogin.asks[i].service }} · {{ firstLogin.asks[i].key }}{{ firstLogin.asks[i].secret ? '' : (firstLogin.asks[i].value != '' ? ' · now ' + firstLogin.asks[i].value : '') }}" }
+        children:
+          - type: ui-input
+            props: { bind: "{{ slot }}", type: "{{ firstLogin.asks[i].secret ? 'password' : 'text' }}", placeholder: "{{ firstLogin.asks[i].secret ? '••••••••' : firstLogin.asks[i].value }}" }
+            attrs: { autocomplete: "off" }
   menu-act:
     type: ui-menu-item
     props: { label: "{{ label }}" }
@@ -101,6 +116,44 @@ root:
         - { type: ui-stat, props: { label: Routes, value: "{{ routes.length }}", description: "domains via the reverse proxy" } }
         - { type: ui-stat, props: { label: Deploys, value: "{{ runs.length }}", description: "apply and destroy history" } }
 
+    # First login: values the registry says to ask a person (`ask:`), e.g. the admin's
+    # email and password; saving re-runs the seed hook so the admin exists with them.
+    - type: if
+      props: { when: "{{ firstLogin.asks.length > 0 }}" }
+      children:
+        - type: ui-card
+          props: { title: First login, description: "Who signs in first. Saved in the workload (secrets encrypted){{ firstLogin.seed ? ', then the ' + firstLogin.seed + ' hook runs so the admin exists with them' : '; they take effect on the next deploy' }}." }
+          children:
+            - type: stack
+              props: { gap: 12 }
+              children:
+                - type: element
+                  style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fill, minmax(260px, 1fr))" }
+                  children:
+                    - { type: include, props: { name: ask-slot, with: { i: 0, slot: fl0 } } }
+                    - { type: include, props: { name: ask-slot, with: { i: 1, slot: fl1 } } }
+                    - { type: include, props: { name: ask-slot, with: { i: 2, slot: fl2 } } }
+                    - { type: include, props: { name: ask-slot, with: { i: 3, slot: fl3 } } }
+                - type: element
+                  style: { display: flex, justify-content: flex-end }
+                  children:
+                    - type: ui-button
+                      props: { label: "{{ firstLogin.seed ? 'Save and seed' : 'Save' }}", disabled: "{{ fl0 == '' && fl1 == '' && fl2 == '' && fl3 == '' }}" }
+                      on:
+                        click:
+                          - action: submit
+                            endpoint: /api/workloads/first-login
+                            body:
+                              org: "{{ org }}"
+                              wl: "{{ wl.name }}"
+                              seed: "{{ firstLogin.seed ? firstLogin.seed : '' }}"
+                              values:
+                                - { service: "{{ firstLogin.asks.length > 0 ? firstLogin.asks[0].service : '' }}", key: "{{ firstLogin.asks.length > 0 ? firstLogin.asks[0].key : '' }}", secret: "{{ firstLogin.asks.length > 0 && firstLogin.asks[0].secret }}", value: "{{ fl0 }}" }
+                                - { service: "{{ firstLogin.asks.length > 1 ? firstLogin.asks[1].service : '' }}", key: "{{ firstLogin.asks.length > 1 ? firstLogin.asks[1].key : '' }}", secret: "{{ firstLogin.asks.length > 1 && firstLogin.asks[1].secret }}", value: "{{ fl1 }}" }
+                                - { service: "{{ firstLogin.asks.length > 2 ? firstLogin.asks[2].service : '' }}", key: "{{ firstLogin.asks.length > 2 ? firstLogin.asks[2].key : '' }}", secret: "{{ firstLogin.asks.length > 2 && firstLogin.asks[2].secret }}", value: "{{ fl2 }}" }
+                                - { service: "{{ firstLogin.asks.length > 3 ? firstLogin.asks[3].service : '' }}", key: "{{ firstLogin.asks.length > 3 ? firstLogin.asks[3].key : '' }}", secret: "{{ firstLogin.asks.length > 3 && firstLogin.asks[3].secret }}", value: "{{ fl3 }}" }
+                            into: resp
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
     # Browser-facing services that aren't published: one click opens them on this machine.
     - type: if
       props: { when: "{{ open.any && open.missing > 0 }}" }

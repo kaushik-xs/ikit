@@ -47,7 +47,14 @@ impl AutoHookChanges {
 /// Whether `script` is needed by a workload with `services`, each with the env var names
 /// its image declares.
 pub(crate) fn needed(script: &Script, services: &[(&ServiceInstance, BTreeSet<String>)]) -> bool {
-    if script.spec.attach.is_none() {
+    let Some(attach) = &script.spec.attach else {
+        return false;
+    };
+    if !attach.services.iter().all(|want| {
+        services
+            .iter()
+            .any(|(s, _)| &s.name == want || &s.registry_service == want)
+    }) {
         return false;
     }
     if let RunsOn::Service(name) = &script.runs_on
@@ -194,6 +201,7 @@ mod tests {
             when: None,
             description: None,
             generate: None,
+            ask: None,
         }
     }
 
@@ -304,6 +312,7 @@ mod tests {
                     arg: true,
                 }),
                 attach: Some(ikit_core::ScriptAttach {
+                    services: vec![],
                     hook: "h".into(),
                     phase: HookPhase::PostData,
                 }),

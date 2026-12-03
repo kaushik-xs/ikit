@@ -831,7 +831,62 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         "routes": routes,
         "runs": runs,
         "open": open_view(&json_or(&[&w[..], &["open", "--status"]].concat(), json!([])).await, name),
+        "firstLogin": first_login(&org, name).await,
     }))
+}
+
+/// What a workload's registry says to ask a person (`ask:` on an env var, e.g. the first
+/// login's admin email and password): [{ service, key, label, secret, value (plain ones:
+/// what it is now) }], with `seed` (a hook re-runs it after saving).
+async fn first_login(org: &str, wl: &str) -> Json {
+    let (a, r, h) = (
+        ["--org", org, "--wl", wl, "svc", "list"],
+        ["--org", org, "registry", "list"],
+        ["--org", org, "--wl", wl, "hook", "list"],
+    );
+    let (svcs, registry, hooks) = tokio::join!(
+        json_or(&a, json!([])),
+        json_or(&r, json!([])),
+        json_or(&h, json!([]))
+    );
+    let mut asks = Vec::new();
+    for s in arr(&svcs) {
+        let Some(entry) = arr(&registry)
+            .into_iter()
+            .find(|e| e["name"] == s["registry_service"])
+        else {
+            continue;
+        };
+        let Some(version) = arr(&entry["versions"])
+            .into_iter()
+            .find(|v| v["version"] == s["version"])
+        else {
+            continue;
+        };
+        for e in arr(&version["spec"]["env"])
+            .iter()
+            .filter(|e| e["ask"].is_string())
+        {
+            let key = st(&e["name"]);
+            let secret = e["secret"] == true;
+            let value = if secret {
+                String::new()
+            } else {
+                s["env"][&key]
+                    .as_str()
+                    .or(e["default"].as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            asks.push(json!({ "service": s["name"], "key": key, "label": e["ask"], "secret": secret, "value": value }));
+        }
+    }
+    let seed = arr(&hooks)
+        .iter()
+        .find(|h| h["phase"] == "post-apply" && h["script"].is_string())
+        .map(|h| h["name"].clone())
+        .unwrap_or(Json::Null);
+    json!({ "asks": asks, "seed": seed })
 }
 
 /// How browsers reach a workload, from `ikit open --status`: { urls [{ service, url }] (its
@@ -862,10 +917,13 @@ fn spec_vars(version: &Json) -> Vec<Json> {
     arr(&version["spec"]["env"])
         .iter()
         .map(|v| {
-            let needed = v["required"] == true
+            // Values only a person can give, and ones the registry says to ask for
+            // (`ask:`, e.g. the first login's admin password).
+            let needed = (v["required"] == true
                 && v["default"].is_null()
                 && v["from"].is_null()
-                && v["generate"].is_null();
+                && v["generate"].is_null())
+                || v["ask"].is_string();
             json!({
                 "key": v["name"],
                 "secret": v["secret"] == true,
@@ -873,7 +931,7 @@ fn spec_vars(version: &Json) -> Vec<Json> {
                 "computed": !v["from"].is_null(),
                 "needed": needed,
                 "default": v["default"].as_str().unwrap_or(""),
-                "description": v["description"].as_str().unwrap_or(""),
+                "description": v["ask"].as_str().or(v["description"].as_str()).unwrap_or(""),
                 "choices": v["enum"].clone(),
             })
         })

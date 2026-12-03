@@ -67,10 +67,12 @@ services:
     - name: SEED_ADMIN_EMAIL
       default: tech@regere.ai
       description: Admin the seed-app script creates in each tenant
+      ask: "First login: the admin's email"
     - name: SEED_ADMIN_PASSWORD
       secret: true
       generate: password
       description: Read by the seed-app script; authrs itself ignores it
+      ask: "First login: the admin's password"
     depends_on:
     - postgres@latest
     - redis@latest
