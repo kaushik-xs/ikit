@@ -2994,9 +2994,9 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
 name = "irender-chart-kit"
-version = "0.14.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee1e1295b2502d8741bc979cf9af8adcf0ee55c20544eb1dbe3997783935bf2e"
+checksum = "e970ebe90ff7780e07178bed21ebf9b728bcab7c477b2b468306266d07f4b70c"
 dependencies = [
  "irender-core",
  "irender-html",
@@ -3005,9 +3005,9 @@ dependencies = [
 
 [[package]]
 name = "irender-core"
-version = "0.14.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9f861271702c810b0ad891287c0840097ac2fab606df28da51a847d07a2b36a"
+checksum = "89386b1e99a26db99bfe2b96b237ed6047d85f2082b46acc11fa0b9c38b9bf57"
 dependencies = [
  "indexmap",
  "schemars",
@@ -3020,9 +3020,9 @@ dependencies = [
 
 [[package]]
 name = "irender-html"
-version = "0.14.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4fe01969ceea2f6a4eae47645aaf78fe686a8c7a6c64ec746e457e0d6a0ab8b"
+checksum = "e09c8073a4af606abb9525098a0a9c2454db585a5f050a60e54a5e22b0fc9dc6"
 dependencies = [
  "indexmap",
  "irender-core",
@@ -3033,9 +3033,9 @@ dependencies = [
 
 [[package]]
 name = "irender-icon-kit"
-version = "0.14.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "786c01f83701d7abc3a49de46a6981273aadb31d264ccdeca2f4d19751b8ec34"
+checksum = "a7aff04528cddc23398f78edc8efbb4b13c4337faa8bafd9635e32acef72832f"
 dependencies = [
  "indexmap",
  "irender-core",
@@ -3045,9 +3045,9 @@ dependencies = [
 
 [[package]]
 name = "irender-style"
-version = "0.14.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18f2f44406d16798ad5b24a4a289e66bcd4fa268093673d5411e3dd407ab356b"
+checksum = "3b0b39e97b274f3ade77dcaaa29633475a82635c707155e50581dd5eaa23efc4"
 dependencies = [
  "indexmap",
  "irender-core",
@@ -3056,9 +3056,9 @@ dependencies = [
 
 [[package]]
 name = "irender-ui-kit"
-version = "0.14.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03a1c08e14dd03bed895b2dc711f8265bba3cf1cbdeea60d07598259d125c01b"
+checksum = "23416d82b58e43c4a21da9280c08404d2eb222c2a2dceff06fda9edebd014bfe"
 dependencies = [
  "indexmap",
  "irender-core",
