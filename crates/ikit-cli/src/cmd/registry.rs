@@ -1388,6 +1388,7 @@ fn parse_port(s: &str) -> Result<Port, String> {
         container,
         name,
         protocol,
+        public: false,
     })
 }
 

@@ -42,6 +42,36 @@ pub async fn render(ctx: &Ctx) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub async fn open(ctx: &Ctx, bind: Option<&str>, status: bool) -> anyhow::Result<()> {
+    let (app, wl) = workload(ctx).await?;
+    let ports = if status {
+        app.workload_open_status(&wl).await?
+    } else {
+        app.workload_open(&wl, bind).await?
+    };
+    if ctx.output == Output::Json {
+        return print_json(&ports);
+    }
+    if ports.is_empty() {
+        println!("Nothing in {wl} faces browsers (no port is `public: true` in the registry).");
+        return Ok(());
+    }
+    let mut t = table(&["WORKLOAD", "SERVICE", "PORT", "OPEN AT"]);
+    for p in &ports {
+        t.add_row(vec![
+            p.workload.clone(),
+            p.service.clone(),
+            p.container.to_string(),
+            p.url.clone().unwrap_or_else(|| "not published".into()),
+        ]);
+    }
+    println!("{t}");
+    if !status {
+        println!("Run `ikit apply` on each workload above to make it take effect.");
+    }
+    Ok(())
+}
+
 pub async fn plan(ctx: &Ctx) -> anyhow::Result<()> {
     let (app, wl) = workload(ctx).await?;
     let plan = app.deploy_plan(&wl).await?;

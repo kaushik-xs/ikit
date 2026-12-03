@@ -830,7 +830,27 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         "hooks": hooks,
         "routes": routes,
         "runs": runs,
+        "open": open_view(&json_or(&[&w[..], &["open", "--status"]].concat(), json!([])).await, name),
     }))
+}
+
+/// How browsers reach a workload, from `ikit open --status`: { urls [{ service, url }] (its
+/// own published browser-facing ports), missing (ones not published, here or in the
+/// workloads it links to), main (the first URL) }.
+fn open_view(status: &Json, wl: &str) -> Json {
+    let rows = arr(status);
+    let urls: Vec<Json> = rows
+        .iter()
+        .filter(|p| p["workload"] == wl && p["url"].is_string())
+        .map(|p| json!({ "service": p["service"], "url": p["url"] }))
+        .collect();
+    let missing = rows.iter().filter(|p| p["url"].is_null()).count();
+    json!({
+        "main": urls.first().map(|u| u["url"].clone()).unwrap_or(Json::Null),
+        "urls": urls,
+        "missing": missing,
+        "any": !rows.is_empty(),
+    })
 }
 
 // ───────────────────────────── getting started, create workload, set a value
@@ -1099,6 +1119,19 @@ pub async fn workload_access(
         crate::environment::docker_login,
     );
     a["hooks"] = json!(crate::setup::attached_hooks(&services, &scripts));
+    // Services browsers use (a public port): the ones "Open it" publishes.
+    a["public"] = json!(
+        services
+            .iter()
+            .filter(|s| {
+                arr(&s["versions"])
+                    .into_iter()
+                    .max_by_key(|v| v["id"].as_i64().unwrap_or(0))
+                    .is_some_and(|v| arr(&v["spec"]["ports"]).iter().any(|p| p["public"] == true))
+            })
+            .map(|s| st(&s["name"]))
+            .collect::<Vec<_>>()
+    );
     if let Json::Object(m) = crate::environment::aws_choices(&profiles) {
         for (k, v) in m {
             a[k] = v;

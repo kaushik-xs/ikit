@@ -1486,6 +1486,13 @@ Say what needs someone: failed deploys, targets that don't answer, containers th
 
 - `--all-orgs` Every org on this machine
 
+## `ikit open`
+
+Open the workload to browsers: publish the browser-facing ports (`public: true` in the registry: a UI, its API, a realtime socket) of it and the workloads it links to, on this machine (127.0.0.1) or --bind ADDR, each on a free port that then stays. Env vars reading `service:<name>.public_url` follow on the next `ikit apply`
+
+- `--bind` The address to publish on: 127.0.0.1 (this machine only, the default), a private or ZeroTier address for your network
+- `--status` Only show where each browser-facing port is reached; change nothing
+
 ## `ikit version`
 
 This build of ikit: its release, the git commit it was built from and when (`-o json` for tools such as ikit-console, which warns when it runs another build)

@@ -49,6 +49,8 @@ impl Command {
             | Command::Version
             | Command::Doctor { all_orgs: true } => Access::None,
             Command::Doctor { all_orgs: false } => Read,
+            Command::Open { status: true, .. } => Read,
+            Command::Open { status: false, .. } => Write,
             Command::Org(c) => match c {
                 // The secrets file travels with the org's state.
                 OrgCmd::Secrets(s) => match s {

@@ -28,6 +28,7 @@ mod init;
 mod links;
 mod mcp_config;
 mod mcp_tokens;
+mod open;
 mod org_secrets;
 mod orgs;
 mod paths;
@@ -71,6 +72,7 @@ pub use init::{InitReport, OrgInit, init};
 pub use links::WorkloadLinks;
 pub use mcp_config::McpConfig;
 pub use mcp_tokens::{McpToken, mcp_token_verify};
+pub use open::OpenedPort;
 pub use org_secrets::{
     IDENTITY_ENV, IdentityOptions, SecretsCheck, SecretsInfo, SecretsInitReport, SecretsRecipient,
     SecretsScope, default_identity_file, identity_create, identity_generate, identity_public,

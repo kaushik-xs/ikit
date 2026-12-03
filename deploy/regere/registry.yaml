@@ -56,8 +56,8 @@ services:
     - name: SMTP_FROM
       default: noreply@regere.ai
     - name: FRONTEND_URL
-      required: true
-      description: Public URL of the UI (dwigital-shell), e.g. https://<host>
+      from: service:dwigital-shell.public_url
+      description: "The UI's URL (dwigital-shell's public_url: its route, or where `ikit open` published it)"
     - name: DEFAULT_SESSION_TTL_SECS
       default: '288000'
     - name: BUILDER_TENANT_ID
@@ -173,6 +173,7 @@ services:
     ports:
     - container: 3000
       name: http
+      public: true
     env:
     - name: DB_NAME
       default: launchpad
@@ -194,7 +195,8 @@ services:
     - name: SETUP_PACKAGE_API_URL
       default: https://accounts-api.regere.ai/api/setup-package
     - name: PUBLIC_URL
-      description: Launchpad's public URL; the seed-app script registers it as the Launchpad service
+      from: service:launchpad.public_url
+      description: "Launchpad's URL as browsers see it (its public_url); seed-app registers it"
     - name: PLATFORM_GW_URL
       description: platform-gw proxy URL. Services registered under it are called with X-Api-Key (needs Regere-AI/launchpad#2)
     - name: PLATFORM_GW_API_KEY
@@ -255,12 +257,13 @@ services:
     ports:
     - container: 3000
       name: http
+      public: true
     env:
     - name: DWIGITAL_ADDR
       default: 0.0.0.0:3000
     - name: BASE_URL
-      required: true
-      description: This site's public URL, as the browser sees it
+      from: service:dwigital-shell.public_url
+      description: "This site's URL as the browser sees it (its public_url)"
     - name: API_BASE_URL
       from: service:launchpad.internal_url
       description: Launchpad host; called server-side only (+ /proxy/authrs, /proxy/core, /proxy/workflow)
@@ -667,6 +670,7 @@ services:
     ports:
     - container: 6002
       name: http
+      public: true
     env:
     - name: RUST_LOG
       default: info

@@ -7,6 +7,7 @@
 #       services ikit can back up), backupWhy (why it can't, or empty), needStorage.
 version: 1
 state:
+  openBind: ""
   tab: summary
   confirm: ""
   volumes: false
@@ -74,6 +75,11 @@ root:
             - type: element
               style: { margin-left: auto, display: flex, gap: 6, flex-wrap: wrap, align-items: center }
               children:
+                # Where browsers reach it (`ikit open`).
+                - type: if
+                  props: { when: "{{ open.main }}" }
+                  children:
+                    - { type: ui-button, props: { label: "Open ↗", size: sm, href: "{{ open.main }}" }, attrs: { target: _blank, rel: noopener, title: "{{ open.main }}" } }
                 - { type: include, props: { name: act, with: { label: Plan, icon: list, variant: outline, action: plan } } }
                 - { type: include, props: { name: act, with: { label: Status, icon: refresh, variant: outline, action: status } } }
                 - { type: include, props: { name: act, with: { label: Deploy, icon: "it:deploy", variant: default, action: apply } } }
@@ -95,6 +101,30 @@ root:
         - { type: ui-stat, props: { label: Routes, value: "{{ routes.length }}", description: "domains via the reverse proxy" } }
         - { type: ui-stat, props: { label: Deploys, value: "{{ runs.length }}", description: "apply and destroy history" } }
 
+    # Browser-facing services that aren't published: one click opens them on this machine.
+    - type: if
+      props: { when: "{{ open.any && open.missing > 0 }}" }
+      children:
+        - type: element
+          props: { tag: div }
+          attrs: { class: k-banner, role: status }
+          children:
+            - type: element
+              props: { tag: div }
+              attrs: { style: "min-width:0;overflow-wrap:anywhere" }
+              children:
+                - { type: text, props: { tag: b, value: "Not reachable from a browser yet. " } }
+                - { type: text, props: { value: "{{ open.missing }} browser-facing port{{ open.missing == 1 ? ' is' : 's are' }} not published. Opening picks free ports on this machine, points the apps' URLs at them and deploys." } }
+            - type: element
+              props: { tag: div }
+              attrs: { class: end }
+              children:
+                - type: ui-button
+                  props: { label: Open on this machine, size: sm }
+                  on:
+                    click:
+                      - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: open }, into: resp }
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
     - type: ui-tabs
       props: { bind: tab }
       children:
@@ -203,6 +233,37 @@ root:
             - type: stack
               props: { gap: 16 }
               children:
+                # How browsers reach it: open on this machine (default) or an address of your network.
+                - type: if
+                  props: { when: "{{ open.any }}" }
+                  children:
+                    - type: ui-card
+                      props: { title: How browsers reach it, description: "Its browser-facing services (a UI, its API, realtime) and those of the workloads it links to. Opening publishes them on free ports, points the apps' URLs at them and deploys." }
+                      children:
+                        - type: stack
+                          props: { gap: 12 }
+                          children:
+                            - type: list
+                              props: { items: "{{ open.urls }}", as: u }
+                              children:
+                                - type: element
+                                  style: { display: flex, gap: 10, align-items: center }
+                                  children:
+                                    - { type: text, props: { value: "{{ u.service }}" }, style: { min-width: 140 } }
+                                    - { type: element, props: { tag: a }, attrs: { href: "{{ u.url }}", target: _blank, rel: noopener }, style: { color: $color.primary }, children: [ { type: text, props: { value: "{{ u.url }} ↗" } } ] }
+                            - type: element
+                              style: { display: flex, gap: 10, align-items: end, flex-wrap: wrap }
+                              children:
+                                - type: ui-field
+                                  props: { label: Open it on, description: "Empty: this machine only (127.0.0.1). An address of your network or ZeroTier lets teammates in." }
+                                  style: { min-width: 280 }
+                                  children: [ { type: ui-input, props: { bind: openBind, placeholder: "this machine" }, attrs: { autocomplete: "off" } } ]
+                                - type: ui-button
+                                  props: { label: "{{ open.missing > 0 ? 'Open and deploy' : 'Open again and deploy' }}" }
+                                  on:
+                                    click:
+                                      - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: open, bind: "{{ openBind }}" }, into: resp }
+                                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                 - type: ui-card
                   props: { title: Published ports, description: "Where each port listens on {{ wl.target }}" }
                   children:

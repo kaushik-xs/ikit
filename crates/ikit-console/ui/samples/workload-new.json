@@ -255,6 +255,10 @@
         "phase": "post-data",
         "script": "create-service-dbs"
       }
+    ],
+    "public": [
+      "dwigital-shell",
+      "launchpad"
     ]
   }
 }

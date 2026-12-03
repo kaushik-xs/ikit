@@ -201,6 +201,19 @@ enum Command {
         #[arg(long)]
         all_orgs: bool,
     },
+    /// Open the workload to browsers: publish the browser-facing ports (`public: true` in
+    /// the registry: a UI, its API, a realtime socket) of it and the workloads it links to,
+    /// on this machine (127.0.0.1) or --bind ADDR, each on a free port that then stays. Env
+    /// vars reading `service:<name>.public_url` follow on the next `ikit apply`.
+    Open {
+        /// The address to publish on: 127.0.0.1 (this machine only, the default), a private
+        /// or ZeroTier address for your network.
+        #[arg(long, value_name = "ADDR")]
+        bind: Option<String>,
+        /// Only show where each browser-facing port is reached; change nothing.
+        #[arg(long)]
+        status: bool,
+    },
     /// This build of ikit: its release, the git commit it was built from and when
     /// (`-o json` for tools such as ikit-console, which warns when it runs another build).
     Version,
@@ -430,6 +443,7 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
         } => cmd::deploy::logs(ctx, &services, follow, tail, since, timestamps).await,
         Command::Doctor { all_orgs } => cmd::doctor::run(ctx, all_orgs).await,
         Command::Version => version(ctx),
+        Command::Open { bind, status } => cmd::deploy::open(ctx, bind.as_deref(), status).await,
         Command::Ask { question } => cmd::doctor::ask(ctx, &question.join(" ")).await,
         Command::Env(c) => cmd::env::run(ctx, c).await,
     }

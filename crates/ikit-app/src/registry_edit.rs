@@ -571,6 +571,7 @@ mod tests {
                 container: 5433,
                 name: Some("alt".into()),
                 protocol: Default::default(),
+                public: false,
             }],
             remove_volumes: vec!["data".into()],
             ..Default::default()

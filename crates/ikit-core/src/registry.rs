@@ -68,6 +68,10 @@ pub struct Port {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "is_tcp")]
     pub protocol: Protocol,
+    /// Browsers use it (a UI, its API, a realtime socket): `ikit open` publishes it, and
+    /// `service:<name>.public_url` is where it is then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public: bool,
 }
 
 fn is_tcp(p: &Protocol) -> bool {

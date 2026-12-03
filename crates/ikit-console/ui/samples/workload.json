@@ -1,1 +1,185 @@
-{"org": "acme", "wl": {"name": "wl-acme-qa-001", "env": "qa", "target": "laptop", "status": "Applied", "created": "1 d ago", "updated": "3 min ago"}, "services": [{"name": "postgres", "group": "data", "version": "18.4.0", "image": "postgres:18.4-alpine", "state": "Running (healthy)", "uptime": "Up 3 hours", "publish": "", "secrets": ["POSTGRES_PASSWORD"]}], "running": 1, "serviceCount": 1, "secrets": [{"service": "postgres", "key": "POSTGRES_PASSWORD", "id": "postgres/POSTGRES_PASSWORD"}], "hooks": [{"name": "service-dbs", "phase": "post-data", "kind": "script", "what": "create-service-dbs", "params": ""}], "routes": [{"url": "https://a.example.com", "to": "web", "tls": "acme"}], "runs": [{"id": 1, "action": "Apply", "result": "Ok", "actor": "cli:me", "changes": 3, "error": "", "when": "3 min ago"}], "crumbs": [{"label": "Workloads", "href": "/workloads"}, {"label": "acme"}, {"label": "wl-acme-qa-001"}], "ports": [{"id": "x", "service": "launchpad", "address": "127.0.0.1:13001", "container": 3000, "scope": "This host only (loopback)"}], "activity": [{"id": 1, "title": "Deploy wl", "kind": "workload", "status": "Succeeded", "started": "1 min ago", "href": "/jobs/1"}], "summary": [{"label": "Status", "value": "Applied"}], "search": {"workloads": [{"label": "wl-acme-qa-001", "href": "/workloads/wl-acme-qa-001", "keywords": "acme qa"}], "targets": [], "orgs": [{"label": "acme", "href": "/targets?org=acme", "keywords": "wl-acme"}]}, "notifications": [{"id": 1, "title": "Launch qa", "body": "Finished", "when": "1 min ago", "tone": "success", "read": true}], "orgSwitch": [{"value": "acme", "label": "acme"}], "runningJobs": 1, "orgMenu": [{"name": "acme", "label": "Acme Corp", "sub": "acme · 2 workloads · dev, qa", "initial": "A", "color": "#22c55e", "logo": "", "active": true}, {"name": "globex", "label": "globex", "sub": "0 workloads · dev", "initial": "G", "color": "", "logo": "https://example.com/l.png", "active": false}], "orgLabel": "Acme Corp", "orgInitial": "A", "orgColor": "", "orgLogo": "", "storages": {"names": ["backups"], "options": [{"value": "", "label": "Don't back up"}, {"value": "backups", "label": "Back up to backups"}]}, "databases": 1, "backupWhy": "", "needStorage": false}
+{
+  "org": "acme",
+  "wl": {
+    "name": "wl-acme-qa-001",
+    "env": "qa",
+    "target": "laptop",
+    "status": "Applied",
+    "created": "1 d ago",
+    "updated": "3 min ago"
+  },
+  "services": [
+    {
+      "name": "postgres",
+      "group": "data",
+      "version": "18.4.0",
+      "image": "postgres:18.4-alpine",
+      "state": "Running (healthy)",
+      "uptime": "Up 3 hours",
+      "publish": "",
+      "secrets": [
+        "POSTGRES_PASSWORD"
+      ]
+    }
+  ],
+  "running": 1,
+  "serviceCount": 1,
+  "secrets": [
+    {
+      "service": "postgres",
+      "key": "POSTGRES_PASSWORD",
+      "id": "postgres/POSTGRES_PASSWORD"
+    }
+  ],
+  "hooks": [
+    {
+      "name": "service-dbs",
+      "phase": "post-data",
+      "kind": "script",
+      "what": "create-service-dbs",
+      "params": ""
+    }
+  ],
+  "routes": [
+    {
+      "url": "https://a.example.com",
+      "to": "web",
+      "tls": "acme"
+    }
+  ],
+  "runs": [
+    {
+      "id": 1,
+      "action": "Apply",
+      "result": "Ok",
+      "actor": "cli:me",
+      "changes": 3,
+      "error": "",
+      "when": "3 min ago"
+    }
+  ],
+  "crumbs": [
+    {
+      "label": "Workloads",
+      "href": "/workloads"
+    },
+    {
+      "label": "acme"
+    },
+    {
+      "label": "wl-acme-qa-001"
+    }
+  ],
+  "ports": [
+    {
+      "id": "x",
+      "service": "launchpad",
+      "address": "127.0.0.1:13001",
+      "container": 3000,
+      "scope": "This host only (loopback)"
+    }
+  ],
+  "activity": [
+    {
+      "id": 1,
+      "title": "Deploy wl",
+      "kind": "workload",
+      "status": "Succeeded",
+      "started": "1 min ago",
+      "href": "/jobs/1"
+    }
+  ],
+  "summary": [
+    {
+      "label": "Status",
+      "value": "Applied"
+    }
+  ],
+  "search": {
+    "workloads": [
+      {
+        "label": "wl-acme-qa-001",
+        "href": "/workloads/wl-acme-qa-001",
+        "keywords": "acme qa"
+      }
+    ],
+    "targets": [],
+    "orgs": [
+      {
+        "label": "acme",
+        "href": "/targets?org=acme",
+        "keywords": "wl-acme"
+      }
+    ]
+  },
+  "notifications": [
+    {
+      "id": 1,
+      "title": "Launch qa",
+      "body": "Finished",
+      "when": "1 min ago",
+      "tone": "success",
+      "read": true
+    }
+  ],
+  "orgSwitch": [
+    {
+      "value": "acme",
+      "label": "acme"
+    }
+  ],
+  "runningJobs": 1,
+  "orgMenu": [
+    {
+      "name": "acme",
+      "label": "Acme Corp",
+      "sub": "acme · 2 workloads · dev, qa",
+      "initial": "A",
+      "color": "#22c55e",
+      "logo": "",
+      "active": true
+    },
+    {
+      "name": "globex",
+      "label": "globex",
+      "sub": "0 workloads · dev",
+      "initial": "G",
+      "color": "",
+      "logo": "https://example.com/l.png",
+      "active": false
+    }
+  ],
+  "orgLabel": "Acme Corp",
+  "orgInitial": "A",
+  "orgColor": "",
+  "orgLogo": "",
+  "storages": {
+    "names": [
+      "backups"
+    ],
+    "options": [
+      {
+        "value": "",
+        "label": "Don't back up"
+      },
+      {
+        "value": "backups",
+        "label": "Back up to backups"
+      }
+    ]
+  },
+  "databases": 1,
+  "backupWhy": "",
+  "needStorage": false,
+  "open": {
+    "main": "http://localhost:13000",
+    "urls": [
+      {
+        "service": "dwigital-shell",
+        "url": "http://localhost:13000"
+      }
+    ],
+    "missing": 1,
+    "any": true
+  }
+}

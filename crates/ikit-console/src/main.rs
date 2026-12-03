@@ -1677,6 +1677,9 @@ struct WlAction {
     /// Back up the databases to this storage before destroying their volumes. Empty: don't.
     #[serde(default)]
     storage: String,
+    /// `open`: the address to publish on (empty: this machine only).
+    #[serde(default)]
+    bind: String,
 }
 
 async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>) -> Response {
@@ -1691,6 +1694,16 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
     let backup = !b.storage.is_empty() && (b.action == "remove" || b.volumes);
     let (title, steps): (String, Vec<&str>) = match b.action.as_str() {
         "plan" => (format!("Plan {}", b.wl), vec!["Plan"]),
+        "open" => {
+            let ok = b.bind.is_empty() || b.bind.parse::<std::net::IpAddr>().is_ok();
+            if !ok {
+                return bad("give an IP address to open it on, or leave it empty for this machine");
+            }
+            (
+                format!("Open {} in a browser", b.wl),
+                vec!["Open", "Deploy"],
+            )
+        }
         "apply" => (format!("Deploy {}", b.wl), vec!["Plan", "Apply", "Status"]),
         "redeploy" => (
             format!("Redeploy {}", b.wl),
@@ -1744,6 +1757,46 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
                 "plan" => {
                     ctx.step("Plan");
                     run(&["plan"]).await?;
+                }
+                "open" => {
+                    ctx.step("Open");
+                    let mut a: Vec<&str> = w.to_vec();
+                    a.push("open");
+                    let bind = format!("--bind={}", b.bind);
+                    if !b.bind.is_empty() {
+                        a.push(&bind);
+                    }
+                    let opened = ctx.ikit_json(&a).await?;
+                    let mut wls: Vec<String> = Vec::new();
+                    for p in opened.as_array().into_iter().flatten() {
+                        let wl = pages::st(&p["workload"]);
+                        if !wls.contains(&wl) {
+                            wls.push(wl);
+                        }
+                        if let Some(url) = p["url"].as_str() {
+                            ctx.info(format!(
+                                "{} {}: {url}",
+                                pages::st(&p["workload"]),
+                                pages::st(&p["service"])
+                            ));
+                        }
+                    }
+                    // Its own workload last, so what it links to is ready first.
+                    wls.sort_by_key(|x| x == &b.wl);
+                    ctx.step("Deploy");
+                    for wl in &wls {
+                        ctx.ikit(&["--org", &b.org, "--wl", wl, "apply", "-y"])
+                            .await?;
+                    }
+                    if let Some(url) = opened
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| p["workload"] == b.wl.as_str())
+                        .find_map(|p| p["url"].as_str())
+                    {
+                        ctx.link("Open it ↗", url.to_string());
+                    }
                 }
                 "apply" => {
                     ctx.step("Plan");
@@ -1975,6 +2028,16 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
     {
         return bad(format!("{p} under Access"));
     }
+    // How browsers reach it: this machine (default), an address of the network, or not now.
+    let open_mode = match s(&b, "openMode").as_str() {
+        "" => "machine".to_string(),
+        m => m.to_string(),
+    };
+    let open_bind = s(&b, "openBind");
+    if open_mode == "network" && open_bind.parse::<std::net::IpAddr>().is_err() {
+        return bad("give the address of your network to open it on, under Access");
+    }
+    let open = deploy && open_mode != "none" && !pages::arr(&access["public"]).is_empty();
     let mut steps: Vec<String> = Vec::new();
     if !logins.is_empty() {
         steps.push("Registry login".into());
@@ -1984,6 +2047,9 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
     }
     steps.push("Create workload".into());
     steps.extend(groups.iter().map(|(g, _)| format!("Add {g} services")));
+    if open {
+        steps.push("Open".into());
+    }
     if deploy {
         steps.extend(["Plan".into(), "Apply".into(), "Status".into()]);
     }
@@ -2056,6 +2122,28 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 }
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 ctx.ikit_env(&refs, &envs).await?;
+            }
+            if open {
+                ctx.step("Open");
+                let bind = format!("--bind={open_bind}");
+                let mut a = vec!["--org", org.as_str(), "--wl", wl.as_str(), "open"];
+                if open_mode == "network" {
+                    a.push(&bind);
+                }
+                let opened = ctx.ikit_json(&a).await?;
+                for p in opened.as_array().into_iter().flatten() {
+                    if let Some(url) = p["url"].as_str() {
+                        ctx.info(format!("{}: {url}", pages::st(&p["service"])));
+                    }
+                }
+                if let Some(url) = opened
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find_map(|p| p["url"].as_str())
+                {
+                    ctx.link("Open it ↗", url.to_string());
+                }
             }
             if deploy {
                 let w = ["--org", org.as_str(), "--wl", wl.as_str()];

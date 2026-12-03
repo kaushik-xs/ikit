@@ -449,6 +449,10 @@ fn resolve_ref(reference: &str, from: Category, input: &WorkloadInput) -> Result
                 target.instance.name
             )),
         },
+        None if field == "public_url" => public_url(target).map(|v| Resolved {
+            value: v,
+            secret: false,
+        }),
         None if field == "url" => match target.urls.first() {
             Some(url) => plain(url.clone()),
             None => Err(format!(
@@ -465,9 +469,50 @@ fn resolve_ref(reference: &str, from: Category, input: &WorkloadInput) -> Result
                 .ok_or_else(|| format!("`{}` env var {var} has no value", target.instance.name))
         }
         _ => Err(format!(
-            "unknown field `{field}` in `{reference}` (use host, port, port.<name>, env.<VAR>, url or internal_url)"
+            "unknown field `{field}` in `{reference}` (use host, port, port.<name>, env.<VAR>, url, internal_url or public_url)"
         )),
     }
+}
+
+/// Where a browser reaches `s`: its first route, else the host port its browser-facing
+/// port (`public: true`, else its first port) is published on, as `http://<address>:<port>`
+/// (`localhost` for a loopback or unspecified bind).
+fn public_url(s: &ServiceInput) -> Result<String, String> {
+    if let Some(url) = s.urls.first() {
+        return Ok(url.clone());
+    }
+    let port = s
+        .spec
+        .ports
+        .iter()
+        .find(|p| p.public)
+        .or(s.spec.ports.first())
+        .ok_or_else(|| format!("`{}` exposes no ports", s.instance.name))?;
+    let published = s
+        .instance
+        .publish
+        .iter()
+        .find(|p| p.container == port.container && !p.udp)
+        .ok_or_else(|| {
+            format!(
+                "`{}` isn't reachable from a browser yet: open it with `ikit open` (or publish port {} with `ikit svc publish`)",
+                s.instance.name, port.container
+            )
+        })?;
+    Ok(browser_url(published.bind.as_deref(), published.host))
+}
+
+/// `http://<address>:<port>` for a port published on `bind`: `localhost` for loopback or
+/// every address, else the address itself.
+pub fn browser_url(bind: Option<&str>, port: u16) -> String {
+    let address = match bind {
+        None | Some("") | Some("0.0.0.0") | Some("127.0.0.1") | Some("::") | Some("::1") => {
+            "localhost".to_string()
+        }
+        Some(ip) if ip.contains(':') => format!("[{ip}]"),
+        Some(ip) => ip.to_string(),
+    };
+    format!("http://{address}:{port}")
 }
 
 /// How deep `env.<VAR>` placeholders may chain before ikit calls it a loop.
@@ -913,6 +958,7 @@ pub(crate) mod tests {
                 container: 5432,
                 name: Some("postgres".into()),
                 protocol: Protocol::Tcp,
+                public: false,
             }],
             env: vec![
                 EnvVar {
@@ -1185,6 +1231,7 @@ pub(crate) mod tests {
             container: 8080,
             name: None,
             protocol: Protocol::Tcp,
+            public: false,
         }];
         input.services[0].spec.env.push(EnvVar {
             name: "API_PORT".into(),
@@ -1404,6 +1451,7 @@ pub(crate) mod tests {
                 container: 8080,
                 name: Some("http".into()),
                 protocol: Protocol::Tcp,
+                public: false,
             }],
             ..Default::default()
         };
@@ -1468,6 +1516,60 @@ pub(crate) mod tests {
         ]);
         let err = render(&input).unwrap_err().to_string();
         assert!(err.contains("loop"), "{err}");
+    }
+
+    #[test]
+    fn public_url_is_where_a_browser_reaches_a_service() {
+        let mut input = sample();
+        input.linked = vec![platform()];
+        input.services[1].spec.env.extend([
+            from_var("HUB_PUBLIC", "service:decision-hub.public_url"),
+            from_var("MINE", "service:orders-api.public_url"),
+        ]);
+        // Not published, not routed: the error says how to open it.
+        let err = render(&input).unwrap_err().to_string();
+        assert!(err.contains("ikit open"), "{err}");
+
+        // Published on loopback (linked) and on a private address (this workload).
+        input.linked[0].services[0].instance.publish = vec![ikit_core::PublishedPort {
+            bind: Some("127.0.0.1".into()),
+            host: 18080,
+            container: 8080,
+            udp: false,
+        }];
+        input.services[1].spec.ports = vec![
+            Port {
+                container: 9090,
+                name: Some("metrics".into()),
+                protocol: Protocol::Tcp,
+                public: false,
+            },
+            Port {
+                container: 8080,
+                name: Some("http".into()),
+                protocol: Protocol::Tcp,
+                public: true,
+            },
+        ];
+        let api_port = 8080;
+        input.services[1].instance.publish = vec![ikit_core::PublishedPort {
+            bind: Some("10.0.0.5".into()),
+            host: 13001,
+            container: api_port,
+            udp: false,
+        }];
+        let c = yaml(&render(&input).unwrap().compose);
+        let env = &c["services"]["orders-api"]["environment"];
+        assert_eq!(env["HUB_PUBLIC"], "http://localhost:18080");
+        assert_eq!(env["MINE"], "http://10.0.0.5:13001");
+
+        // A route wins.
+        input.services[1].urls = vec!["https://api.acme.test".into()];
+        let c = yaml(&render(&input).unwrap().compose);
+        assert_eq!(
+            c["services"]["orders-api"]["environment"]["MINE"],
+            "https://api.acme.test"
+        );
     }
 
     #[test]

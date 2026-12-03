@@ -63,6 +63,8 @@ state:
   sqsEndpoint: ''
   accessKey: ''
   secretKey: ''
+  openMode: machine
+  openBind: ''
 fragments:
   # One registry login the Access step asks for: registry `i`, its state keys `u`, `p`.
   login-slot:
@@ -251,7 +253,7 @@ root:
                     finish:
                       - action: submit
                         endpoint: /api/workloads
-                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", logins: [ { user: "{{ lu0 }}", token: "{{ lp0 }}" }, { user: "{{ lu1 }}", token: "{{ lp1 }}" }, { user: "{{ lu2 }}", token: "{{ lp2 }}" } ], public: "{{ lPublic }}", backends: { mode: "{{ bMode }}", s3: "{{ bS3 }}", sqs: "{{ bSqs }}", awsProfile: "{{ awsProfile }}", region: "{{ region }}", s3Endpoint: "{{ s3Endpoint }}", sqsEndpoint: "{{ sqsEndpoint }}", accessKey: "{{ accessKey }}", secretKey: "{{ secretKey }}" } }
+                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", logins: [ { user: "{{ lu0 }}", token: "{{ lp0 }}" }, { user: "{{ lu1 }}", token: "{{ lp1 }}" }, { user: "{{ lu2 }}", token: "{{ lp2 }}" } ], public: "{{ lPublic }}", openMode: "{{ openMode }}", openBind: "{{ openBind }}", backends: { mode: "{{ bMode }}", s3: "{{ bS3 }}", sqs: "{{ bSqs }}", awsProfile: "{{ awsProfile }}", region: "{{ region }}", s3Endpoint: "{{ s3Endpoint }}", sqsEndpoint: "{{ sqsEndpoint }}", accessKey: "{{ accessKey }}", secretKey: "{{ secretKey }}" } }
                         into: resp
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                   children:
@@ -288,7 +290,7 @@ root:
                             - { type: include, props: { name: need-slot, with: { i: 14, slot: v14 } } }
                             - { type: include, props: { name: need-slot, with: { i: 15, slot: v15 } } }
                     - type: ui-step
-                      props: { value: access, label: Access, description: "{{ !access.needed ? 'Nothing missing' : 'Logins and buckets' }}", valid: "{{ !access.needed || ((lPublic || ((access.registries.length < 1 || lp0 != '') && (access.registries.length < 2 || lp1 != '') && (access.registries.length < 3 || lp2 != ''))) && (access.apis.length == 0 || bMode == 'aws' || (bMode == 'existing' && (!includes(access.apis, 's3') || bS3 != '') && (!includes(access.apis, 'sqs') || bSqs != '')) || (bMode == 'endpoint' && accessKey != '' && secretKey != '' && (!includes(access.apis, 's3') || s3Endpoint != '') && (!includes(access.apis, 'sqs') || sqsEndpoint != '')))) }}" }
+                      props: { value: access, label: Access, description: "{{ !access.needed ? 'Nothing missing' : 'Logins and buckets' }}", valid: "{{ (openMode != 'network' || openBind != '') && (!access.needed || ((lPublic || ((access.registries.length < 1 || lp0 != '') && (access.registries.length < 2 || lp1 != '') && (access.registries.length < 3 || lp2 != ''))) && (access.apis.length == 0 || bMode == 'aws' || (bMode == 'existing' && (!includes(access.apis, 's3') || bS3 != '') && (!includes(access.apis, 'sqs') || bSqs != '')) || (bMode == 'endpoint' && accessKey != '' && secretKey != '' && (!includes(access.apis, 's3') || s3Endpoint != '') && (!includes(access.apis, 'sqs') || sqsEndpoint != ''))))) }}" }
                       children:
                         - type: stack
                           props: { gap: 18 }
@@ -315,6 +317,28 @@ root:
                                         - { type: include, props: { name: login-slot, with: { i: 1, u: lu1, p: lp1 } } }
                                         - { type: include, props: { name: login-slot, with: { i: 2, u: lu2, p: lp2 } } }
                                     - { type: ui-switch, props: { label: "These images are public: no login", bind: lPublic } }
+                            # ── How browsers reach it (`ikit open`)
+                            - type: if
+                              props: { when: "{{ access.public.length > 0 && deploy }}" }
+                              children:
+                                - type: stack
+                                  props: { gap: 12 }
+                                  children:
+                                    - { type: text, props: { tag: h4, value: Open it in a browser }, style: { margin: 0 } }
+                                    - { type: text, props: { value: "{{ join(access.public, ', ') }} face browsers. ikit publishes them on free ports and points the apps' URLs at them." }, attrs: { class: mut } }
+                                    - type: ui-select
+                                      props:
+                                        bind: openMode
+                                        options:
+                                          - { value: machine, label: "On this machine (localhost)" }
+                                          - { value: network, label: "On an address of my network (teammates too)" }
+                                          - { value: none, label: "Not now" }
+                                    - type: if
+                                      props: { when: "{{ openMode == 'network' }}" }
+                                      children:
+                                        - type: ui-field
+                                          props: { label: Address, description: "A private or ZeroTier address of the target." }
+                                          children: [ { type: ui-input, props: { bind: openBind, placeholder: "10.0.0.5" }, attrs: { autocomplete: "off" } } ]
                             # ── Buckets and queues
                             - type: if
                               props: { when: "{{ access.apis.length > 0 }}" }
@@ -416,6 +440,10 @@ root:
                                 - { type: ui-description-item, props: { label: Environment, value: "{{ env }}" } }
                                 - { type: ui-description-item, props: { label: Target, value: "{{ target }}" } }
                                 - { type: ui-description-item, props: { label: Services, value: "{{ chosen.length + ' (' + depsAdded + ' added as dependencies)' }}" } }
+                                - type: if
+                                  props: { when: "{{ access.public.length > 0 && deploy }}" }
+                                  children:
+                                    - { type: ui-description-item, props: { label: Open it, value: "{{ openMode == 'machine' ? 'On this machine (localhost)' : (openMode == 'network' ? 'On ' + openBind : 'Not now') }}" } }
                                 - type: if
                                   props: { when: "{{ access.hooks.length > 0 }}" }
                                   children:
