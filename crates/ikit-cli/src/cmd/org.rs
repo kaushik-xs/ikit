@@ -124,8 +124,10 @@ pub enum OrgCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum SecretsCmd {
-    /// Move the org's secrets from the keychain into secrets/org.age, readable by this
-    /// machine's key and any --recipient. Keychain copies stay until `forget-keychain`.
+    /// Start the org's encrypted secrets file, secrets/org.age, readable by this machine's key
+    /// (created if needed) and any --recipient, moving in what older versions kept in the
+    /// keychain (deleted from it once read back). Any command that changes an org does this
+    /// too; run it first to add --recipients such as a recovery key.
     Init {
         /// Another public key that can read the secrets, e.g. a recovery key (repeatable).
         #[arg(long = "recipient", value_name = "KEY")]
@@ -175,7 +177,7 @@ pub enum SecretsCmd {
         #[arg(long, default_value_t = 2)]
         min_people: usize,
     },
-    /// Delete the keychain copies of secrets the encrypted file now holds.
+    /// Delete keychain copies, left by older versions, of secrets the encrypted file holds.
     ForgetKeychain {
         #[arg(long, short)]
         yes: bool,
@@ -241,6 +243,16 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
                     color,
                     logo,
                 },
+            )
+            .await?;
+            // A new org keeps its secrets in its encrypted file from the start. It has nothing
+            // in the keychain, so the file starts empty without looking there.
+            ikit_app::org_secrets_migrate(
+                &ctx.paths,
+                &org.name,
+                &ctx.identity,
+                std::sync::Arc::new(ikit_app::MemorySecretStore::default()),
+                vec![],
             )
             .await?;
             if ctx.output == Output::Json {
@@ -317,7 +329,7 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
         }
         OrgCmd::Rm { name, yes } => {
             let question = format!(
-                "Delete org `{name}`: its state database, registry, targets, profiles and keychain entries?"
+                "Delete org `{name}`: its state database, registry, targets, profiles and secrets?"
             );
             if ctx.confirm(&question, yes)? {
                 ikit_app::org_remove(&ctx.paths, &name, &KeyringStore).await?;
@@ -471,6 +483,16 @@ async fn remote(ctx: &Ctx, cmd: RemoteCmd) -> anyhow::Result<()> {
             aws_profile,
             region,
         } => {
+            // Start the secrets file before the first push, so it goes up with the state.
+            // There's no remote yet, so no other machine can be doing the same.
+            let migrated = ikit_app::org_secrets_migrate(
+                &ctx.paths,
+                &org,
+                &ctx.identity,
+                std::sync::Arc::new(KeyringStore),
+                vec![],
+            )
+            .await?;
             let app = ctx.app().await?;
             let overrides = RemoteOverrides {
                 aws_profile,
@@ -482,7 +504,7 @@ async fn remote(ctx: &Ctx, cmd: RemoteCmd) -> anyhow::Result<()> {
             if ctx.output == Output::Json {
                 return print_json(&head);
             }
-            if let Some(report) = moved {
+            if let Some(report) = migrated.or(moved) {
                 println!(
                     "Moved {} secret(s) from the keychain into {}, readable by your key.",
                     report.moved.len(),
@@ -560,7 +582,20 @@ async fn secrets(ctx: &Ctx, cmd: SecretsCmd) -> anyhow::Result<()> {
                 .iter()
                 .map(|k| ikit_app::SecretsRecipient::parse(k))
                 .collect::<Result<Vec<_>, _>>()?;
-            let report = ctx.app().await?.secrets_init(&ctx.identity, extra).await?;
+            let Some(report) = ikit_app::org_secrets_migrate(
+                &ctx.paths,
+                &org,
+                &ctx.identity,
+                std::sync::Arc::new(KeyringStore),
+                extra,
+            )
+            .await?
+            else {
+                anyhow::bail!(
+                    "org `{org}` already keeps its secrets in an encrypted file; add readers with \
+                     `ikit org secrets grant`"
+                );
+            };
             if ctx.output == Output::Json {
                 return print_json(&report);
             }
@@ -576,10 +611,6 @@ async fn secrets(ctx: &Ctx, cmd: SecretsCmd) -> anyhow::Result<()> {
                     report.missing.join(", ")
                 ));
             }
-            println!(
-                "Keychain copies are kept; remove them with `ikit org secrets forget-keychain` once \
-                 a second machine has read the file."
-            );
         }
         SecretsCmd::List => {
             let info = ikit_app::secrets_info(&ctx.paths, &org, &ctx.identity)?;
@@ -588,8 +619,9 @@ async fn secrets(ctx: &Ctx, cmd: SecretsCmd) -> anyhow::Result<()> {
             }
             if info.store == "keychain" {
                 println!(
-                    "Org `{org}` keeps its secrets in this machine's keychain (not shared). Move \
-                     them into an encrypted file with `ikit org secrets init`."
+                    "Org `{org}` still has its secrets in this machine's keychain, from an older \
+                     ikit. Move them into its encrypted file with `ikit org secrets init` (any \
+                     command that changes the org does it too)."
                 );
                 return Ok(());
             }
@@ -771,7 +803,7 @@ fn render_status(s: &RemoteStatus, secrets_file: bool) {
         if secrets_file {
             "encrypted file, shared (see `ikit org secrets list`)".to_owned()
         } else {
-            "this machine's keychain, not shared (`ikit org secrets init` to share)".to_owned()
+            "still in this machine's keychain, from an older ikit (`ikit org secrets init` moves them)".to_owned()
         },
     ]);
     println!("{t}");

@@ -107,7 +107,7 @@ ikit org clone s3://backups/ikit/state/acme --aws-profile me --region eu-central
 ikit org status | pull [--discard] | unlock --force | remote show | remote rm
 ikit org history | restore <gen> [--with-secrets] | push   # push: retry what a failed command left
 ikit identity create | show                       # this machine's key for encrypted org secrets
-ikit org secrets init [--recipient <key>]         # keychain -> secrets/org.age (remote set does it too)
+ikit org secrets init [--recipient <key>]         # start secrets/org.age (any change does it too)
 ikit org secrets list | grant <key> --as alice [--env prod] | revoke <key|label> [--env prod]
 ikit org secrets split prod [--recipient <key>] | merge prod | check | forget-keychain
 
@@ -244,15 +244,20 @@ Setting up, joining, offboarding and recovering a shared org: [docs/team.md](doc
 
 ### Encrypted secrets
 
-- `ikit org secrets init` (and `org remote set`) moves an org's secrets from the keychain into
-  `secrets/org.age`, encrypted with [age](https://age-encryption.org/v1) to the public keys in
-  `recipients/org.txt`. Both files travel with the remote state; nothing is ever stored in clear.
-  The keychain copies stay until `ikit org secrets forget-keychain`.
+- Every org keeps its secrets in `secrets/org.age`, encrypted with
+  [age](https://age-encryption.org/v1) to the public keys in `recipients/org.txt`. Both files
+  travel with the remote state; nothing is ever stored in clear, and nothing in the OS keychain.
+  A new org starts with the file. An org from an older ikit that kept its secrets in the
+  keychain has them moved in by the first command that changes it (or by `ikit org secrets init`,
+  which can add a `--recipient` such as a recovery key); each secret is read back from the file
+  before its keychain copy is deleted. Until then, commands that need its secrets refuse.
+  `forget-keychain` deletes any copies an older ikit left behind.
 - `org secrets split prod` gives an environment its own file (`secrets/prod.age`,
   `recipients/prod.txt`) for a smaller group: secrets of `prod` workloads and their hooks live
   there; `grant|revoke --env prod` manage it; `merge prod` folds it back into `org.age`.
-- Each person runs `ikit identity create` once; the private key stays in the keychain and the
-  printed `age1…` key is what a teammate grants. SSH keys work too: grant an `ssh-ed25519` public
+- Each person runs `ikit identity create` once; the private key goes to
+  `~/.config/ikit/identity.txt` (mode 600; a key an older ikit kept in the keychain is moved
+  there) and the printed `age1…` key is what a teammate grants. SSH keys work too: grant an `ssh-ed25519` public
   key and pass `--identity-file ~/.ssh/id_ed25519` (unencrypted keys only). CI sets
   `IKIT_AGE_IDENTITY` to a key from `ikit identity create --print-only`.
 - Only a current recipient can change the secrets or who can read them. A revoked key cannot
@@ -275,7 +280,7 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   what the target actually has.
 - `compose.yaml` holds everything except secret values; they go to `secrets.compose.yaml`. Both
   files are owner-only (0600). `$` in values is escaped, so passwords reach containers verbatim.
-- Env values come from the registry defaults, values set with `ikit svc set`, the keychain, and
+- Env values come from the registry defaults, values set with `ikit svc set`, the org's secrets, and
   `from:` references (`service:<name>.host`, `.port`, `.port.<name>`, `.env.<VAR>`, and
   `.url`, the service's first route).
 - Several workloads can share a target: each is its own Compose project with its own network.
@@ -414,12 +419,12 @@ exits 2 on drift, so cron or CI can alert; `ikit apply --force` recreates the co
 - Shell hooks run with `sh -c` in a service's container (`--service`) or on the target host in
   the compose project folder, with `IKIT_ORG`, `IKIT_WORKLOAD`, `IKIT_ENV`, `IKIT_TARGET`,
   `IKIT_PHASE` and `IKIT_RUN_ID` set.
-- HTTP hooks keep their URL (which usually carries a token) in the keychain. `{{workload}}`,
+- HTTP hooks keep their URL (which usually carries a token) in the org's secrets. `{{workload}}`,
   `{{env}}`, `{{phase}}` and friends are replaced in the body and headers; a JSON body gets
   `content-type: application/json`.
 - MCP hooks start an MCP server over stdio on the machine running ikit, call one tool and stop
   it. Placeholders are replaced in the JSON arguments' string values; the `IKIT_*` vars are set
-  in the server's environment; `--secret-env NAME` values go to the keychain (read from the same
+  in the server's environment; `--secret-env NAME` values go to the org's secrets (read from the same
   variable in your shell, or prompted for). A result with `isError` counts as a failure.
 
 SQL hooks:
@@ -461,7 +466,7 @@ See [docs/scripts.md](docs/scripts.md) for the full design and examples.
 ### ZeroTier
 
 - ikit talks to the ZeroTier Central API v2 (New Central). A `zerotier` profile holds a service
-  account's API key (keychain), the `org_id`, an optional `network_group` for new networks
+  account's API key (in the org's secrets), the `org_id`, an optional `network_group` for new networks
   (default: the org's only group, or a new `ikit` group when it has none) and an optional
   `api_url` (default `https://central.zerotier.com/api/v2`). Legacy v1 tokens are not accepted.
 - `net zt create` makes a private network with a managed route and address pool (default: the
@@ -548,9 +553,9 @@ State lives in `~/.ikit` (override with `--home` or `IKIT_HOME`). Each org is fu
 - `state.db` is copied to `state.db.bak-<version>` before each schema migration.
 - A home created before orgs existed is moved into the `default` org by `ikit init`, keeping
   the `wl` prefix, so existing names don't change.
-- Secrets (profile tokens and keys, service env vars marked `secret`) are kept in the OS keychain
-  under the service `ikit`, namespaced per org (`org/<org>/...`), or in the org's encrypted
-  `secrets/org.age` once it has one; never in `state.db` or the spec files. Enter them at a prompt, or via
+- Secrets (profile tokens and keys, service env vars marked `secret`) are kept only in the org's
+  encrypted `secrets/org.age`, namespaced per org (`org/<org>/...`); never in the OS keychain,
+  `state.db` or the spec files. Enter them at a prompt, or via
   `IKIT_SECRET_<FIELD>` for profiles and `IKIT_SECRET_<SERVICE>_<VAR>` for services.
 
 ## Layout
@@ -560,7 +565,7 @@ State lives in `~/.ikit` (override with `--home` or `IKIT_HOME`). Each org is fu
 | `ikit-core` | Domain model and validation, no I/O |
 | `ikit-state` | `StateStore` trait and the SQLite backend (sqlx, migrations in `migrations/sqlite/`) |
 | `ikit-provider` | Pure rendering of workloads to compose files, and the plan diff |
-| `ikit-app` | Use cases shared by the CLI and the MCP server; keychain access, deploys |
+| `ikit-app` | Use cases shared by the CLI and the MCP server; encrypted secrets, deploys |
 | `ikit-net` | ZeroTier Central API client and `zerotier-cli` output parsing |
 | `ikit-mcp` | MCP server (rmcp; stdio, or streamable HTTP with bearer tokens) over `ikit-app` |
 | `ikit-cli` | The `ikit` binary: clap commands, prompts, table/JSON output |

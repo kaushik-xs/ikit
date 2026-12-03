@@ -1,5 +1,5 @@
 //! Resolving a script's params from ikit's state: workloads, targets, service instances and
-//! their env (with keychain secrets).
+//! their env (with the org's secrets).
 
 use std::collections::BTreeMap;
 

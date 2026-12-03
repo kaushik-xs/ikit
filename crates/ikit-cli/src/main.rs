@@ -40,8 +40,8 @@ struct Cli {
     #[arg(long, global = true)]
     no_input: bool,
 
-    /// Private key for orgs with encrypted secrets: an age key file, or an unencrypted SSH
-    /// key with its .pub beside it (default: IKIT_AGE_IDENTITY, then the keychain).
+    /// Private key for orgs' encrypted secrets: an age key file, or an unencrypted SSH key
+    /// with its .pub beside it (default: IKIT_AGE_IDENTITY, then ~/.config/ikit/identity.txt).
     #[arg(long, global = true, env = "IKIT_IDENTITY_FILE", value_name = "FILE")]
     identity_file: Option<PathBuf>,
 
@@ -211,7 +211,7 @@ impl Ctx {
         Ok(ikit_app::App::open(&self.paths, &org, self.secrets(&org)?).await?)
     }
 
-    /// The secret store `org` uses: its encrypted file, or the keychain.
+    /// The secret store `org` uses: its encrypted file.
     pub fn secrets(&self, org: &str) -> anyhow::Result<std::sync::Arc<dyn ikit_app::SecretStore>> {
         Ok(ikit_app::org_secret_store(
             &self.paths,
@@ -273,6 +273,8 @@ async fn main() -> anyhow::Result<()> {
         interactive: !cli.no_input && std::io::stdin().is_terminal(),
         identity: ikit_app::IdentityOptions {
             file: cli.identity_file,
+            default_file: ikit_app::default_identity_file(),
+            legacy_keychain: true,
             ..Default::default()
         },
         forward,
@@ -293,6 +295,38 @@ async fn main() -> anyhow::Result<()> {
         }
         _ => None,
     };
+    // Secrets live only in the org's encrypted file: a command that changes an org still on
+    // the keychain moves them first, holding the remote lock (taken above) so two machines
+    // never each start a file. `org secrets init` does it itself, with its --recipients.
+    if let Some(org) = &org
+        && access == Access::Write
+        && !cli.command.inits_secrets()
+    {
+        let moved = ikit_app::org_secrets_migrate(
+            &ctx.paths,
+            org,
+            &ctx.identity,
+            std::sync::Arc::new(ikit_app::KeyringStore),
+            vec![],
+        )
+        .await;
+        match moved {
+            Ok(Some(r)) => warn(format!(
+                "moved org `{org}`'s {} secret(s) from the keychain into {}",
+                r.moved.len(),
+                r.file.display()
+            )),
+            Ok(None) => {}
+            Err(e) => {
+                if let Some(session) = session {
+                    let _ = session.finish().await;
+                }
+                return Err(anyhow::anyhow!(
+                    "moving org `{org}`'s secrets out of the keychain: {e}"
+                ));
+            }
+        }
+    }
     let Some(session) = session else {
         return dispatch(&ctx, cli.command).await;
     };

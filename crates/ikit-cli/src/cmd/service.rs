@@ -299,7 +299,7 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                 let mut t = table(&["ENV", "VALUE", "SOURCE"]);
                 for var in &version.spec.env {
                     let (value, source) = if service.secret_env.contains(&var.name) {
-                        ("••••••".to_owned(), "keychain")
+                        ("••••••".to_owned(), "secrets file")
                     } else if let Some(v) = service.env.get(&var.name) {
                         (v.clone(), "set")
                     } else if let Some(from) = &var.from {

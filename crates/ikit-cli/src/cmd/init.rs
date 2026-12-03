@@ -3,6 +3,21 @@ use crate::output::{Output, print_json, table};
 
 pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     let report = ikit_app::init(&ctx.paths, &ikit_app::KeyringStore).await?;
+    // The pre-org state's secrets were renamed in the keychain; move them into the `default`
+    // org's encrypted file (an org from before orgs has no remote to race with).
+    let moved = match report.legacy_secrets_renamed {
+        Some(_) => {
+            ikit_app::org_secrets_migrate(
+                &ctx.paths,
+                "default",
+                &ctx.identity,
+                std::sync::Arc::new(ikit_app::KeyringStore),
+                vec![],
+            )
+            .await?
+        }
+        None => None,
+    };
     if ctx.output == Output::Json {
         return print_json(&report);
     }
@@ -15,8 +30,12 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
             m.moved.join(", ")
         );
     }
-    if let Some(n) = report.legacy_secrets_renamed {
-        println!("Renamed {n} keychain entries into the `default` org.");
+    if let Some(r) = &moved {
+        println!(
+            "Moved {} secret(s) from the keychain into {}.",
+            r.moved.len(),
+            r.file.display()
+        );
     }
     if report.orgs.is_empty() {
         println!("No orgs yet. Create one with `ikit org create <name>`.");

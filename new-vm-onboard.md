@@ -9,11 +9,12 @@ Two machines:
 
 | Machine | Role | Needs |
 |---|---|---|
-| **Control machine** (your laptop) | Runs `ikit`. Holds org state and secrets (OS keychain) | Rust, ikit, jq, ssh, a desktop keychain |
+| **Control machine** (your laptop) | Runs `ikit`. Holds org state and its encrypted secrets file | Rust, ikit, jq, ssh |
 | **VM** (new server) | Runs containers. ikit reaches it over SSH | Docker + compose plugin, SSH, ports 80/443 open |
 
-Run ikit on the laptop, not on the VM. ikit stores secrets in the OS keychain (GNOME
-Keyring/KWallet), and a headless VM has none, so commands that write secrets fail there.
+Run ikit on the laptop, not on the VM. ikit keeps secrets in the org's encrypted
+`secrets/org.age`, decrypted with your private key in `~/.config/ikit/identity.txt` (made by
+`ikit identity create`); keep that key off servers.
 
 What gets deployed: two linked workloads per env:
 
@@ -198,7 +199,7 @@ the backend bound to the env, so a backend must be bound first.
 ```bash
 ikit profile fields aws                         # shows the accepted fields
 
-# Option A: static keys (the secret is prompted, then stored in the keychain)
+# Option A: static keys (the secret is prompted, then stored in the org's secrets file)
 ikit profile add aws regere-aws --set region=ap-south-1 --set access_key_id=AKIA... \
   --secret secret_access_key
 
@@ -328,8 +329,9 @@ or 403 means the key or IP allowlist is wrong.
 
 ## Step 10: Back up the org state (do not skip)
 
-Right now all state and every secret lives **only on your laptop** (`~/.ikit` plus the
-keychain). If the laptop dies, the generated DB passwords and keys are gone with it.
+Right now all state and every secret lives **only on your laptop** (`~/.ikit`, with the
+secrets encrypted to your key in `~/.config/ikit/identity.txt`). If the laptop dies, the
+generated DB passwords and keys are gone with it.
 
 ```bash
 ikit identity create                         # this machine's age key
@@ -371,7 +373,7 @@ postgres (`wl-regere-dev-001` and `-002`), and test a `backup restore` once.
 | Symptom | Fix |
 |---|---|
 | `target test` fails | `ssh ubuntu@<VM_IP> docker ps` must work with no password or sudo; check docker group, re-login |
-| Keychain / Secret Service error | Running ikit headless. Use the laptop, or pass `--identity-file` with an age key |
+| `this machine has no identity yet` | Run `ikit identity create`, or pass `--identity-file` with an age key |
 | Image pull `denied` | `ikit registry login ghcr.io` with a token that has `read:packages` |
 | `plan` shows a resource blocker | No backend bound for the env: `ikit res backend bind <env> aws-s3 aws-sqs` |
 | No certificate | DNS not pointing at the VM yet, or 80/443 closed. Fix it, then `ikit apply` again |

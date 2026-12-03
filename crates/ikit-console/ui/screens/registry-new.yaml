@@ -241,7 +241,7 @@ root:
                       props: { label: Env vars, description: "NAME (required) or NAME=DEFAULT (optional)." }
                       children: [ { type: ui-input, props: { bind: env, placeholder: "e.g. LOG_LEVEL=info, DATABASE_URL" } } ]
                     - type: ui-field
-                      props: { label: Secret env vars, description: "Required secrets; each workload's are kept in its keychain." }
+                      props: { label: Secret env vars, description: "Required secrets; each workload's are kept in the org's encrypted secrets file." }
                       children: [ { type: ui-input, props: { bind: secretEnv, placeholder: "e.g. API_KEY" } } ]
                     - type: ui-field
                       props: { label: Depends on, description: "SERVICE[@CONSTRAINT]: added with it to workloads." }

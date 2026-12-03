@@ -1152,7 +1152,7 @@ async fn org_secrets_revoke(State(app): State<Shared>, AxJson(b): AxJson<Json>) 
     secrets_job(&app, &b, format!("Revoke a key on {name}"), args)
 }
 
-/// Deletes this machine's keychain copies of secrets the org's file now holds
+/// Deletes keychain copies, left by an older ikit, of secrets the org's file holds
 /// (`ikit org secrets forget-keychain`).
 async fn org_secrets_forget(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
     let name = s(&b, "name");
@@ -1167,7 +1167,12 @@ async fn org_secrets_forget(State(app): State<Shared>, AxJson(b): AxJson<Json>) 
         "forget-keychain".into(),
         "--yes".into(),
     ];
-    secrets_job(&app, &b, format!("Forget keychain copies of {name}"), args)
+    secrets_job(
+        &app,
+        &b,
+        format!("Forget keychain leftovers of {name}"),
+        args,
+    )
 }
 
 /// A new key pair that ikit stores nowhere (`ikit identity create --print-only`), answered

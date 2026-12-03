@@ -1,6 +1,6 @@
 //! Credentials for private image registries (GHCR, ECR, ACR, …), used by `docker login` on
 //! the target before an apply pulls images. Passwords and tokens live in the org's secret
-//! store: the keychain, or its encrypted file once `ikit org secrets init` has run.
+//! store: its encrypted secrets file.
 
 use ikit_core::registry::RegistryLogin;
 

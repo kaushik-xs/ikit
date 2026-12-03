@@ -99,7 +99,7 @@ fragments:
       - type: ui-field
         props:
           label: "{{ needs[i].service + ' · ' + needs[i].key + (needs[i].secret ? ' (secret)' : '') }}"
-          description: "{{ needs[i].description == '' ? (needs[i].secret ? 'Kept in the keychain, never shown again.' : 'Required by the service.') : needs[i].description }}"
+          description: "{{ needs[i].description == '' ? (needs[i].secret ? 'Kept in the encrypted org secrets file, never shown again.' : 'Required by the service.') : needs[i].description }}"
         children:
           - type: ui-input
             props: { bind: "{{ slot }}", type: "{{ needs[i].secret ? 'password' : 'text' }}", placeholder: "{{ needs[i].secret ? '••••••••' : needs[i].key }}" }
@@ -194,7 +194,7 @@ root:
                             - type: if
                               props: { when: "{{ needs.length > 0 }}" }
                               children:
-                                - { type: text, props: { value: "Secrets go straight to the keychain; they aren't kept by the console or shown in the log." }, attrs: { class: mut } }
+                                - { type: text, props: { value: "Secrets go straight to the org's encrypted secrets file; they aren't kept by the console or shown in the log." }, attrs: { class: mut } }
                             - { type: include, props: { name: need-slot, with: { i: 0, slot: v0 } } }
                             - { type: include, props: { name: need-slot, with: { i: 1, slot: v1 } } }
                             - { type: include, props: { name: need-slot, with: { i: 2, slot: v2 } } }

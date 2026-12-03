@@ -33,6 +33,12 @@ pub enum Access {
 use Access::{Read, Write};
 
 impl Command {
+    /// `ikit org secrets init`, which starts the org's secrets file itself (with its
+    /// --recipients) instead of before the command.
+    pub fn inits_secrets(&self) -> bool {
+        matches!(self, Command::Org(OrgCmd::Secrets(SecretsCmd::Init { .. })))
+    }
+
     pub fn access(&self) -> Access {
         match self {
             // These run other ikit commands, each with its own session, or none at all.

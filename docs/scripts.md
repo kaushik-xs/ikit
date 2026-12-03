@@ -3,7 +3,7 @@
 The script store is an org-level library of shell, Python or SQL scripts that ikit runs against
 any workload. A script declares the env vars it reads and where each value comes from. ikit
 resolves those values from its own state at run time: targets, workloads, service instances,
-published ports and keychain secrets. Scripts therefore carry no hostnames, container names,
+published ports and the org's secrets. Scripts therefore carry no hostnames, container names,
 passwords or CSV files of their own.
 
 Typical uses:
@@ -156,7 +156,7 @@ params:
 | `service.<svc>.host` | `<svc>`, its DNS name inside the workload's networks; `<workload>-<svc>` for a service of a linked workload. |
 | `service.<svc>.internal_url` | `http://<host>:<first registry port>`. |
 | `service.<svc>.image`, `.version` | Its image and resolved version. |
-| `service.<svc>.env.<VAR>` | Its env value: registry default, instance value or keychain secret. `from:` references in the registry are not resolved, so read the underlying var. |
+| `service.<svc>.env.<VAR>` | Its env value: registry default, instance value or secret. `from:` references in the registry are not resolved, so read the underlying var. |
 | `service.<svc>.port.<port>` | The host port its container port is published on (unset if unpublished). |
 
 A `<svc>` the workload does not run is looked up in the workloads it links to (`ikit wl

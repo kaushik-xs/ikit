@@ -19,14 +19,14 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 | `org set [org] --color '#22c55e' --logo URL [--display-name]` | The org's accent color and logo in the console ("" clears) | Telling orgs apart |
 | `org list` / `show` / `use <org>` | Pick the active org | Switching context (or pass `--org` / `IKIT_ORG`) |
 | `org add-env <name>` | Add an environment name to the org | Before `wl create` in a new env |
-| `org rm` | Delete the org folder and keychain entries | Org retired. Refused while workloads exist |
+| `org rm` | Delete the org folder and its secrets | Org retired. Refused while workloads exist |
 
 ## 2. Profiles (cloud credentials)
 
 | Cmd | Use | When |
 |---|---|---|
 | `profile fields <kind>` | Shows the fields aws, azure, gcp, zerotier or k8s accept | Before `add` |
-| `profile add <kind> <name> --set k=v` | Stores creds (secrets go to the keychain) | Before storage, ZeroTier or resources |
+| `profile add <kind> <name> --set k=v` | Stores creds (secrets go to the org's encrypted `secrets/org.age`) | Before storage, ZeroTier or resources |
 | `profile set` / `list` / `show` / `rm` | Edit or inspect | Rotating keys |
 
 ## 3. Registry (the service catalog)

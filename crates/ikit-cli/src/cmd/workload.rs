@@ -242,7 +242,7 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
                 (ResourcePolicy::Refuse, "")
             };
             if ctx.confirm(
-                &format!("Remove workload {name}, its services and their keychain secrets{also}?"),
+                &format!("Remove workload {name}, its services and their secrets{also}?"),
                 yes,
             )? {
                 app.workload_remove(&name, policy).await?;

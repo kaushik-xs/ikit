@@ -9,6 +9,25 @@ use std::process::{Command, Output};
 struct Ikit {
     home: tempfile::TempDir,
     org: String,
+    /// A throwaway private key, so no test reads or moves this machine's own (the identity
+    /// file or an old keychain entry).
+    key: String,
+}
+
+/// A new private key, not stored anywhere.
+fn throwaway_key() -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_ikit"))
+        .args(["-o", "json", "identity", "create", "--print-only"])
+        .env("HOME", std::env::temp_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pair: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    pair["private"].as_str().unwrap().to_owned()
 }
 
 impl Ikit {
@@ -17,7 +36,11 @@ impl Ikit {
     fn new(tag: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let org = format!("it{tag}{}", std::process::id());
-        let ikit = Self { home, org };
+        let ikit = Self {
+            home,
+            org,
+            key: throwaway_key(),
+        };
         ikit.ok(&["init"]);
         ikit.ok(&["org", "create", &ikit.org.clone()]);
         ikit
@@ -39,6 +62,10 @@ impl Ikit {
             .args(args)
             .env_remove("IKIT_WL")
             .env_remove("IKIT_ORG")
+            .env_remove("IKIT_IDENTITY_FILE")
+            .env("IKIT_AGE_IDENTITY", &self.key)
+            // ~/.config/ikit/identity.txt is under the test's home, never the real one.
+            .env("HOME", self.home.path())
             .output()
             .unwrap()
     }

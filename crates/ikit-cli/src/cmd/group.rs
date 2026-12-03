@@ -422,7 +422,9 @@ fn collect_env(
             .unwrap_or_else(|| "required".to_owned());
         let value = if var.secret {
             Password::new(&label)
-                .with_help_message(&format!("{help} (stored in the keychain)"))
+                .with_help_message(&format!(
+                    "{help} (stored in the org's encrypted secrets file)"
+                ))
                 .with_display_mode(PasswordDisplayMode::Masked)
                 .prompt()?
         } else if !var.allowed.is_empty() {

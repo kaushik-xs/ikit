@@ -6,8 +6,12 @@
 //! orgs/<org>/secrets/org.age      {"format":1,"secrets":{"org/<org>/profile/…": "…"}}
 //! ```
 //!
-//! An org uses the file once `recipients/org.txt` exists (`ikit org secrets init`); until then
-//! it uses the OS keychain. Keys are the same as the keychain's, so callers do not change.
+//! Every org keeps its secrets here, never in the OS keychain. An org from before this
+//! (no `recipients/org.txt` yet) has its keychain secrets moved in by the first command that
+//! changes it; see [`crate::org_secrets_migrate`]. Keys are the ones the keychain used.
+//!
+//! This machine's private key lives in a file too, `~/.config/ikit/identity.txt` (mode 0600),
+//! unless `--identity-file` or `IKIT_AGE_IDENTITY` names another.
 //!
 //! An environment can have its own file for a smaller group (`ikit org secrets split prod`):
 //! `secrets/prod.age` with `recipients/prod.txt` then holds the secrets of `prod` workloads
@@ -28,7 +32,8 @@ use crate::secrets::{SecretError, SecretStore};
 
 /// The secrets file every org has; environments may add their own.
 pub const ORG_SCOPE: &str = "org";
-/// Keychain account holding this machine's private key.
+/// Keychain account where older versions kept this machine's private key; it is moved to
+/// the identity file when found.
 pub const IDENTITY_KEY: &str = "identity/default";
 /// Environment variable holding a private key (`AGE-SECRET-KEY-…`), e.g. in CI.
 pub const IDENTITY_ENV: &str = "IKIT_AGE_IDENTITY";
@@ -311,11 +316,14 @@ impl LocalIdentity {
         })
     }
 
-    /// The identity to use: `file`, else `IKIT_AGE_IDENTITY`, else the keychain's.
-    /// `None` when there is none.
+    /// The identity to use: `file`, else `IKIT_AGE_IDENTITY`, else `default_file`. When
+    /// `default_file` doesn't exist yet and `legacy` (the keychain older versions used) holds
+    /// a key, that key is written to `default_file` and, once it reads back, deleted from
+    /// `legacy`. `None` when there is none.
     pub fn resolve(
         file: Option<&Path>,
-        keychain: &dyn SecretStore,
+        default_file: Option<&Path>,
+        legacy: Option<&dyn SecretStore>,
     ) -> Result<Option<Self>, SecretError> {
         if let Some(path) = file {
             return Self::from_file(path).map(Some);
@@ -325,11 +333,79 @@ impl LocalIdentity {
                 .map(Some)
                 .map_err(|e| err(format!("{IDENTITY_ENV}: {e}")));
         }
-        match keychain.get(IDENTITY_KEY)? {
-            Some(secret) => Self::from_secret(&Zeroizing::new(secret)).map(Some),
-            None => Ok(None),
+        let Some(path) = default_file else {
+            return Ok(None);
+        };
+        if path.exists() {
+            return Self::from_file(path).map(Some);
+        }
+        let Some(legacy) = legacy else {
+            return Ok(None);
+        };
+        let Some(secret) = legacy.get(IDENTITY_KEY)?.map(Zeroizing::new) else {
+            return Ok(None);
+        };
+        let moved = Self::from_secret(&secret)?;
+        // Another process may have written the file first; whichever key is there wins.
+        let written = write_identity_file(path, &secret, false)?;
+        if written.public == moved.public {
+            legacy.delete(IDENTITY_KEY)?;
+        }
+        Ok(Some(written))
+    }
+}
+
+/// Writes `secret` (`AGE-SECRET-KEY-…`) to `path`, readable by this user only, and returns
+/// the identity the file then holds. Without `replace`, a file already there is kept and its
+/// identity returned: two processes creating one at once end up with the same key.
+pub fn write_identity_file(
+    path: &Path,
+    secret: &str,
+    replace: bool,
+) -> Result<LocalIdentity, SecretError> {
+    let identity = LocalIdentity::from_secret(secret)?;
+    let io = |e: std::io::Error| err(format!("writing {}: {e}", path.display()));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
     }
+    let text = Zeroizing::new(format!(
+        "# ikit identity: this machine's private key for orgs' secrets files. Keep it secret.\n\
+         # public key: {}\n{}\n",
+        identity.public,
+        secret.trim()
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if replace {
+        // Into a new file first, so a crash never leaves no key.
+        let tmp = path.with_extension("tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = opts.clone().create_new(true).open(&tmp).map_err(io)?;
+        f.write_all(text.as_bytes())
+            .and_then(|()| f.sync_all())
+            .map_err(io)?;
+        std::fs::rename(&tmp, path).map_err(io)?;
+    } else {
+        match opts.create_new(true).open(path) {
+            Ok(mut f) => f
+                .write_all(text.as_bytes())
+                .and_then(|()| f.sync_all())
+                .map_err(io)?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(e)),
+        }
+    }
+    LocalIdentity::from_file(path)
 }
 
 #[derive(Serialize, Deserialize)]

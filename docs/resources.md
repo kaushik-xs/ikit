@@ -338,8 +338,7 @@ service_identities  id, workload_id, service, account, profile, user_name, user_
 | `ikit res keys` | Lists the workload's identities: user, key ID, age, resources covered. |
 
 **Teams and machines.** The first apply creates the key; later applies, by anyone with access to
-the org's secrets, reuse it. If the secret is missing (a keychain org applied from another
-machine), apply creates a new key and deletes the old, so a service never has more than two.
+the org's secrets, reuse it. If the secret is missing (e.g. a secret set again by hand), apply creates a new key and deletes the old, so a service never has more than two.
 When a workload's users, policies and keys are in place, apply makes no IAM calls and rendering
 reads regions from the resources (recorded when created) or the backend's settings, so deploying
 needs no provisioning credentials; see [team.md](team.md).

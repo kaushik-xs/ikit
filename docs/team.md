@@ -21,18 +21,18 @@ refused by an older one with a message naming the version to install.
 ## Share an org (once, by its owner)
 
 ```sh
-# 1. Your key. The private half stays in the OS keychain.
+# 1. Your key. The private half goes to ~/.config/ikit/identity.txt (mode 600).
 ikit identity create
 
 # 2. A break-glass recovery key. Store the private half offline (a password manager, or
 #    printed in a safe), then delete any copy on disk.
 ikit identity create --print-only
 
-# 3. A storage whose credentials come from ~/.aws, not from ikit's keychain.
+# 3. A storage whose credentials come from ~/.aws, not from the org's secrets.
 ikit profile add aws team --set region=eu-central-1 --set aws_profile=<your ~/.aws profile>
 ikit storage add s3 --provider s3 --bucket <bucket> --prefix ikit --profile team
 
-# 4. Push the org. This also moves its keychain secrets into secrets/org.age.
+# 4. Push the org (with its encrypted secrets/org.age).
 ikit org remote set --storage s3
 ikit org secrets grant <recovery public key> --as recovery
 
@@ -196,4 +196,4 @@ If every person's key is lost:
 | `local changes … were never pushed, and … is now at generation N` | A command failed after changing your copy while someone else pushed. Look at `ikit org status`, redo the change after `ikit org pull --discard`. |
 | `your key … cannot read secrets/org.age` | Ask someone on the org to grant your key. |
 | `… was written by ikit X with a newer state schema` | Upgrade ikit. |
-| `profile aws/… keeps its keys in the keychain` | The remote must be reachable without the org's secrets: use an `aws` profile with `aws_profile`. |
+| `profile aws/… keeps its keys in the org's secrets file` | The remote must be reachable without the org's secrets: use an `aws` profile with `aws_profile`. |

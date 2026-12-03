@@ -205,6 +205,92 @@ async fn init_moves_keychain_secrets_and_the_org_switches_stores() {
     assert!(keychain.get(key).unwrap().is_none());
 }
 
+#[tokio::test]
+async fn migrate_moves_keychain_secrets_verifies_and_empties_the_keychain() {
+    let (dir, app, keychain) = crate::testing::app().await;
+    app.profile_add(crate::AddProfile {
+        kind: ikit_core::ProfileKind::Zerotier,
+        name: "zt".into(),
+        values: [
+            ("org_id".to_owned(), "o".to_owned()),
+            ("api_token".to_owned(), "tok".to_owned()),
+        ]
+        .into(),
+    })
+    .await
+    .unwrap();
+    let key = "org/acme/profile/zerotier/zt";
+    let paths = app.paths().clone();
+    drop(app);
+
+    // Not moved yet: the org's store refuses rather than reading the keychain.
+    let identity = crate::IdentityOptions {
+        default_file: Some(dir.path().join("config/identity.txt")),
+        ..Default::default()
+    };
+    let before = crate::org_secret_store(&paths, "acme", &identity).unwrap();
+    assert!(
+        before
+            .get(key)
+            .unwrap_err()
+            .to_string()
+            .contains("secrets init")
+    );
+
+    // No identity yet: one is made in the identity file.
+    let legacy: Arc<dyn SecretStore> = keychain.clone();
+    let report = crate::org_secrets_migrate(&paths, "acme", &identity, legacy.clone(), vec![])
+        .await
+        .unwrap()
+        .expect("moved");
+    assert_eq!(report.moved, [key]);
+    assert!(keychain.get(key).unwrap().is_none(), "keychain emptied");
+    let me = identity.resolve().unwrap().expect("identity file");
+    assert_eq!(report.recipients[0].key, me.public);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join("config/identity.txt"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    let store = crate::org_secret_store(&paths, "acme", &identity).unwrap();
+    assert!(store.get(key).unwrap().unwrap().contains("tok"));
+    assert!(
+        crate::org_secrets_migrate(&paths, "acme", &identity, legacy, vec![])
+            .await
+            .unwrap()
+            .is_none(),
+        "once"
+    );
+}
+
+#[test]
+fn a_keychain_identity_moves_to_the_identity_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("identity.txt");
+    let keychain = crate::MemorySecretStore::default();
+    let (secret, id) = LocalIdentity::generate();
+    keychain.set(IDENTITY_KEY, &secret).unwrap();
+
+    let found = LocalIdentity::resolve(None, Some(&file), Some(&keychain))
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.public, id.public);
+    assert!(keychain.get(IDENTITY_KEY).unwrap().is_none());
+    assert_eq!(LocalIdentity::from_file(&file).unwrap().public, id.public);
+
+    // A file already there wins over a key written after it.
+    let (other, _) = LocalIdentity::generate();
+    let kept = write_identity_file(&file, &other, false).unwrap();
+    assert_eq!(kept.public, id.public);
+    let replaced = write_identity_file(&file, &other, true).unwrap();
+    assert_ne!(replaced.public, id.public);
+}
+
 const PROD: &str = "org/acme/workload/wl-acme-prod-001/db";
 const DEV: &str = "org/acme/workload/wl-acme-dev-001/db";
 const HOOK: &str = "org/acme/hook/wl-acme-prod-001/notify";

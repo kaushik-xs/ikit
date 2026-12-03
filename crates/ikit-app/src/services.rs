@@ -244,9 +244,8 @@ impl App {
                 "stored secrets of `{name}` in {workload}; set them with `ikit svc set {name} --secret {key}`"
             ))
         })?;
-        let values: BTreeMap<String, String> = serde_json::from_str(&json).map_err(|e| {
-            AppError::Invalid(format!("keychain entry {store_key} is not valid JSON: {e}"))
-        })?;
+        let values: BTreeMap<String, String> = serde_json::from_str(&json)
+            .map_err(|e| AppError::Invalid(format!("secret {store_key} is not valid JSON: {e}")))?;
         values.get(key).cloned().ok_or_else(|| {
             AppError::NotFound(format!(
                 "a value for `{key}` of `{name}`; set it with `ikit svc set {name} --secret {key}`"
@@ -394,7 +393,7 @@ impl App {
         // The stored values must still fit the new version's env schema.
         let mut env = service.env.clone();
         for key in &service.secret_env {
-            env.insert(key.clone(), "<keychain>".to_owned());
+            env.insert(key.clone(), "<secret>".to_owned());
         }
         if let Some(unknown) = unknown_env(&version.spec, &env) {
             return Err(AppError::Invalid(format!(
@@ -426,7 +425,7 @@ impl App {
         let mut secrets: BTreeMap<String, String> = if generates_new {
             match self.secrets.get(&key)? {
                 Some(json) => serde_json::from_str(&json).map_err(|e| {
-                    AppError::Invalid(format!("keychain entry {key} is not valid JSON: {e}"))
+                    AppError::Invalid(format!("secret {key} is not valid JSON: {e}"))
                 })?,
                 None => BTreeMap::new(),
             }
@@ -545,7 +544,7 @@ impl App {
         let mut secrets: Option<BTreeMap<String, String>> = if touches_secrets || generates_new {
             Some(match self.secrets.get(&key)? {
                 Some(json) => serde_json::from_str(&json).map_err(|e| {
-                    AppError::Invalid(format!("keychain entry {key} is not valid JSON: {e}"))
+                    AppError::Invalid(format!("secret {key} is not valid JSON: {e}"))
                 })?,
                 None => BTreeMap::new(),
             })
@@ -600,7 +599,7 @@ impl App {
                 let stand_in = spec
                     .env_var(k)
                     .and_then(|v| v.allowed.first().cloned())
-                    .unwrap_or_else(|| "<keychain>".to_owned());
+                    .unwrap_or_else(|| "<secret>".to_owned());
                 (k.clone(), stand_in)
             })),
         }
@@ -831,7 +830,7 @@ impl App {
             if let Some(json) = self.secrets.get(&key)? {
                 let secrets: BTreeMap<String, String> =
                     serde_json::from_str(&json).map_err(|e| {
-                        AppError::Invalid(format!("keychain entry {key} is not valid JSON: {e}"))
+                        AppError::Invalid(format!("secret {key} is not valid JSON: {e}"))
                     })?;
                 env.extend(secrets);
             }

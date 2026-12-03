@@ -600,12 +600,12 @@ impl App {
                 let key = self.service_secret_key(workload, &instance.name);
                 let json = self.secrets.get(&key)?.ok_or_else(|| {
                     AppError::Invalid(format!(
-                        "keychain entry {key} is missing; set the secrets again with `ikit svc set {} --secret ... --wl {workload}`",
+                        "secret {key} is missing; set the secrets again with `ikit svc set {} --secret ... --wl {workload}`",
                         instance.name
                     ))
                 })?;
                 serde_json::from_str(&json).map_err(|e| {
-                    AppError::Invalid(format!("keychain entry {key} is not valid JSON: {e}"))
+                    AppError::Invalid(format!("secret {key} is not valid JSON: {e}"))
                 })?
             };
             let spec = specs.remove(&instance.version_id).unwrap_or_default();

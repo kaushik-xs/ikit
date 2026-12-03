@@ -91,7 +91,7 @@ Keep the org's secrets in an encrypted file that travels with its state, readabl
 
 #### `ikit org secrets init`
 
-Move the org's secrets from the keychain into secrets/org.age, readable by this machine's key and any --recipient. Keychain copies stay until `forget-keychain`
+Start the org's encrypted secrets file, secrets/org.age, readable by this machine's key (created if needed) and any --recipient, moving in what older versions kept in the keychain (deleted from it once read back). Any command that changes an org does this too; run it first to add --recipients such as a recovery key
 
 - `--recipient` Another public key that can read the secrets, e.g. a recovery key (repeatable)
 
@@ -137,7 +137,7 @@ Fail if a secrets file has no recovery key or too few people to read it
 
 #### `ikit org secrets forget-keychain`
 
-Delete the keychain copies of secrets the encrypted file now holds
+Delete keychain copies, left by older versions, of secrets the encrypted file holds
 
 - `-y`, `--yes`
 
@@ -193,7 +193,7 @@ This machine's key for reading orgs' encrypted secrets
 
 ### `ikit identity create`
 
-Create this machine's key pair; the private key stays in the keychain. Share the printed public key so a teammate can grant it an org's secrets
+Create this machine's key pair; the private key goes in ~/.config/ikit/identity.txt (readable by you only). Share the printed public key so a teammate can grant it an org's secrets
 
 - `--replace` Replace the existing key. Orgs granted the old key must grant the new one
 - `--print-only` Print a new key pair without storing it: for a recovery key kept offline, or a CI key (set its private key as IKIT_AGE_IDENTITY)

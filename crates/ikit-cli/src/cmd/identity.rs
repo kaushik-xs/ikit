@@ -1,5 +1,4 @@
 use clap::Subcommand;
-use ikit_app::KeyringStore;
 use serde::Serialize;
 
 use crate::Ctx;
@@ -7,8 +6,9 @@ use crate::output::{Output, print_json};
 
 #[derive(Debug, Subcommand)]
 pub enum IdentityCmd {
-    /// Create this machine's key pair; the private key stays in the keychain. Share the
-    /// printed public key so a teammate can grant it an org's secrets.
+    /// Create this machine's key pair; the private key goes in ~/.config/ikit/identity.txt
+    /// (readable by you only). Share the printed public key so a teammate can grant it an
+    /// org's secrets.
     Create {
         /// Replace the existing key. Orgs granted the old key must grant the new one.
         #[arg(long)]
@@ -62,7 +62,7 @@ pub async fn run(ctx: &Ctx, cmd: IdentityCmd) -> anyhow::Result<()> {
                     return Ok(());
                 }
             }
-            let public = ikit_app::identity_create(&KeyringStore, replace)?;
+            let public = ikit_app::identity_create(&ctx.identity, replace)?;
             if ctx.output == Output::Json {
                 return print_json(&KeyPair {
                     public,
@@ -70,9 +70,15 @@ pub async fn run(ctx: &Ctx, cmd: IdentityCmd) -> anyhow::Result<()> {
                 });
             }
             println!("{public}");
+            let file = ctx
+                .identity
+                .default_file
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
             eprintln!(
-                "Created this machine's key (private half in the keychain). Send the public key \
-                 above to a teammate to run `ikit org secrets grant <key> --as <you>`."
+                "Created this machine's key (private half in {file}). Send the public key above \
+                 to a teammate to run `ikit org secrets grant <key> --as <you>`."
             );
         }
         IdentityCmd::Show => {

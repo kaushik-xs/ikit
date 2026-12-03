@@ -746,7 +746,7 @@ impl App {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| {
                 format!(
-                    "the keychain has no URL for hook `{}`; add the hook again",
+                    "the org's secrets have no URL for hook `{}`; add the hook again",
                     hook.name
                 )
             })?;
@@ -813,11 +813,11 @@ impl App {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| {
                     format!(
-                        "the keychain has no secrets for hook `{}`; add the hook again",
+                        "the org's secrets have none for hook `{}`; add the hook again",
                         hook.name
                     )
                 })?;
-            serde_json::from_str(&json).map_err(|e| format!("bad keychain entry: {e}"))?
+            serde_json::from_str(&json).map_err(|e| format!("bad secret: {e}"))?
         };
         let program = &action.command[0];
         let mut cmd = tokio::process::Command::new(program);

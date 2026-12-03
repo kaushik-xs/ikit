@@ -67,9 +67,9 @@ pub use mcp_config::McpConfig;
 pub use mcp_tokens::{McpToken, mcp_token_verify};
 pub use org_secrets::{
     IDENTITY_ENV, IdentityOptions, SecretsCheck, SecretsInfo, SecretsInitReport, SecretsRecipient,
-    SecretsScope, identity_create, identity_generate, identity_public, org_secret_store,
-    org_uses_secrets_file, secrets_check, secrets_grant, secrets_info, secrets_merge,
-    secrets_revoke, secrets_split,
+    SecretsScope, default_identity_file, identity_create, identity_generate, identity_public,
+    org_secret_store, org_secrets_migrate, org_uses_secrets_file, secrets_check, secrets_grant,
+    secrets_info, secrets_merge, secrets_revoke, secrets_split,
 };
 pub use orgs::{
     NewOrg, OrgChanges, OrgSummary, find_org_for_workload, org_add_env, org_config, org_create,

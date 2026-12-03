@@ -198,8 +198,9 @@ pub async fn org_edit(name: &str) -> Result<Json> {
     }))
 }
 
-/// Where an org keeps its secrets: this machine's keychain, or the age-encrypted files in its
-/// folder (`ikit org secrets list`), and who can read each file.
+/// Where an org keeps its secrets (`ikit org secrets list`): the age-encrypted files in its
+/// folder, or still this machine's keychain (an org from an older ikit, not yet moved), and
+/// who can read each file.
 pub async fn org_secrets(name: &str) -> Result<Json> {
     let info = ik(&["--org", name, "org", "secrets", "list"]).await?;
     let me = st(&info["me"]);
@@ -1512,7 +1513,7 @@ pub async fn delete(kind: &str, org: &str, wl: &str, name: &str, version: &str) 
             );
             (
                 format!("Delete org {name}"),
-                "Deletes the org's folder: its state, registry, targets, scripts and profiles, and its secrets (in the keychain or its encrypted files).".to_string(),
+                "Deletes the org's folder: its state, registry, targets, scripts and profiles, and its secrets (its encrypted files, and any keychain leftovers).".to_string(),
                 "/orgs".to_string(),
             )
         }

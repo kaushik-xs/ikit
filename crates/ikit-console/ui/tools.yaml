@@ -628,7 +628,7 @@ sections:
     title: Profiles
     group: Settings
     scope: org
-    hint: Provider credentials (aws, azure, gcp, zerotier, k8s) other parts refer to. Secret fields go to the keychain.
+    hint: Provider credentials (aws, azure, gcp, zerotier, k8s) other parts refer to. Secret fields go to the org's encrypted secrets file.
     list: [profile, list]
     rows: array
     key: name
@@ -687,7 +687,7 @@ sections:
       - { id: split, label: Give an env its own file…, args: [org, secrets, split, "{env}", "--recipient*={recipients}"], inputs: [{ name: env, label: Env, kind: select, source: envs, required: true }, { name: recipients, label: Readers, kind: lines }] }
       - { id: merge, label: Merge an env's file back…, args: [org, secrets, merge, "{env}", -y], inputs: [{ name: env, label: Env, kind: select, source: envs, required: true }], confirm: "Move {env}'s secrets back into the org file?" }
       - { id: check, label: Check readers, args: [org, secrets, check, "--min-people={min}"], inputs: [{ name: min, label: People per file, kind: number, default: "2" }] }
-      - { id: forget, label: Forget keychain copies…, danger: true, args: [org, secrets, forget-keychain, -y], confirm: "Delete the keychain copies of secrets the encrypted file holds?" }
+      - { id: forget, label: Forget keychain leftovers…, danger: true, args: [org, secrets, forget-keychain, -y], confirm: "Delete keychain copies, left by an older ikit, of secrets the encrypted file holds?" }
       - { id: remote-show, label: Remote state, args: [org, remote, show] }
       - { id: remote-set, label: Keep state remotely…, args: [org, remote, set, "--storage={storage}", "--aws-profile={aws}", "--region={region}"], inputs: [{ name: storage, label: Storage, kind: select, source: storages, required: true }, { name: aws, label: AWS profile (~/.aws) }, { name: region, label: Region }] }
       - { id: remote-rm, label: Make it local-only…, danger: true, args: [org, remote, rm, -y], confirm: "Make {org} local-only? The remote state is left as it is." }

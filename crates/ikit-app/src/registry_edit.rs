@@ -283,7 +283,7 @@ impl App {
             };
             let mut env = instance.env.clone();
             for key in &instance.secret_env {
-                env.insert(key.clone(), "<keychain>".to_owned());
+                env.insert(key.clone(), "<secret>".to_owned());
             }
             let label = format!("{}/{}", usage.workload, usage.service);
             if let Err(e) = split_env(&usage.service, &spec, env) {
