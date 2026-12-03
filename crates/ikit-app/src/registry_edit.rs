@@ -763,15 +763,16 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "redis".into(),
             constraint: "=99.2.0".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::from([("A".to_owned(), "set".to_owned())]),
+            backends: Vec::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         let remove = VersionChanges {
