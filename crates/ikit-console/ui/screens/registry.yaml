@@ -1,9 +1,15 @@
 # The org's service catalog, and importing one.
 # Data: org, orgOptions, services [{ name, displayName, category, description, version, image,
-#       pinned, versions, tags }], registryFile, scriptsDir (defaults from deploy/regere).
+#       pinned, versions, tags }], registryFile, scriptsDir (defaults from deploy/regere),
+#       ghcrExpected (the org has a ghcr.io login or image: show the GHCR card).
+# Loaded after the page from /api/registry/ghcr (`ikit registry ghcr`): gh { shown, username,
+#       owners, problems, packages [{ image, owner, name, visibility, updated, inCatalog,
+#       service, github, add }] }.
 version: 1
 state:
   pickOrg: "{{ org }}"
+  gh: null
+  ghStatus: ''
 root:
   type: stack
   props: { gap: 16 }
@@ -58,7 +64,7 @@ root:
                   children: [ { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
                 - type: ui-data-table-column
                   props: { field: pinned, label: Image tag, filter: select }
-                  children: [ { type: ui-status-badge, props: { status: "{{ row.pinned }}", tones: { Pinned: success, "Moving tag": warning } } } ]
+                  children: [ { type: ui-status-badge, props: { status: "{{ row.pinned }}", tones: { Pinned: success, "Not pinned": neutral, "Moving tag": warning } } } ]
                 - { type: ui-data-table-column, props: { field: versions, label: Versions, align: right, hidden: true } }
                 - type: ui-data-table-column
                   props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
@@ -71,3 +77,84 @@ root:
                         - { type: ui-menu-separator }
                         - { type: ui-menu-item, props: { label: "Delete version {{ row.version }}…", variant: destructive, href: "/delete?kind=version&org={{ org }}&name={{ row.name }}&version={{ row.version }}" } }
                         - { type: ui-menu-item, props: { label: Delete service…, variant: destructive, href: "/delete?kind=registry&org={{ org }}&name={{ row.name }}" } }
+
+    # GHCR packages the org's ghcr.io login can see, private ones included. They load after
+    # the page (GitHub can take a few seconds), once.
+    - type: if
+      props: { when: "{{ ghcrExpected }}" }
+      children:
+        - type: ui-card
+          props:
+            title: Packages on ghcr.io
+            description: "{{ gh == null ? 'Private ones included.' : (gh.username ? 'What the ghcr.io login (' + gh.username + ') can see, private ones included, for ' + gh.owners + '.' : 'Log in to ghcr.io to see your private packages.') }}"
+          children:
+            - type: ui-live-data
+              props: { url: /api/registry/ghcr, params: { org: "{{ org }}" }, into: gh, every: 3600000, paused: "{{ gh != null }}", status: ghStatus }
+            - type: if
+              props: { when: "{{ gh == null && ghStatus != 'error' }}" }
+              children: [ { type: text, props: { value: "Checking ghcr.io…" }, attrs: { class: mut } } ]
+            - type: if
+              props: { when: "{{ gh == null && ghStatus == 'error' }}" }
+              children: [ { type: ui-alert, props: { variant: destructive, title: "Couldn't list the ghcr.io packages", description: Reload the page to try again. } } ]
+            - type: if
+              props: { when: "{{ gh != null }}" }
+              children:
+                - type: stack
+                  props: { gap: 12 }
+                  children:
+                    - type: list
+                      props: { items: "{{ gh.problems }}", as: p }
+                      children:
+                        - { type: ui-alert, props: { variant: destructive, title: "{{ p }}" } }
+                    - type: if
+                      props: { when: "{{ !gh.username }}" }
+                      children:
+                        - { type: ui-button, props: { label: Log in to ghcr.io, variant: outline, href: "/manage/logins?org={{ org }}" } }
+                    - type: if
+                      props: { when: "{{ gh.username && gh.packages.length == 0 && gh.problems.length == 0 }}" }
+                      children:
+                        - { type: ui-empty, props: { illustration: no-results, title: No container packages, description: "Packages you push to ghcr.io show up here." } }
+                    - type: if
+                      props: { when: "{{ gh.packages.length > 0 }}" }
+                      children:
+                        - type: ui-data-table
+                          props: { rows: "{{ gh.packages }}", rowKey: image, search: Search packages, pageSize: 25, emptyText: "No packages match." }
+                          children:
+                            - type: ui-data-table-column
+                              props: { field: image, label: Package }
+                              children:
+                                - type: stack
+                                  props: { gap: 0 }
+                                  children:
+                                    - { type: text, props: { value: "{{ row.name }}" }, style: { font-weight: 500 } }
+                                    - { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12, color: $color.muted } }
+                            - { type: ui-data-table-column, props: { field: owner, label: Owner, filter: select } }
+                            - type: ui-data-table-column
+                              props: { field: visibility, label: Visibility, filter: select }
+                              children: [ { type: ui-status-badge, props: { status: "{{ row.visibility }}", tones: { Private: warning, Internal: neutral, Public: success } } } ]
+                            - { type: ui-data-table-column, props: { field: updated, label: Updated } }
+                            - type: ui-data-table-column
+                              props: { field: inCatalog, label: Catalog, filter: select }
+                              children:
+                                - type: if
+                                  props: { when: "{{ row.service != '' }}" }
+                                  children:
+                                    - { type: element, props: { tag: a }, attrs: { href: "/registry/edit?org={{ org }}&name={{ row.service }}" }, style: { color: inherit }, children: [ { type: ui-status-badge, props: { status: "{{ row.inCatalog }}", tones: { "In catalog": success } } } ] }
+                                - type: if
+                                  props: { when: "{{ row.service == '' }}" }
+                                  children: [ { type: ui-status-badge, props: { status: "{{ row.inCatalog }}", tones: { "Not yet": neutral } } } ]
+                            - type: ui-data-table-column
+                              props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                              children:
+                                - type: ui-dropdown-menu
+                                  props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                                  children:
+                                    - type: if
+                                      props: { when: "{{ row.service == '' }}" }
+                                      children: [ { type: ui-menu-item, props: { label: "Add to catalog…", href: "{{ row.add }}" } } ]
+                                    - type: if
+                                      props: { when: "{{ row.service != '' }}" }
+                                      children: [ { type: ui-menu-item, props: { label: "Edit {{ row.service }}…", href: "/registry/edit?org={{ org }}&name={{ row.service }}" } } ]
+                                    - type: if
+                                      props: { when: "{{ row.github != '' }}" }
+                                      children: [ { type: ui-menu-item, props: { label: Open on GitHub, href: "{{ row.github }}" } } ]

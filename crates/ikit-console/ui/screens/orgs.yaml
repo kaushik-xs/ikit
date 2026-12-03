@@ -32,7 +32,7 @@ root:
                       style: { display: flex, align-items: center, gap: 10 }
                       children:
                         - type: element
-                          attrs: { class: k-ico }
+                          class: [k-ico]
                           style: { background: "{{ row.color == '' ? '#0b2236' : row.color }}" }
                           children:
                             - type: if
@@ -59,6 +59,7 @@ root:
                               - { action: submit, endpoint: /api/orgs/use, body: { name: "{{ row.name }}" }, into: resp }
                               - { action: navigate, url: "{{ resp.ok ? '/orgs' : '#notice' }}" }
                         - { type: ui-menu-item, props: { label: "Edit name, color and logo…", href: "/orgs/edit?name={{ row.name }}" } }
+                        - { type: ui-menu-item, props: { label: Secrets, href: "/orgs/secrets?name={{ row.name }}" } }
                         - { type: ui-menu-item, props: { label: Targets, href: "/targets?org={{ row.name }}" } }
                         - { type: ui-menu-item, props: { label: Registry, href: "/registry?org={{ row.name }}" } }
                         - { type: ui-menu-separator }

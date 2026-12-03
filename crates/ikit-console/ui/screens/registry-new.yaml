@@ -6,18 +6,19 @@
 #  2. Check the details and what it needs (ports, env, dependencies: comma separated lists),
 #     then add it. Anything richer (healthchecks, volumes, resources) goes through Import.
 # Data: org, orgOptions, catalog [{ image, name, title, description, category, logo, glyph,
-# badge, stars, existing }], catalogError, existing (registry names), searchCategoryOptions,
+# badge, stars, existing }], catalogError, existing (registry names), prefill { repo, name } (an
+# image to start from, e.g. from the Services page's GHCR card), searchCategoryOptions,
 # categoryOptions, crumbs.
 version: 1
 state:
   q: ''
   searchCat: data
   found: null
-  repo: ''
+  repo: "{{ prefill.repo }}"
   tags: null
   loadingTags: false
   tag: ''
-  name: ''
+  name: "{{ prefill.name }}"
   category: app
   version: ''
   image: ''
@@ -80,7 +81,8 @@ fragments:
         children:
           - type: element
             props: { tag: a }
-            attrs: { class: k-opt, href: "/registry/edit?org={{ org }}&name={{ c.name }}", title: "Already in the registry: add a version from its page" }
+            class: [k-opt]
+            attrs: { href: "/registry/edit?org={{ org }}&name={{ c.name }}", title: "Already in the registry: add a version from its page" }
             style: { opacity: 0.6, text-decoration: none }
             children:
               - type: element
@@ -171,7 +173,7 @@ root:
                       props: { gap: 2 }
                       children:
                         - { type: text, props: { value: "{{ name == '' ? 'New service' : name }}", tag: b } }
-                        - { type: text, props: { value: "{{ repo == '' ? 'Pick or type an image above' : repo }}" }, attrs: { class: mut }, style: { font-family: "ui-monospace, monospace", font-size: 12 } }
+                        - { type: text, props: { value: "{{ repo == '' ? 'Pick or type an image above' : repo }}" }, class: [mut], style: { font-family: "ui-monospace, monospace", font-size: 12 } }
                 - type: if
                   props: { when: "{{ loadingTags }}" }
                   children: [ { type: text, props: { value: "Listing its versions… (a few seconds for images with many tags)" }, attrs: { class: mut } } ]

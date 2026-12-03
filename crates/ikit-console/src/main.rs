@@ -1005,6 +1005,181 @@ async fn org_update(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
     started(id)
 }
 
+async fn org_secrets_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let name = q.get("name").map(String::as_str).unwrap_or("");
+    if !name_ok(name) {
+        return lost(&app, "There's no such org.").await;
+    }
+    let mut d = pages::org_secrets(name).await;
+    if let Ok(Json::Object(m)) = &mut d {
+        m.insert("org".into(), json!(name));
+    }
+    page(&app, "org-secrets", "orgs", &format!("Secrets of {name}"), d).await
+}
+
+/// A public key someone pasted: `age1…` or `ssh-ed25519 AAAA…` (a trailing SSH comment is
+/// fine). Labels go in their own field, so `#` is refused.
+fn public_key_ok(k: &str) -> bool {
+    let k = k.trim();
+    k.len() <= 1000
+        && text_ok(k)
+        && !k.contains('#')
+        && ((k.starts_with("age1") && k.chars().all(|c| c.is_ascii_alphanumeric()))
+            || k.starts_with("ssh-ed25519 ")
+            || k.starts_with("ssh-rsa "))
+}
+
+/// A recipient's label: who the key belongs to, e.g. alice@rg2k or recovery.
+fn key_label_ok(l: &str) -> bool {
+    l.len() <= 64 && text_ok(l) && !l.contains('#')
+}
+
+/// Runs an org-secrets change as a job, then links back to the org's Secrets page.
+fn secrets_job(app: &App, b: &Json, title: String, args: Vec<String>) -> Response {
+    let name = s(b, "name");
+    let id = app.jobs.start(
+        request_key(&("org-secrets", b)),
+        &title,
+        "org",
+        &["Save"],
+        move |ctx| async move {
+            ctx.step("Save");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            ctx.link("Secrets", format!("/orgs/secrets?name={name}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+/// Moves an org's secrets from the keychain into `secrets/org.age` (`ikit org secrets init`),
+/// readable by this machine's key and, when given, a recovery key.
+async fn org_secrets_init(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (name, recovery, label) = (s(&b, "name"), s(&b, "recovery"), s(&b, "recoveryLabel"));
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    let mut args: Vec<String> = vec![
+        "--org".into(),
+        name.clone(),
+        "org".into(),
+        "secrets".into(),
+        "init".into(),
+    ];
+    let recovery = recovery.trim();
+    if !recovery.is_empty() {
+        if !public_key_ok(recovery) {
+            return bad("the recovery key must be a public key: age1… or ssh-ed25519 …");
+        }
+        let label = if label.trim().is_empty() {
+            "recovery"
+        } else {
+            label.trim()
+        };
+        if !key_label_ok(label) {
+            return bad("the label is too long or has a # or line break");
+        }
+        args.push(format!("--recipient={recovery} # {label}"));
+    }
+    secrets_job(&app, &b, format!("Encrypt secrets of {name}"), args)
+}
+
+/// Lets a public key read the org's secrets, or one environment's (`ikit org secrets grant`).
+async fn org_secrets_grant(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (name, key, label, env) = (s(&b, "name"), s(&b, "key"), s(&b, "label"), s(&b, "env"));
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    if !public_key_ok(&key) {
+        return bad("paste a public key: age1… or ssh-ed25519 …");
+    }
+    if label.trim().is_empty() || !key_label_ok(label.trim()) {
+        return bad("say whose key it is, e.g. alice@rg2k, recovery or ci-deploy");
+    }
+    if !env.is_empty() && !name_ok(&env) {
+        return bad("no such environment");
+    }
+    let mut args: Vec<String> = vec![
+        "--org".into(),
+        name.clone(),
+        "org".into(),
+        "secrets".into(),
+        "grant".into(),
+        format!("--as={}", label.trim()),
+    ];
+    if !env.is_empty() {
+        args.push(format!("--env={env}"));
+    }
+    args.extend(["--".into(), key.trim().to_string()]);
+    secrets_job(&app, &b, format!("Grant a key on {name}"), args)
+}
+
+/// Stops a key reading the org's secrets, or one environment's (`ikit org secrets revoke`).
+async fn org_secrets_revoke(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (name, key, env) = (s(&b, "name"), s(&b, "key"), s(&b, "env"));
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    if !public_key_ok(&key) {
+        return bad("no such key");
+    }
+    if !env.is_empty() && !name_ok(&env) {
+        return bad("no such environment");
+    }
+    let mut args: Vec<String> = vec![
+        "--org".into(),
+        name.clone(),
+        "org".into(),
+        "secrets".into(),
+        "revoke".into(),
+        "--yes".into(),
+    ];
+    if !env.is_empty() {
+        args.push(format!("--env={env}"));
+    }
+    args.extend(["--".into(), key.trim().to_string()]);
+    secrets_job(&app, &b, format!("Revoke a key on {name}"), args)
+}
+
+/// Deletes this machine's keychain copies of secrets the org's file now holds
+/// (`ikit org secrets forget-keychain`).
+async fn org_secrets_forget(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let name = s(&b, "name");
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    let args: Vec<String> = vec![
+        "--org".into(),
+        name.clone(),
+        "org".into(),
+        "secrets".into(),
+        "forget-keychain".into(),
+        "--yes".into(),
+    ];
+    secrets_job(&app, &b, format!("Forget keychain copies of {name}"), args)
+}
+
+/// A new key pair that ikit stores nowhere (`ikit identity create --print-only`), answered
+/// straight to the page and never put in a job log: the private key is shown once.
+async fn identity_keypair() -> Response {
+    let args: Vec<String> = ["identity", "create", "--print-only", "-o", "json"]
+        .map(String::from)
+        .to_vec();
+    match ikit::stream(&args, &[], |_, _| {}).await {
+        Ok(out) if out.ok => match serde_json::from_str::<Json>(&out.stdout) {
+            Ok(k) => AxJson(json!({ "ok": true, "public": k["public"], "private": k["private"] }))
+                .into_response(),
+            Err(e) => bad(format!("ikit's answer wasn't JSON: {e}")),
+        },
+        Ok(out) => bad(ikit::last_lines(&out.stderr, 3)),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
 async fn org_use(AxJson(b): AxJson<Json>) -> Response {
     let name = s(&b, "name");
     if !name_ok(&name) {
@@ -2165,6 +2340,16 @@ async fn catalog_api(Query(q): Query<HashMap<String, String>>) -> Response {
     }
 }
 
+/// The Services page's GHCR card (`ikit registry ghcr`), loaded after the page because it
+/// asks GitHub.
+async fn registry_ghcr_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    AxJson(pages::ghcr_rows(&org).await).into_response()
+}
+
 /// The version tags of an image (`ikit registry tags`), as options whose value is
 /// `<version> <image>`.
 async fn catalog_tags_api(Query(q): Query<HashMap<String, String>>) -> Response {
@@ -2250,7 +2435,18 @@ async fn registry_new_page(
     State(app): State<Shared>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let d = pages::registry_new(q.get("org").map(String::as_str)).await;
+    // From the Services page's GHCR card: the image (and a name) to start from.
+    let image = q
+        .get("image")
+        .map(String::as_str)
+        .filter(|i| image_ok(i))
+        .unwrap_or("");
+    let name = q
+        .get("name")
+        .map(String::as_str)
+        .filter(|n| name_ok(n))
+        .unwrap_or("");
+    let d = pages::registry_new(q.get("org").map(String::as_str), image, name).await;
     page(&app, "registry-new", "registry", "Add a service", d).await
 }
 
@@ -2827,11 +3023,18 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/secrets/new", get(secret_new))
         .route("/orgs/edit", get(org_edit_page))
         .route("/api/orgs/edit", post(org_update))
+        .route("/orgs/secrets", get(org_secrets_page))
+        .route("/api/orgs/secrets/init", post(org_secrets_init))
+        .route("/api/orgs/secrets/grant", post(org_secrets_grant))
+        .route("/api/orgs/secrets/revoke", post(org_secrets_revoke))
+        .route("/api/orgs/secrets/forget", post(org_secrets_forget))
+        .route("/api/identity/keypair", post(identity_keypair))
         .route("/registry/new", get(registry_new_page))
         .route("/registry/edit", get(registry_edit_page))
         .route("/api/registry", post(registry_create))
         .route("/api/catalog", get(catalog_api))
         .route("/api/catalog/tags", get(catalog_tags_api))
+        .route("/api/registry/ghcr", get(registry_ghcr_api))
         .route("/api/registry/edit", post(registry_update))
         .route("/api/registry/versions", post(registry_version_add))
         .route("/api/registry/sync", post(registry_sync_add))

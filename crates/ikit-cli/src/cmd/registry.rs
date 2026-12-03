@@ -112,7 +112,11 @@ pub enum RegistryCmd {
     },
     /// List stored registry logins.
     Logins,
-    /// Remove a registry login and its keychain entry.
+    /// List the container packages on GHCR that the ghcr.io login can see, private ones
+    /// included: its user's, and those of every owner of a GHCR image in the registry.
+    /// Needs a classic token with read:packages (`ikit registry login ghcr.io`).
+    Ghcr,
+    /// Remove a registry login and its stored password.
     Logout { host: String },
 }
 
@@ -780,6 +784,39 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 ]);
             }
             println!("{t}");
+        }
+        RegistryCmd::Ghcr => {
+            let report = app.ghcr_packages().await?;
+            if ctx.output == Output::Json {
+                return print_json(&report);
+            }
+            for p in &report.problems {
+                eprintln!("warning: {p}");
+            }
+            if report.packages.is_empty() {
+                if report.problems.is_empty() {
+                    println!(
+                        "No GHCR packages. Log in with `ikit registry login ghcr.io` to see yours."
+                    );
+                }
+                return Ok(());
+            }
+            let mut t = table(&["IMAGE", "VISIBILITY", "UPDATED", "SERVICE"]);
+            for p in &report.packages {
+                t.add_row(vec![
+                    p.image.clone(),
+                    p.visibility.clone(),
+                    p.updated_at
+                        .as_deref()
+                        .unwrap_or("")
+                        .chars()
+                        .take(10)
+                        .collect(),
+                    p.service.clone().unwrap_or_else(|| "-".into()),
+                ]);
+            }
+            println!("{t}");
+            println!("Add one with `ikit registry tags <image>`, then `ikit registry add`.");
         }
         RegistryCmd::Logout { host } => {
             app.registry_logout(&host).await?;

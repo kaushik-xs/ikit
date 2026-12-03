@@ -85,7 +85,8 @@ impl Command {
                 | RegistryCmd::Outdated { .. }
                 | RegistryCmd::Search { .. }
                 | RegistryCmd::Tags { .. }
-                | RegistryCmd::Logins => Read,
+                | RegistryCmd::Logins
+                | RegistryCmd::Ghcr => Read,
                 RegistryCmd::Add(_)
                 | RegistryCmd::Set(_)
                 | RegistryCmd::Version(_)

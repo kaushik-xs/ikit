@@ -38,4 +38,5 @@ root:
                     click:
                       - { action: submit, endpoint: /api/orgs/edit, body: { name: "{{ orgName }}", displayName: "{{ displayName }}", color: "{{ color }}", logo: "{{ logo }}" }, into: resp }
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                - { type: ui-button, props: { label: Secrets, variant: outline, href: "/orgs/secrets?name={{ orgName }}" }, style: { width: 100% } }
                 - { type: ui-button, props: { label: Back to orgs, variant: outline, href: /orgs }, style: { width: 100% } }

@@ -63,9 +63,9 @@ fragments:
           - type: element
             props:
               tag: button
+            class: ['{{ color == p ? ''k-swatch-btn on'' : ''k-swatch-btn'' }}']
             attrs:
               type: button
-              class: '{{ color == p ? ''k-swatch-btn on'' : ''k-swatch-btn'' }}'
               aria-label: '{{ p }}'
               aria-pressed: '{{ color == p }}'
               title: '{{ p }}'
@@ -114,14 +114,12 @@ fragments:
           bind: logo
           placeholder: https://acme.com/logo.svg
     - type: element
-      attrs:
-        class: k-org-preview
+      class: [k-org-preview]
       style:
         border-color: '{{ color == '''' ? ''#16344d'' : color }}'
       children:
       - type: element
-        attrs:
-          class: k-ico lg
+        class: [k-ico, lg]
         style:
           background: '{{ color == '''' ? ''#0b2236'' : color }}'
         children:
@@ -295,8 +293,7 @@ root:
           title: Switch org
         children:
         - type: element
-          attrs:
-            class: k-org-ico
+          class: [k-org-ico]
           style:
             background: '{{ orgColor != "" ? orgColor : "#0b2236" }}'
           children:
@@ -387,8 +384,7 @@ root:
                 url: '{{ resp.ok ? "/" : "#notice" }}'
             children:
             - type: element
-              attrs:
-                class: k-org-ico
+              class: [k-org-ico]
               style:
                 background: '{{ o.color != "" ? o.color : "#0b2236" }}'
               children:
@@ -571,8 +567,7 @@ root:
         trigger: + Create
         triggerVariant: default
         align: end
-      attrs:
-        class: k-quick
+      class: [k-quick]
       children:
       - type: ui-menu-label
         props:

@@ -198,6 +198,70 @@ pub async fn org_edit(name: &str) -> Result<Json> {
     }))
 }
 
+/// Where an org keeps its secrets: this machine's keychain, or the age-encrypted files in its
+/// folder (`ikit org secrets list`), and who can read each file.
+pub async fn org_secrets(name: &str) -> Result<Json> {
+    let info = ik(&["--org", name, "org", "secrets", "list"]).await?;
+    let me = st(&info["me"]);
+    let mut readers = Vec::new();
+    let mut files = Vec::new();
+    for scope in arr(&info["scopes"]) {
+        let sc = st(&scope["scope"]);
+        let recipients = arr(&scope["recipients"]);
+        let recovery = recipients
+            .iter()
+            .any(|r| st(&r["label"]).starts_with("recovery"));
+        files.push(json!({
+            "scope": sc,
+            "file": format!("secrets/{sc}.age"),
+            "secrets": match scope["secrets"].as_u64() {
+                Some(n) => format!("{n} secret{}", if n == 1 { "" } else { "s" }),
+                None => "This machine can't read it".into(),
+            },
+            "readers": recipients.len(),
+            "recovery": recovery,
+        }));
+        for r in recipients {
+            let key = st(&r["key"]);
+            let short = if key.chars().count() > 28 {
+                format!("{}…", key.chars().take(28).collect::<String>())
+            } else {
+                key.clone()
+            };
+            readers.push(json!({
+                "id": format!("{sc}/{key}"),
+                "scope": sc,
+                "file": format!("{sc}.age"),
+                "who": r["label"].as_str().unwrap_or("(no label)"),
+                "key": key,
+                "short": short,
+                "you": !me.is_empty() && key == me,
+            }));
+        }
+    }
+    let scope_options: Vec<Json> = files
+        .iter()
+        .map(|f| {
+            let sc = st(&f["scope"]);
+            let label = if sc == "org" {
+                "The org file (org.age)".to_string()
+            } else {
+                format!("{sc} only ({sc}.age)")
+            };
+            json!({ "value": if sc == "org" { String::new() } else { sc }, "label": label })
+        })
+        .collect();
+    Ok(json!({
+        "orgName": name,
+        "store": st(&info["store"]),
+        "me": me,
+        "files": files,
+        "readers": readers,
+        "scopeOptions": scope_options,
+        "crumbs": [ { "label": "Orgs", "href": "/orgs" }, { "label": format!("Secrets of {name}") } ],
+    }))
+}
+
 pub async fn targets(wanted: Option<&str>) -> Result<Json> {
     let orgs = orgs_list().await?;
     let org = pick_org(&orgs, wanted)
@@ -213,7 +277,21 @@ pub async fn registry(wanted: Option<&str>) -> Result<Json> {
     let orgs = orgs_list().await?;
     let org = pick_org(&orgs, wanted)
         .ok_or_else(|| anyhow!("no org yet: create one on the Orgs page"))?;
-    let services: Vec<Json> = arr(&ik(&["--org", &org, "registry", "list"]).await?)
+    let (list, logins) = (
+        ["--org", org.as_str(), "registry", "list"],
+        ["--org", org.as_str(), "registry", "logins"],
+    );
+    let (list, logins) = tokio::join!(ik(&list), json_or(&logins, json!([])));
+    let list = list?;
+    // Whether the GHCR card shows: the org has a ghcr.io login or a ghcr.io image. Both are
+    // local; the packages themselves load after the page (/api/registry/ghcr).
+    let ghcr_expected = arr(&logins).iter().any(|l| l["host"] == "ghcr.io")
+        || arr(&list).iter().any(|s| {
+            arr(&s["versions"])
+                .iter()
+                .any(|v| st(&v["image"]).starts_with("ghcr.io/"))
+        });
+    let services: Vec<Json> = arr(&list)
         .iter()
         .map(|s| {
             let versions = arr(&s["versions"]);
@@ -230,7 +308,7 @@ pub async fn registry(wanted: Option<&str>) -> Result<Json> {
                 "description": s["description"].as_str().unwrap_or(""),
                 "version": latest["version"],
                 "image": latest["image"],
-                "pinned": if latest["digest"].is_null() { "Moving tag" } else { "Pinned" },
+                "pinned": pin_label(&latest),
                 "versions": versions.len(),
                 "tags": arr(&s["tags"]).iter().map(st).collect::<Vec<_>>().join(", "),
                 "icon": s["icon"].as_str().unwrap_or(""),
@@ -243,9 +321,50 @@ pub async fn registry(wanted: Option<&str>) -> Result<Json> {
         "org": org,
         "orgOptions": org_options(&orgs),
         "services": services,
+        "ghcrExpected": ghcr_expected,
         "registryFile": deploy.join("registry.yaml").to_string_lossy(),
         "scriptsDir": deploy.join("scripts").to_string_lossy(),
     }))
+}
+
+/// The Services page's GHCR card, loaded after the page (/api/registry/ghcr): the packages
+/// the org's ghcr.io login can see (`ikit registry ghcr`), each marked in the catalog or not.
+pub async fn ghcr_rows(org: &str) -> Json {
+    let report = match ik(&["--org", org, "registry", "ghcr"]).await {
+        Ok(r) => r,
+        Err(e) => {
+            return json!({ "shown": true, "packages": [], "problems": [format!("{e}")], "username": "" });
+        }
+    };
+    let packages: Vec<Json> = arr(&report["packages"])
+        .iter()
+        .map(|p| {
+            let (image, name) = (st(&p["image"]), st(&p["name"]));
+            let service = p["service"].as_str().unwrap_or("");
+            // A registry name: the last part of the package, e.g. `orders-api`.
+            let short = name.rsplit('/').next().unwrap_or(&name).to_lowercase();
+            json!({
+                "image": image,
+                "owner": p["owner"],
+                "name": name,
+                "visibility": status_label(&st(&p["visibility"])),
+                "updated": p["updated_at"].as_str().unwrap_or("").chars().take(10).collect::<String>(),
+                "inCatalog": if service.is_empty() { "Not yet" } else { "In catalog" },
+                "service": service,
+                "github": p["html_url"].as_str().unwrap_or(""),
+                "add": format!("/registry/new?org={org}&image={image}&name={short}"),
+            })
+        })
+        .collect();
+    let username = report["username"].as_str().unwrap_or("");
+    let problems = arr(&report["problems"]);
+    json!({
+        "shown": !username.is_empty() || !problems.is_empty() || !packages.is_empty(),
+        "username": username,
+        "owners": arr(&report["owners"]).iter().map(st).collect::<Vec<_>>().join(", "),
+        "packages": packages,
+        "problems": problems,
+    })
 }
 
 pub async fn workloads() -> Result<Json> {
@@ -1146,7 +1265,8 @@ fn category_options() -> Json {
 }
 
 /// Add a service to the registry: the form's choices.
-pub async fn registry_new(wanted: Option<&str>) -> Result<Json> {
+/// `image` and `name` (may be empty) start the form from an image, e.g. a GHCR package.
+pub async fn registry_new(wanted: Option<&str>, image: &str, name: &str) -> Result<Json> {
     let orgs = orgs_list().await?;
     let org = pick_org(&orgs, wanted).ok_or_else(|| anyhow!("no org yet: create one first"))?;
     // Official data images to start from; the search box asks for others.
@@ -1178,6 +1298,7 @@ pub async fn registry_new(wanted: Option<&str>) -> Result<Json> {
         "catalog": catalog,
         "catalogError": catalog_error,
         "existing": existing,
+        "prefill": { "repo": image, "name": name },
         "searchCategoryOptions": [
             { "value": "data", "label": "Data" },
             { "value": "platform", "label": "Platform" },
@@ -1235,7 +1356,7 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
             json!({
                 "version": version,
                 "image": v["image"],
-                "pinned": if v["digest"].is_null() { "Moving tag" } else { "Pinned" },
+                "pinned": pin_label(v),
                 "deprecated": v["deprecated"] == true,
                 "state": if v["deprecated"] == true { "Deprecated" } else { "Active" },
                 "env": env.join(", "),
@@ -1328,7 +1449,7 @@ pub async fn delete(kind: &str, org: &str, wl: &str, name: &str, version: &str) 
             );
             (
                 format!("Delete org {name}"),
-                "Deletes the org's folder: its state, registry, targets, scripts and profiles, and its secrets in the keychain.".to_string(),
+                "Deletes the org's folder: its state, registry, targets, scripts and profiles, and its secrets (in the keychain or its encrypted files).".to_string(),
                 "/orgs".to_string(),
             )
         }
@@ -1417,7 +1538,7 @@ pub async fn delete(kind: &str, org: &str, wl: &str, name: &str, version: &str) 
             (
                 format!("Remove {name} from {wl}"),
                 format!(
-                    "Removes the {name} service from {wl}, with its settings and its secrets in the keychain. Its volumes and data are kept."
+                    "Removes the {name} service from {wl}, with its settings and its secrets. Its volumes and data are kept."
                 ),
                 back_wl.clone(),
             )
@@ -1470,4 +1591,19 @@ pub async fn delete(kind: &str, org: &str, wl: &str, name: &str, version: &str) 
         "back": back,
         "confirmWord": if kind == "version" { format!("{name}@{version}") } else { name.to_string() },
     }))
+}
+
+/// Badge for a registry version's image: `Pinned` with a stored digest, `Moving tag` for
+/// `:latest` or no tag (mirrors `ikit_core::registry::is_moving_tag`), else `Not pinned`.
+fn pin_label(v: &Json) -> &'static str {
+    let image = v["image"].as_str().unwrap_or("");
+    if !v["digest"].is_null() || image.contains('@') {
+        return "Pinned";
+    }
+    let last = image.rsplit('/').next().unwrap_or(image);
+    match last.split_once(':') {
+        None => "Moving tag",
+        Some((_, "latest")) => "Moving tag",
+        Some(_) => "Not pinned",
+    }
 }

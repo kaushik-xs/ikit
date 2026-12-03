@@ -66,7 +66,8 @@ fragments:
         props: { when: "{{ s.present }}" }
         children:
           - type: element
-            attrs: { class: k-opt, title: "Already in this workload" }
+            class: [k-opt]
+            attrs: { title: "Already in this workload" }
             style: { opacity: 0.5, cursor: default }
             children:
               - type: element

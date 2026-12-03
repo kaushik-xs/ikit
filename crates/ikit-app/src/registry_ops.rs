@@ -94,7 +94,7 @@ fn parse_challenge(header: &str) -> Option<(String, Vec<(String, String)>)> {
     Some((realm?, params))
 }
 
-fn next_link(header: Option<&reqwest::header::HeaderValue>) -> Option<String> {
+pub(crate) fn next_link(header: Option<&reqwest::header::HeaderValue>) -> Option<String> {
     let value = header?.to_str().ok()?;
     let start = value.find('<')? + 1;
     let end = value.find('>')?;

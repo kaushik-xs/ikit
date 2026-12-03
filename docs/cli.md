@@ -458,9 +458,13 @@ Store credentials for a private image registry; `ikit apply` logs the target in 
 
 List stored registry logins
 
+### `ikit registry ghcr`
+
+List the container packages on GHCR that the ghcr.io login can see, private ones included: its user's, and those of every owner of a GHCR image in the registry. Needs a classic token with read:packages (`ikit registry login ghcr.io`)
+
 ### `ikit registry logout`
 
-Remove a registry login and its keychain entry
+Remove a registry login and its stored password
 
 - `<HOST>`
 

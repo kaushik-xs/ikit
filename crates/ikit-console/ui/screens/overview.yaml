@@ -59,8 +59,7 @@ root:
             attrs:
               class: mut
         - type: element
-          attrs:
-            class: k-progress
+          class: [k-progress]
           style:
             width: 220
           children:

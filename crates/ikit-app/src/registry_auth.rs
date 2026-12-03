@@ -1,5 +1,6 @@
 //! Credentials for private image registries (GHCR, ECR, ACR, …), used by `docker login` on
-//! the target before an apply pulls images. Passwords and tokens live in the keychain.
+//! the target before an apply pulls images. Passwords and tokens live in the org's secret
+//! store: the keychain, or its encrypted file once `ikit org secrets init` has run.
 
 use ikit_core::registry::RegistryLogin;
 
@@ -50,7 +51,7 @@ impl App {
 
     pub(crate) fn registry_password(&self, host: &str) -> Result<String> {
         self.secrets.get(&self.registry_secret_key(host))?.ok_or_else(|| {
-            AppError::Invalid(format!("the keychain has no password for {host}; run `ikit registry login {host}` again"))
+            AppError::Invalid(format!("the org's secrets have no password for {host}; run `ikit registry login {host}` again"))
         })
     }
 }

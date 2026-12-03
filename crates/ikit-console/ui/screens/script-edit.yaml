@@ -112,7 +112,7 @@ root:
                   props: { title: Versions, description: "Every saved version, newest first. Pick one to compare it with what's in the editor." }
                   children:
                     - type: element
-                      attrs: { class: k-pick }
+                      class: [k-pick]
                       style: { grid-template-columns: "minmax(0, 1fr)" }
                       children:
                         - type: list

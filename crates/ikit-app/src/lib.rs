@@ -33,6 +33,7 @@ mod profiles;
 mod registry;
 mod registry_auth;
 mod registry_edit;
+mod registry_ghcr;
 mod registry_ops;
 mod release;
 mod remote;
@@ -79,6 +80,7 @@ pub use ports::{PortEntry, PortReport};
 pub use profiles::AddProfile;
 pub use registry::{AddVersion, Outdated, RegistryFilter};
 pub use registry_edit::{ServiceChanges, VersionChanges, VersionUpdate};
+pub use registry_ghcr::{GhcrPackage, GhcrReport};
 pub use registry_ops::{ImageRef, SyncReport};
 pub use release::{PreparedVersion, VersionDeploy, VersionDeployReport};
 pub use remote::{
