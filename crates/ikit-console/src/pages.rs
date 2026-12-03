@@ -1260,6 +1260,81 @@ pub fn resolve_new(
     Ok((chosen, needs))
 }
 
+/// The most buckets and queues the Add services page offers backends for (state keys b0…).
+pub const STORE_SLOTS: usize = 8;
+
+/// The org's resource backends and env bindings (`ikit res backend list`).
+pub async fn resource_backends(org: &str) -> Json {
+    let a = ["--org", org, "res", "backend", "list"];
+    json_or(&a, json!({ "backends": [], "bindings": [] })).await
+}
+
+/// Buckets and queues of their own the `chosen` services need (newest versions), each with
+/// the backends that can serve it, the ones speaking one of its APIs. The first option, "",
+/// leaves it on the env's binding. A need no backend can serve isn't offered: `plan` says so.
+pub fn store_choices(registry: &Json, chosen: &[Json], backends: &Json, env: &str) -> Vec<Json> {
+    let all = arr(&backends["backends"]);
+    let bindings = arr(&backends["bindings"]);
+    let mut out = Vec::new();
+    for c in chosen {
+        let name = st(&c["name"]);
+        let Some(entry) = arr(registry)
+            .into_iter()
+            .find(|e| e["name"] == name.as_str())
+        else {
+            continue;
+        };
+        for need in arr(&newest(&entry)["spec"]["needs"]) {
+            if !need["use"].is_null() {
+                continue;
+            }
+            let apis: Vec<String> = match need["api"].as_str() {
+                Some(a) => vec![a.to_string()],
+                None => arr(&need["apis"]).iter().map(st).collect(),
+            };
+            let candidates: Vec<&Json> = all
+                .iter()
+                .filter(|b| apis.contains(&st(&b["api"])))
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let default = apis.iter().find_map(|a| {
+                bindings
+                    .iter()
+                    .find(|b| st(&b["env"]) == env && st(&b["api"]) == *a)
+                    .map(|b| st(&b["backend"]))
+            });
+            let mut options = vec![json!({
+                "value": "",
+                "label": match &default {
+                    Some(d) => format!("{env}'s default: {d}"),
+                    None => format!("{env}'s default (none bound yet)"),
+                },
+            })];
+            options.extend(candidates.iter().map(|b| {
+                json!({
+                    "value": st(&b["name"]),
+                    "label": format!("{} ({})", st(&b["name"]), st(&b["api"])),
+                })
+            }));
+            let kind = if apis.iter().any(|a| a == "s3") {
+                "bucket"
+            } else {
+                "queue"
+            };
+            out.push(json!({
+                "service": name,
+                "need": st(&need["name"]),
+                "kind": kind,
+                "apis": apis.join("|"),
+                "options": options,
+            }));
+        }
+    }
+    out
+}
+
 /// The registry services a workload runs.
 pub async fn present_services(org: &str, wl: &str) -> Vec<String> {
     let a = ["--org", org, "--wl", wl, "svc", "list"];
@@ -1310,10 +1385,19 @@ pub async fn service_new(
         "group": "",
         "chosen": Json::Null,
         "needs": [],
+        "stores": [],
     });
     if let (Some((csv, group)), Some(wl)) = (picks, &wl) {
         let names = csv_names(csv);
         let (chosen, needs) = resolve_new(&registry, &names, &present, wl)?;
+        let env = arr(&wls)
+            .into_iter()
+            .find(|w| w["name"] == wl.as_str())
+            .map(|w| st(&w["env"]))
+            .unwrap_or_default();
+        let mut stores = store_choices(&registry, &chosen, &resource_backends(&org).await, &env);
+        stores.truncate(STORE_SLOTS);
+        d["stores"] = json!(stores);
         let chosen: Vec<Json> = chosen
             .into_iter()
             .map(|mut c| {
@@ -1799,5 +1883,47 @@ fn pin_label(v: &Json) -> &'static str {
         None => "Moving tag",
         Some((_, "latest")) => "Moving tag",
         Some(_) => "Not pinned",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_choices_offer_backends_speaking_the_need() {
+        let registry = json!([{
+            "name": "relay",
+            "versions": [{ "id": 1, "spec": { "needs": [
+                { "name": "jobs", "apis": ["amqp", "sqs"] },
+                { "name": "assets", "api": "s3" },
+                { "name": "shared", "use": "sim.jobs" },
+                { "name": "nowhere", "api": "amqp" },
+            ] } }],
+        }]);
+        let backends = json!({
+            "backends": [
+                { "name": "aws-sqs", "api": "sqs" },
+                { "name": "nas-sqs", "api": "sqs" },
+                { "name": "aws-s3", "api": "s3" },
+            ],
+            "bindings": [{ "env": "dev", "api": "sqs", "backend": "aws-sqs" }],
+        });
+        let got = store_choices(&registry, &[json!({ "name": "relay" })], &backends, "dev");
+        let needs: Vec<String> = got.iter().map(|s| st(&s["need"])).collect();
+        // `use` needs follow their owner; a need no backend speaks isn't offered.
+        assert_eq!(needs, ["jobs", "assets"]);
+        assert_eq!(got[0]["apis"], "amqp|sqs");
+        assert_eq!(got[0]["kind"], "queue");
+        let options: Vec<String> = arr(&got[0]["options"])
+            .iter()
+            .map(|o| st(&o["value"]))
+            .collect();
+        assert_eq!(options, ["", "aws-sqs", "nas-sqs"]);
+        assert_eq!(got[0]["options"][0]["label"], "dev's default: aws-sqs");
+        assert_eq!(
+            got[1]["options"][0]["label"],
+            "dev's default (none bound yet)"
+        );
     }
 }

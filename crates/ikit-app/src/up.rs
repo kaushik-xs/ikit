@@ -174,20 +174,30 @@ fn read_registry(path: &Path) -> Result<RegistryFile> {
     serde_yaml_ng::from_str(&yaml).map_err(|e| bad(e.to_string()))
 }
 
-/// The APIs (s3, sqs) the recipe's services need resources from.
-fn needed_apis(recipe: &Recipe, registry: &RegistryFile) -> Vec<ResourceApi> {
-    let mut apis = Vec::new();
+/// What the recipe's services need resources from: per need, the APIs it can be on (one of
+/// them is enough), without repeats.
+fn needed_apis(recipe: &Recipe, registry: &RegistryFile) -> Vec<Vec<ResourceApi>> {
+    let mut sets: Vec<Vec<ResourceApi>> = Vec::new();
     for (_, s) in recipe.workloads.iter().flat_map(Recipe::services) {
         let def = registry.services.iter().find(|x| x.name == s);
         for v in def.into_iter().flat_map(|d| &d.versions) {
-            for api in v.spec().needs.iter().filter_map(|n| n.api) {
-                if !apis.contains(&api) {
-                    apis.push(api);
+            for apis in v.spec().needs.iter().map(|n| n.apis()) {
+                if !apis.is_empty() && !sets.contains(&apis) {
+                    sets.push(apis);
                 }
             }
         }
     }
-    apis
+    sets
+}
+
+/// The API to set a backend up for, for a need that speaks `apis`: one the org already has
+/// a backend for, else the first the aws provider can create (not amqp).
+fn api_to_set_up(apis: &[ResourceApi], backends: &[ikit_core::Backend]) -> Option<ResourceApi> {
+    apis.iter()
+        .find(|a| backends.iter().any(|b| b.api == **a))
+        .or_else(|| apis.iter().find(|a| **a != ResourceApi::Amqp))
+        .copied()
 }
 
 fn is_public(ip: Ipv4Addr) -> bool {
@@ -471,9 +481,11 @@ impl App {
         };
         let bound = self.resource_bindings().await?;
         let backends = self.resource_backend_list().await?;
-        Ok(needed_apis(recipe, &registry).into_iter().any(|api| {
-            !bound.iter().any(|b| b.env == a.env && b.api == api)
-                && !backends.iter().any(|b| b.api == api)
+        Ok(needed_apis(recipe, &registry).into_iter().any(|apis| {
+            !apis.iter().any(|api| {
+                bound.iter().any(|b| b.env == a.env && b.api == *api)
+                    || backends.iter().any(|b| b.api == *api)
+            })
         }) && self.profile_list(Some(ProfileKind::Aws)).await?.is_empty())
     }
 
@@ -833,11 +845,25 @@ impl App {
     ) -> Result<()> {
         let bound = self.resource_bindings().await?;
         let backends = self.resource_backend_list().await?;
-        for api in needed_apis(recipe, registry) {
-            let name = api.as_str();
-            if bound.iter().any(|b| b.env == a.env && b.api == api) {
+        // APIs set up earlier in this loop: `bound` and `backends` were read before it.
+        let mut done: Vec<ResourceApi> = Vec::new();
+        for apis in needed_apis(recipe, registry) {
+            if apis.iter().any(|api| {
+                done.contains(api) || bound.iter().any(|b| b.env == a.env && b.api == *api)
+            }) {
                 continue;
             }
+            let Some(api) = api_to_set_up(&apis, &backends) else {
+                let list: Vec<&str> = apis.iter().map(|a| a.as_str()).collect();
+                run.todo.push(format!(
+                    "say where {} resources go in {}: ikit res backend add, then ikit res backend bind {}",
+                    list.join("|"),
+                    a.env,
+                    a.env
+                ));
+                continue;
+            };
+            let name = api.as_str();
             let of_api: Vec<&str> = backends
                 .iter()
                 .filter(|b| b.api == api)
@@ -880,6 +906,7 @@ impl App {
             if run.change(format!("{} uses backend {backend}", a.env)) {
                 self.resource_bind_env(&a.env, &backend).await?;
             }
+            done.push(api);
         }
         Ok(())
     }
@@ -1014,6 +1041,7 @@ impl App {
                     constraint: VersionConstraint::Latest,
                     group,
                     env: wanted,
+                    backends: Vec::new(),
                 });
                 continue;
             };
@@ -1407,6 +1435,26 @@ async fn resolve(host: &str) -> Vec<Ipv4Addr> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_need_with_several_apis_sets_up_one() {
+        use ikit_core::ResourceApi::{Amqp, S3, Sqs};
+        let backend = |api| ikit_core::Backend {
+            id: 1,
+            name: "b".into(),
+            api,
+            provider: ikit_core::ResourceProvider::Aws,
+            profile: None,
+            options: Default::default(),
+            created_at: chrono::Utc::now(),
+        };
+        // amqp first, but nothing can create it: sqs.
+        assert_eq!(super::api_to_set_up(&[Amqp, Sqs], &[]), Some(Sqs));
+        // One the org already has a backend for wins.
+        assert_eq!(super::api_to_set_up(&[S3], &[backend(S3)]), Some(S3));
+        assert_eq!(super::api_to_set_up(&[Amqp], &[]), None);
+        assert_eq!(super::api_to_set_up(&[Amqp], &[backend(Amqp)]), Some(Amqp));
+    }
+
     use std::io;
 
     use async_trait::async_trait;

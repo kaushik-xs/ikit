@@ -207,10 +207,7 @@ impl App {
                 let Some(r) = rows.iter().find(|r| r.service == o && r.name == res) else {
                     continue;
                 };
-                let name = match &r.backend {
-                    Some(b) => Some(b.clone()),
-                    None => self.bound_backend(&wl.env, r.api).await?,
-                };
+                let name = self.backend_for(wl, r, &specs).await?.map(|(_, b)| b);
                 let Some(backend) = name.and_then(|n| backends.get(&n)) else {
                     continue;
                 };

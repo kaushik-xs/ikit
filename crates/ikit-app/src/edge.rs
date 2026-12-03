@@ -1544,6 +1544,7 @@ mod tests {
             constraint: "1".parse().unwrap(),
             group: ikit_core::Category::App,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add(&wl.name, vec![req]).await.unwrap();
         app

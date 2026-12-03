@@ -23,6 +23,8 @@ string_enum! {
         S3 => "s3",
         /// SQS and SQS-compatible queues (ElasticMQ).
         Sqs => "sqs",
+        /// AMQP 0-9-1 queues (RabbitMQ, Amazon MQ, CloudAMQP).
+        Amqp => "amqp",
     }
 }
 
@@ -60,14 +62,17 @@ impl ResourceApi {
     pub fn kind(self) -> ResourceKind {
         match self {
             ResourceApi::S3 => ResourceKind::Bucket,
-            ResourceApi::Sqs => ResourceKind::Queue,
+            ResourceApi::Sqs | ResourceApi::Amqp => ResourceKind::Queue,
         }
     }
 
     /// Fields a `resource:<name>.<field>` reference can read, and whether each is secret.
+    /// Every API has `api`, `name`, `url` and `endpoint`, so a service that speaks several
+    /// can read those whichever it got.
     pub fn fields(self) -> &'static [(&'static str, bool)] {
         match self {
             ResourceApi::S3 => &[
+                ("api", false),
                 ("name", false),
                 ("arn", false),
                 ("url", false),
@@ -77,6 +82,7 @@ impl ResourceApi {
                 ("secret_access_key", true),
             ],
             ResourceApi::Sqs => &[
+                ("api", false),
                 ("name", false),
                 ("url", false),
                 ("arn", false),
@@ -85,6 +91,14 @@ impl ResourceApi {
                 ("endpoint", false),
                 ("access_key_id", true),
                 ("secret_access_key", true),
+            ],
+            // `url` carries the user and password: amqp://user:pass@host:5672/vhost.
+            ResourceApi::Amqp => &[
+                ("api", false),
+                ("name", false),
+                ("vhost", false),
+                ("endpoint", false),
+                ("url", true),
             ],
         }
     }
@@ -107,8 +121,13 @@ pub struct Need {
     /// Optional, implied by `api`; checked against it when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ResourceKind>,
+    /// The one API the service's code speaks; shorthand for `apis: [<api>]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<ResourceApi>,
+    /// Every API the service's code speaks, in order of preference, e.g. `[sqs, amqp]`. Each
+    /// workload service picks one through the backend it puts the resource on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apis: Vec<ResourceApi>,
     /// `<service>.<resource>`: share a resource another service in the workload declares.
     #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
     pub uses: Option<String>,
@@ -147,9 +166,48 @@ pub struct DeadLetter {
 }
 
 impl Need {
+    /// A need of the service's own, written as `api:` when it speaks one API.
+    pub fn own(name: &str, apis: Vec<ResourceApi>, options: NeedOptions) -> Need {
+        let (api, apis) = match apis.as_slice() {
+            [one] => (Some(*one), Vec::new()),
+            _ => (None, apis),
+        };
+        Need {
+            name: name.to_owned(),
+            kind: None,
+            api,
+            apis,
+            uses: None,
+            options,
+        }
+    }
+
     /// The service and resource a `use` need points at.
     pub fn used(&self) -> Option<(&str, &str)> {
         self.uses.as_deref().and_then(|u| u.split_once('.'))
+    }
+
+    /// The APIs the service's code speaks for its own resource, in order of preference;
+    /// empty for a `use` need.
+    pub fn apis(&self) -> Vec<ResourceApi> {
+        match self.api {
+            Some(api) => vec![api],
+            None => self.apis.clone(),
+        }
+    }
+
+    /// Whether a backend providing `api` can serve this need.
+    pub fn speaks(&self, api: ResourceApi) -> bool {
+        self.apis().contains(&api)
+    }
+
+    /// What the need is, as the CLI shows it: `sqs|amqp`.
+    pub fn apis_label(&self) -> String {
+        self.apis()
+            .iter()
+            .map(|a| a.as_str())
+            .collect::<Vec<_>>()
+            .join("|")
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -160,7 +218,14 @@ impl Need {
                 crate::SLUG_RULE
             ));
         }
-        match (&self.uses, self.api) {
+        if self.api.is_some() && !self.apis.is_empty() {
+            return Err(format!(
+                "resource `{}` has both `api` and `apis`; use `apis` for several",
+                self.name
+            ));
+        }
+        let apis = self.apis();
+        match (&self.uses, apis.first()) {
             (Some(u), None) => {
                 let ok = u
                     .split_once('.')
@@ -178,21 +243,33 @@ impl Need {
                     ));
                 }
             }
-            (None, Some(api)) => {
-                if let Some(kind) = self.kind
-                    && kind != api.kind()
+            (None, Some(&first)) => {
+                let kind = first.kind();
+                for (i, api) in apis.iter().enumerate() {
+                    if apis[..i].contains(api) {
+                        return Err(format!("resource `{}` lists {api} twice", self.name));
+                    }
+                    if api.kind() != kind {
+                        return Err(format!(
+                            "resource `{}`: {first} provides a {kind} and {api} a {}; one resource is one kind",
+                            self.name,
+                            api.kind()
+                        ));
+                    }
+                }
+                if let Some(k) = self.kind
+                    && k != kind
                 {
                     return Err(format!(
-                        "resource `{}`: api {api} provides a {}, not a {kind}",
-                        self.name,
-                        api.kind()
+                        "resource `{}`: api {first} provides a {kind}, not a {k}",
+                        self.name
                     ));
                 }
                 let o = &self.options;
                 let queue_only = o.visibility_timeout.is_some()
                     || o.retention.is_some()
                     || o.dead_letter.is_some();
-                match api.kind() {
+                match kind {
                     ResourceKind::Bucket if queue_only => {
                         return Err(format!(
                             "resource `{}` is a bucket; visibility_timeout, retention and dead_letter are queue options",
@@ -216,13 +293,13 @@ impl Need {
             }
             (Some(_), Some(_)) => {
                 return Err(format!(
-                    "resource `{}` has both `api` and `use`; pick one",
+                    "resource `{}` has both an api and `use`; pick one",
                     self.name
                 ));
             }
             (None, None) => {
                 return Err(format!(
-                    "resource `{}` needs an `api` (s3, sqs) or `use: <service>.<resource>`",
+                    "resource `{}` needs `api` (s3, sqs, amqp), `apis: [..]`, or `use: <service>.<resource>`",
                     self.name
                 ));
             }
@@ -298,13 +375,22 @@ pub struct Resource {
     pub outputs: BTreeMap<String, String>,
     pub origin: ResourceOrigin,
     pub status: ResourceStatus,
-    /// Its service was removed; kept until `ikit res rm`.
+    /// Its service was removed, or it was replaced; kept until `ikit res rm`.
     pub orphaned: bool,
+    /// The resource that took its place when its service's need was put on another backend.
+    /// A replaced resource is orphaned too, and no longer what `<service>.<name>` means.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 impl Resource {
+    /// Whether it is what `<service>.<name>` means now, rather than one it replaced.
+    pub fn is_current(&self) -> bool {
+        self.replaced_by.is_none()
+    }
+
     pub fn kind(&self) -> ResourceKind {
         self.api.kind()
     }
@@ -383,6 +469,8 @@ pub fn default_external_id(
         // A queue's dead-letter queue is `<name>-dlq`.
         ResourceApi::Sqs => (80 - "-dlq".len(), String::new()),
         ResourceApi::S3 => (63, format!("-{suffix}")),
+        // RabbitMQ allows 255 bytes; keep it as short as an SQS name, with room for `-dlq`.
+        ResourceApi::Amqp => (80 - "-dlq".len(), String::new()),
     };
     let room = max - tail.len();
     let mut cut: String = base.chars().take(room).collect();
@@ -427,6 +515,15 @@ mod tests {
                 .validate()
                 .is_ok()
         );
+        let both = need("{name: jobs, kind: queue, apis: [sqs, amqp]}");
+        assert!(both.validate().is_ok());
+        assert_eq!(both.apis(), [ResourceApi::Sqs, ResourceApi::Amqp]);
+        assert!(both.speaks(ResourceApi::Amqp) && !both.speaks(ResourceApi::S3));
+        assert_eq!(both.apis_label(), "sqs|amqp");
+        // One API is written back as `api:`, which older ikit builds read.
+        let one = Need::own("jobs", vec![ResourceApi::Sqs], NeedOptions::default());
+        assert_eq!(one.api, Some(ResourceApi::Sqs));
+        assert!(one.apis.is_empty());
         for bad in [
             "{name: jobs}",
             "{name: Jobs, api: sqs}",
@@ -437,6 +534,12 @@ mod tests {
             "{name: assets, api: s3, options: {visibility_timeout: 30}}",
             "{name: jobs, api: sqs, options: {versioning: true}}",
             "{name: jobs, api: sqs, options: {dead_letter: {max_receive: 0}}}",
+            "{name: jobs, api: sqs, apis: [amqp]}",
+            "{name: jobs, apis: [sqs, sqs]}",
+            "{name: jobs, apis: [sqs, s3]}",
+            "{name: jobs, apis: []}",
+            "{name: jobs, apis: [sqs], use: a.b}",
+            "{name: jobs, kind: bucket, apis: [sqs, amqp]}",
         ] {
             assert!(need(bad).validate().is_err(), "{bad}");
         }
@@ -453,6 +556,12 @@ mod tests {
         assert_eq!(ResourceApi::Sqs.field("dlq_url"), Some(false));
         assert_eq!(ResourceApi::S3.field("secret_access_key"), Some(true));
         assert_eq!(ResourceApi::S3.field("dlq_url"), None);
+        assert_eq!(ResourceApi::Amqp.field("url"), Some(true));
+        for api in [ResourceApi::S3, ResourceApi::Sqs, ResourceApi::Amqp] {
+            for f in ["api", "name", "url", "endpoint"] {
+                assert!(api.field(f).is_some(), "{api} {f}");
+            }
+        }
     }
 
     #[test]

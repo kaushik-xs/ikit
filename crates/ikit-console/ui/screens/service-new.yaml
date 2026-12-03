@@ -9,7 +9,9 @@
 # Data: org, orgOptions, wl, wlOptions, groupOptions, group, services [{ name, label,
 # category, description, version, needs, present }], and in part 2 chosen [{ name, label,
 # category, group, added }], needs [{ service, key, secret, description }], servicesCsv,
-# depsAdded.
+# depsAdded, stores [{ service, need, kind, apis, options }].
+# Backends for the services' own buckets and queues go in b0…b7 the same way: `stores[i]`
+# is the need and the backends that speak one of its APIs; '' leaves it on the env's default.
 version: 1
 state:
   pickWl: '{{ wl }}'
@@ -34,6 +36,14 @@ state:
   v13: ''
   v14: ''
   v15: ''
+  b0: ''
+  b1: ''
+  b2: ''
+  b3: ''
+  b4: ''
+  b5: ''
+  b6: ''
+  b7: ''
 fragments:
   # A service to pick: a card that toggles it in `picked`. One the workload already runs
   # shows, but can't be picked (a second one needs `ikit svc add <svc> --name <name>`).
@@ -103,6 +113,18 @@ fragments:
         children:
           - type: ui-input
             props: { bind: "{{ slot }}", type: "{{ needs[i].secret ? 'password' : 'text' }}", placeholder: "{{ needs[i].secret ? '••••••••' : needs[i].key }}" }
+  # Which backend one of a picked service's own buckets or queues goes on, in state key `slot`.
+  store-slot:
+    type: if
+    props: { when: "{{ stores.length > i }}" }
+    children:
+      - type: ui-field
+        props:
+          label: "{{ stores[i].service + ' · ' + stores[i].need + ' (' + stores[i].kind + ', ' + stores[i].apis + ')' }}"
+          description: "Any backend that speaks {{ stores[i].apis }}. Change it later with Resources › Bind; one that exists is replaced, not moved."
+        children:
+          - type: ui-select
+            props: { options: "{{ stores[i].options }}", bind: "{{ slot }}" }
 root:
   type: stack
   props: { gap: 20 }
@@ -175,12 +197,12 @@ root:
                     finish:
                       - action: submit
                         endpoint: /api/services
-                        body: { org: "{{ org }}", wl: "{{ wl }}", group: "{{ group }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}" }
+                        body: { org: "{{ org }}", wl: "{{ wl }}", group: "{{ group }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", b0: "{{ b0 }}", b1: "{{ b1 }}", b2: "{{ b2 }}", b3: "{{ b3 }}", b4: "{{ b4 }}", b5: "{{ b5 }}", b6: "{{ b6 }}", b7: "{{ b7 }}" }
                         into: resp
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                   children:
                     - type: ui-step
-                      props: { value: values, label: Values, description: "{{ needs.length == 0 ? 'Nothing to ask' : needs.length + ' to fill in' }}" }
+                      props: { value: values, label: Values, description: "{{ (needs.length == 0 ? 'Nothing to ask' : needs.length + ' to fill in') + (stores.length > 0 ? ' · ' + stores.length + ' bucket or queue' + (stores.length == 1 ? '' : 's') : '') }}" }
                       children:
                         - type: stack
                           props: { gap: 14 }
@@ -211,6 +233,19 @@ root:
                             - { type: include, props: { name: need-slot, with: { i: 13, slot: v13 } } }
                             - { type: include, props: { name: need-slot, with: { i: 14, slot: v14 } } }
                             - { type: include, props: { name: need-slot, with: { i: 15, slot: v15 } } }
+                            - type: if
+                              props: { when: "{{ stores.length > 0 }}" }
+                              children:
+                                - { type: text, props: { value: Buckets and queues, tag: b }, style: { padding-top: 8 } }
+                                - { type: text, props: { value: "Where each service's own buckets and queues are created. The environment's default is used unless you pick another." }, attrs: { class: mut } }
+                            - { type: include, props: { name: store-slot, with: { i: 0, slot: b0 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 1, slot: b1 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 2, slot: b2 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 3, slot: b3 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 4, slot: b4 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 5, slot: b5 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 6, slot: b6 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 7, slot: b7 } } }
                     - type: ui-step
                       props: { value: review, label: Review }
                       children:

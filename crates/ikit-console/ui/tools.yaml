@@ -343,9 +343,10 @@ sections:
       - { id: rotate, label: Rotate a key…, args: [res, rotate, "{service}"], inputs: [{ name: service, label: Service, kind: select, source: services, required: true }] }
       - { id: keys-rm, label: Delete a removed service's keys…, danger: true, args: [res, keys, rm, "{service}", "--keep?{keep}", -y], inputs: [{ name: service, label: Service, required: true }, { name: keep, label: Forget them but leave them in IAM, kind: switch }], confirm: "Delete {service}'s IAM user and keys?" }
       - { id: show, label: Show, row: true, args: [res, show, "{row}"] }
-      - { id: bind, label: Create on another backend…, row: true, args: [res, bind, "{row}", "{backend}"], inputs: [{ name: backend, label: Backend, kind: select, source: backends, required: true }] }
+      - { id: bind, label: Put on another backend…, row: true, args: [res, bind, "{row}", "{backend}", -y], inputs: [{ name: backend, label: Backend, kind: select, source: backends, required: true }], confirm: "Put {row} on {backend}? If it exists, the next apply creates a new one there and restarts the services using it; the old one is kept, and nothing in it is copied." }
       - { id: adopt, label: Adopt an existing one…, row: true, args: [res, adopt, "{row}", "{id}"], inputs: [{ name: id, label: Bucket or queue name or URL, required: true }] }
       - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [res, rm, "{row}", "--keep?{keep}", -y], inputs: [{ name: keep, label: Forget it but leave it at the backend, kind: switch }] }
+      - { id: rm-replaced, label: Remove what it replaced…, row: true, danger: true, typed: row, args: [res, rm, "{row}", --replaced, "--keep?{keep}", -y], inputs: [{ name: keep, label: Forget them but leave them at their backends, kind: switch }] }
 
   - id: backends
     title: Backends

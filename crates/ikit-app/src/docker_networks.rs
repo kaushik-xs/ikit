@@ -175,6 +175,7 @@ mod tests {
             constraint: "7".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add(wl, vec![redis]).await.unwrap();
 

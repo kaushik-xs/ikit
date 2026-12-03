@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE workload_resources\n               SET api = ?, backend_id = ?, external_id = ?, outputs_json = ?, origin = ?, status = ?,\n                   orphaned = ?, replaced_by = ?, updated_at = ?\n               WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "6485c7ebd0cb01c8a9393a340f022ad3725a0bf40ad28be3cd0e5cceb9100546"
+}

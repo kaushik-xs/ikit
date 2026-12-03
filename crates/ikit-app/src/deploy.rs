@@ -608,7 +608,8 @@ impl App {
                     AppError::Invalid(format!("secret {key} is not valid JSON: {e}"))
                 })?
             };
-            let spec = specs.remove(&instance.version_id).unwrap_or_default();
+            // Two instances of one version share its spec.
+            let spec = specs.get(&instance.version_id).cloned().unwrap_or_default();
             services.push(ServiceInput {
                 urls: urls.remove(&instance.name).unwrap_or_default(),
                 resources: resources.remove(&instance.name).unwrap_or_default(),
@@ -1540,6 +1541,7 @@ mod tests {
             constraint: "7".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add("dev-wl-acme-00001", vec![req])
             .await
@@ -1897,6 +1899,7 @@ mod tests {
             constraint: "latest".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add("dev-wl-acme-00001", vec![req])
             .await
@@ -1930,6 +1933,7 @@ mod tests {
             constraint: "7".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add("dev-wl-acme-00001", vec![req])
             .await
@@ -2194,6 +2198,7 @@ mod tests {
             constraint: "16".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::from([("POSTGRES_PASSWORD".to_owned(), "pw".to_owned())]),
+            backends: Vec::new(),
         };
         app.services_add("dev-wl-acme-00001", vec![req])
             .await
@@ -2531,6 +2536,7 @@ services:
             constraint: "latest".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add("dev-wl-acme-00001", vec![req("sim"), req("sim-worker")])
             .await
@@ -2554,6 +2560,297 @@ services:
             .unwrap();
             app.resource_bind_env("dev", name).await.unwrap();
         }
+    }
+
+    /// A backend `name` for `api` on the `acme` profile, at `endpoint` if given.
+    async fn add_backend(
+        app: &App,
+        name: &str,
+        api: ikit_core::ResourceApi,
+        endpoint: Option<&str>,
+    ) {
+        app.resource_backend_add(crate::NewBackendRequest {
+            name: name.into(),
+            api,
+            provider: ikit_core::ResourceProvider::Aws,
+            profile: Some("acme".into()),
+            options: ikit_core::BackendOptions {
+                endpoint: endpoint.map(str::to_owned),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn each_service_picks_backends_for_its_needs() {
+        let (_dir, app, _docker, driver) = setup_sim().await;
+        let wl = "dev-wl-acme-00001";
+        add_backends(&app).await;
+        add_backend(
+            &app,
+            "nas-s3",
+            ikit_core::ResourceApi::S3,
+            Some("http://nas:9000"),
+        )
+        .await;
+        add_backend(
+            &app,
+            "nas-sqs",
+            ikit_core::ResourceApi::Sqs,
+            Some("http://nas:9324"),
+        )
+        .await;
+        let req = |name: &str, backends: &[(&str, &str)]| ServiceRequest {
+            name: Some(name.into()),
+            registry: "sim".into(),
+            constraint: "latest".parse().unwrap(),
+            group: Category::Platform,
+            env: BTreeMap::new(),
+            backends: backends
+                .iter()
+                .map(|(need, backend)| crate::NeedBackend {
+                    need: (*need).into(),
+                    backend: (*backend).into(),
+                })
+                .collect(),
+        };
+
+        // Checked before anything is added: an unknown need, a backend of the wrong API,
+        // a shared need.
+        for (bad, wanted) in [
+            (req("sim-b", &[("nope", "nas-s3")]), "no resource `nope`"),
+            (req("sim-b", &[("jobs", "nas-s3")]), "speaks sqs"),
+        ] {
+            let err = app.services_add(wl, vec![bad]).await.unwrap_err();
+            assert!(err.to_string().contains(wanted), "{err}");
+        }
+        assert!(
+            app.services_list(wl)
+                .await
+                .unwrap()
+                .iter()
+                .all(|s| s.name != "sim-b")
+        );
+
+        // A second instance of the same registry service, its bucket and queue on the NAS;
+        // the first stays on the env's binding.
+        app.services_add(
+            wl,
+            vec![req("sim-b", &[("assets", "nas-s3"), ("jobs", "nas-sqs")])],
+        )
+        .await
+        .unwrap();
+        let plan = app.deploy_plan(wl).await.unwrap();
+        let on: BTreeMap<&str, Option<&str>> = plan
+            .resources
+            .iter()
+            .map(|r| (r.resource.as_str(), r.backend.as_deref()))
+            .collect();
+        assert_eq!(on["sim.jobs"], Some("aws-sqs"));
+        assert_eq!(on["sim.assets"], Some("aws-s3"));
+        assert_eq!(on["sim-b.jobs"], Some("nas-sqs"));
+        assert_eq!(on["sim-b.assets"], Some("nas-s3"));
+        assert!(
+            plan.rendered
+                .compose
+                .contains("AWS_ENDPOINT_URL: http://nas:9324"),
+            "{}",
+            plan.rendered.compose
+        );
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+        assert!(
+            driver
+                .items
+                .lock()
+                .unwrap()
+                .contains_key("wl-acme-dev-00001-sim-b-jobs")
+        );
+    }
+
+    #[tokio::test]
+    async fn needs_speaking_several_apis_take_the_env_default() {
+        let (_dir, app, _docker, _driver) = setup_sim().await;
+        let wl = "dev-wl-acme-00001";
+        let file: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(
+            r#"
+services:
+  - name: relay
+    category: platform
+    versions:
+      - version: 1.0.0
+        image: ghcr.io/acme/relay:1.0.0
+        needs:
+          - {name: jobs, apis: [amqp, sqs]}
+        env:
+          - {name: QUEUE_API, from: "resource:jobs.api"}
+          - {name: SQS_QUEUE_URL, from: "resource:jobs.url", when: sqs}
+          - {name: AMQP_URL, from: "resource:jobs.url", when: amqp, secret: true}
+"#,
+        )
+        .unwrap();
+        app.registry_import(&file, ikit_core::registry::ImportMode::Merge)
+            .await
+            .unwrap();
+        // amqp needs a provider ikit doesn't have yet.
+        let err = app
+            .resource_backend_add(crate::NewBackendRequest {
+                name: "mq".into(),
+                api: ikit_core::ResourceApi::Amqp,
+                provider: ikit_core::ResourceProvider::Aws,
+                profile: None,
+                options: Default::default(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("amqp"), "{err}");
+
+        add_backends(&app).await;
+        app.services_add(
+            wl,
+            vec![ServiceRequest {
+                name: None,
+                registry: "relay".into(),
+                constraint: "latest".parse().unwrap(),
+                group: Category::Platform,
+                env: BTreeMap::new(),
+                backends: Vec::new(),
+            }],
+        )
+        .await
+        .unwrap();
+        // The env binds sqs, not amqp: the first of its APIs the env binds.
+        let jobs = app.resource_show(wl, "relay.jobs").await.unwrap();
+        assert_eq!(jobs.resource.api, ikit_core::ResourceApi::Sqs);
+        assert_eq!(jobs.bound_to.as_deref(), Some("aws-sqs"));
+        let plan = app.deploy_plan(wl).await.unwrap();
+        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+        let written =
+            std::fs::read_to_string(app.org().dir.join("deploy").join(wl).join(COMPOSE_FILE))
+                .unwrap();
+        assert!(written.contains("QUEUE_API: sqs"), "{written}");
+        assert!(written.contains("SQS_QUEUE_URL: https://sqs.test/1/wl-acme-dev-00001-relay-jobs"));
+        assert!(!written.contains("AMQP_URL"));
+    }
+
+    #[tokio::test]
+    async fn moving_an_existing_resource_replaces_it() {
+        let (_dir, app, _docker, driver) = setup_sim().await;
+        let wl = "dev-wl-acme-00001";
+        add_backends(&app).await;
+        add_backend(
+            &app,
+            "nas-sqs",
+            ikit_core::ResourceApi::Sqs,
+            Some("http://nas:9324"),
+        )
+        .await;
+        let plan = app.deploy_plan(wl).await.unwrap();
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+        let first = app.resource_show(wl, "sim.jobs").await.unwrap().resource;
+        assert_eq!(first.status, ikit_core::ResourceStatus::Ready);
+
+        // Wrong API, or where it already is.
+        assert!(app.resource_bind(wl, "sim.jobs", "aws-s3").await.is_err());
+        assert!(app.resource_bind(wl, "sim.jobs", "aws-sqs").await.is_err());
+
+        // Moved, then back before any apply: the first queue is current again, and the row in
+        // between (never created) is gone, so `rm --replaced` can't touch the live queue.
+        let moved = app.resource_bind(wl, "sim.jobs", "nas-sqs").await.unwrap();
+        assert_eq!(moved.status, ikit_core::ResourceStatus::Pending);
+        assert_ne!(moved.id, first.id);
+        assert_ne!(
+            moved.external_id, first.external_id,
+            "a replacement never reuses the name of what it replaces"
+        );
+        let back = app.resource_bind(wl, "sim.jobs", "aws-sqs").await.unwrap();
+        assert_eq!(back.id, first.id);
+        assert!(back.is_current() && !back.orphaned);
+        let rows = app.resources_list(Some(wl)).await.unwrap();
+        assert!(rows.iter().all(|r| r.resource.id != moved.id));
+        let plan = app.deploy_plan(wl).await.unwrap();
+        assert!(plan.resources.iter().all(|r| r.resource != "sim.jobs"));
+        assert!(
+            app.resource_remove(wl, "sim.jobs", false, true)
+                .await
+                .is_err(),
+            "nothing replaced"
+        );
+
+        let moved = app.resource_bind(wl, "sim.jobs", "nas-sqs").await.unwrap();
+        assert_ne!(moved.external_id, first.external_id);
+        let plan = app.deploy_plan(wl).await.unwrap();
+        let jobs = plan
+            .resources
+            .iter()
+            .find(|r| r.resource == "sim.jobs")
+            .unwrap();
+        assert_eq!(jobs.backend.as_deref(), Some("nas-sqs"));
+        let replaces = jobs.replaces.as_ref().unwrap();
+        assert_eq!(replaces.external_id, first.external_id);
+        assert_eq!(replaces.backend.as_deref(), Some("aws-sqs"));
+        // Both sim and sim-worker (which uses it) move with it.
+        assert_eq!(
+            plan.rendered.compose.matches("http://nas:9324").count(),
+            1,
+            "sim's endpoint"
+        );
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+        let now = app.resource_show(wl, "sim.jobs").await.unwrap().resource;
+        assert_eq!(now.backend.as_deref(), Some("nas-sqs"));
+        assert_eq!(now.status, ikit_core::ResourceStatus::Ready);
+
+        // The old queue is still there, listed as replaced; the spec shows only the new one.
+        let listed = app.resources_list(Some(wl)).await.unwrap();
+        let old = listed.iter().find(|r| r.resource.id == first.id).unwrap();
+        assert_eq!(old.resource.replaced_by, Some(now.id));
+        assert!(old.used_by.is_empty());
+        assert!(
+            driver
+                .items
+                .lock()
+                .unwrap()
+                .contains_key(&first.external_id)
+        );
+
+        // Back to aws-sqs: the old queue is current again, nothing new is created.
+        let back = app.resource_bind(wl, "sim.jobs", "aws-sqs").await.unwrap();
+        assert_eq!(back.id, first.id);
+        let plan = app.deploy_plan(wl).await.unwrap();
+        assert!(plan.resources.iter().all(|r| r.resource != "sim.jobs"));
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+
+        // The current one can't go while what it replaced is recorded; --replaced removes those.
+        app.services_remove(wl, &["sim-worker".into(), "sim".into()])
+            .await
+            .unwrap();
+        let err = app
+            .resource_remove(wl, "sim.jobs", false, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("--replaced"), "{err}");
+        assert_eq!(
+            app.resource_remove(wl, "sim.jobs", false, true)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(!driver.items.lock().unwrap().contains_key(&now.external_id));
+        assert_eq!(
+            app.resource_remove(wl, "sim.jobs", false, false)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            !driver
+                .items
+                .lock()
+                .unwrap()
+                .contains_key(&first.external_id)
+        );
     }
 
     #[tokio::test]
@@ -2671,7 +2968,12 @@ services:
             .await
             .unwrap_err();
         assert!(err.to_string().contains("--delete-resources"), "{err}");
-        assert!(app.resource_remove(wl, "sim.jobs", false).await.unwrap());
+        assert_eq!(
+            app.resource_remove(wl, "sim.jobs", false, false)
+                .await
+                .unwrap(),
+            1
+        );
         assert!(
             !driver
                 .items
@@ -2940,6 +3242,7 @@ services:
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         let (a, b, c) = (
             "dev-wl-acme-00001",
@@ -3012,6 +3315,7 @@ services:
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add(wl, vec![nginx]).await.unwrap();
         // Published before the port was reserved.
@@ -3057,6 +3361,7 @@ services:
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         let (a, b) = ("dev-wl-acme-00001", "dev-wl-acme-00002");
         app.workload_create("dev", "box", None).await.unwrap();
@@ -3151,6 +3456,7 @@ services:
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add(wl, vec![traefik]).await.unwrap();
         let config = "envs: [dev, prod]\nprefix: wl-acme\nports:\n  range: [30000, 30010]\n";
@@ -3246,6 +3552,7 @@ services:
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add(wl, vec![nginx]).await.unwrap();
         std::fs::write(
@@ -3303,6 +3610,7 @@ services:
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add(wl, vec![nginx]).await.unwrap();
         std::fs::write(
@@ -3379,6 +3687,7 @@ services:
             constraint: "7".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add("prod-wl-acme-00001", vec![req])
             .await

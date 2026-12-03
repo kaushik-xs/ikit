@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT r.id AS \"id!\", w.name AS workload, r.service, r.name, r.api,\n                      b.name AS \"backend?\", r.external_id,\n                      r.outputs_json AS \"outputs_json: Json<BTreeMap<String, String>>\",\n                      r.origin, r.status, r.orphaned,\n                      r.created_at AS \"created_at: DateTime<Utc>\",\n                      r.updated_at AS \"updated_at: DateTime<Utc>\"\n               FROM workload_resources r\n               JOIN workloads w ON w.id = r.workload_id\n               LEFT JOIN resource_backends b ON b.id = r.backend_id\n               WHERE ?1 IS NULL OR r.workload_id = ?1\n               ORDER BY w.name, r.service, r.name",
+  "query": "SELECT r.id AS \"id!\", w.name AS workload, r.service, r.name, r.api,\n                      b.name AS \"backend?\", r.external_id,\n                      r.outputs_json AS \"outputs_json: Json<BTreeMap<String, String>>\",\n                      r.origin, r.status, r.orphaned, r.replaced_by,\n                      r.created_at AS \"created_at: DateTime<Utc>\",\n                      r.updated_at AS \"updated_at: DateTime<Utc>\"\n               FROM workload_resources r\n               JOIN workloads w ON w.id = r.workload_id\n               LEFT JOIN resource_backends b ON b.id = r.backend_id\n               WHERE ?1 IS NULL OR r.workload_id = ?1\n               ORDER BY w.name, r.service, r.name, r.replaced_by IS NULL, r.id",
   "describe": {
     "columns": [
       {
@@ -59,13 +59,18 @@
         "type_info": "Integer"
       },
       {
-        "name": "created_at: DateTime<Utc>",
+        "name": "replaced_by",
         "ordinal": 11,
+        "type_info": "Integer"
+      },
+      {
+        "name": "created_at: DateTime<Utc>",
+        "ordinal": 12,
         "type_info": "Text"
       },
       {
         "name": "updated_at: DateTime<Utc>",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Text"
       }
     ],
@@ -73,20 +78,21 @@
       "Right": 1
     },
     "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
       true,
       false,
       false,
       false,
       false,
+      false,
       true,
-      false,
-      false,
-      false,
-      false,
-      false,
       false,
       false
     ]
   },
-  "hash": "35c9288be91bfaa5b2f3289ac3242b3f8a1b651239b35d301bbb1eedbb7756c3"
+  "hash": "602e293b772bcf5642189e85885403f47bf0c34c1129585d26587f1ce4bcbe46"
 }

@@ -2155,10 +2155,48 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
         Err(e) => return bad(e),
     };
     let present = pages::present_services(&org, &wl).await;
-    let (_, needs) = match pages::resolve_new(&registry, &names, &present, &wl) {
+    let (chosen, needs) = match pages::resolve_new(&registry, &names, &present, &wl) {
         Ok(x) => x,
         Err(e) => return bad(e),
     };
+    // Slot bI holds the backend picked for stores[i], "" for the env's default.
+    let env = pages::arr(
+        &ikit::json(&["--org", &org, "wl", "list"])
+            .await
+            .unwrap_or_default(),
+    )
+    .into_iter()
+    .find(|w| w["name"] == wl.as_str())
+    .map(|w| pages::st(&w["env"]))
+    .unwrap_or_default();
+    let stores = pages::store_choices(
+        &registry,
+        &chosen,
+        &pages::resource_backends(&org).await,
+        &env,
+    );
+    let mut backends: Vec<String> = Vec::new();
+    for (i, st) in stores.iter().take(pages::STORE_SLOTS).enumerate() {
+        let v = s(&b, &format!("b{i}"));
+        if v.is_empty() {
+            continue;
+        }
+        if !pages::arr(&st["options"])
+            .iter()
+            .any(|o| o["value"] == v.as_str())
+        {
+            return bad(format!(
+                "{}.{} can't go on {v}",
+                pages::st(&st["service"]),
+                pages::st(&st["need"])
+            ));
+        }
+        backends.push(format!(
+            "{}.{}={v}",
+            pages::st(&st["service"]),
+            pages::st(&st["need"])
+        ));
+    }
     // Slot i holds the value of needs[i].
     let mut args: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "add"]
         .iter()
@@ -2169,6 +2207,9 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
         args.extend(["--group".into(), group.clone()]);
     }
     args.push("--with-deps".into());
+    for b in backends {
+        args.extend(["--backend".into(), b]);
+    }
     let mut envs: Vec<(String, String)> = Vec::new();
     for (i, n) in needs.iter().enumerate() {
         let v = s(&b, &format!("v{i}"));

@@ -248,10 +248,22 @@ pub fn print_plan(p: &DeployPlan) {
     for r in &p.resources {
         let kind = r.api.kind();
         let on = r.backend.as_deref().unwrap_or("no backend yet");
+        if let Some(old) = &r.replaces {
+            let was = old.backend.as_deref().unwrap_or("its backend");
+            println!("  ~ {}  {was} ({}) → {on} ({})", r.resource, old.api, r.api);
+        }
         println!(
             "  + {kind:<6} {}  ({} via {on}, for {})",
             r.external_id, r.api, r.resource
         );
+        if let Some(old) = &r.replaces {
+            println!(
+                "    ! {} stays on {}: nothing in it is copied. Drain or copy it, then `ikit res rm {} --replaced`.",
+                old.external_id,
+                old.backend.as_deref().unwrap_or("its backend"),
+                r.resource
+            );
+        }
     }
     for i in &p.identities {
         let n = i.covers.len();

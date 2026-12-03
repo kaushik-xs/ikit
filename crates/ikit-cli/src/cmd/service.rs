@@ -42,6 +42,12 @@ pub enum ServiceCmd {
         /// Secrets come from prompts or IKIT_SECRET_<SERVICE>_<KEY>.
         #[arg(long = "set", value_name = "SERVICE.KEY=VALUE")]
         set: Vec<String>,
+        /// Backend for one of a service's own buckets or queues: SERVICE.NEED=BACKEND
+        /// (repeatable), SERVICE being the instance name, e.g. sim.jobs=rabbitmq. It must speak
+        /// one of the APIs the need lists. Others go on the env's binding; interactively, a
+        /// need with several candidate backends is asked about.
+        #[arg(long = "backend", value_name = "SERVICE.NEED=BACKEND")]
+        backend: Vec<String>,
     },
     /// Change a service: move it to another group, switch its version constraint, and set,
     /// unset or generate env values, all in one step. Everything is checked against the
@@ -200,6 +206,7 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
             name,
             with_deps,
             set,
+            backend,
         } => {
             if name.is_some() && services.len() != 1 {
                 bail!("--name renames one service; add the others with their own `ikit svc add`");
@@ -219,7 +226,7 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                     group,
                 })
                 .collect();
-            super::group::add(ctx, &app, &wl, wanted, with_deps, set).await?;
+            super::group::add(ctx, &app, &wl, wanted, with_deps, set, backend).await?;
         }
         ServiceCmd::Edit {
             name,

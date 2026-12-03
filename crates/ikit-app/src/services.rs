@@ -22,6 +22,8 @@ pub struct ServiceRequest {
     pub group: Category,
     /// Env values, secret and non-secret; split by the version's env schema.
     pub env: BTreeMap<String, String>,
+    /// Backends chosen for its own resources; the env's binding serves the rest.
+    pub backends: Vec<crate::resources::NeedBackend>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -294,6 +296,7 @@ impl App {
             version: RegistryVersion,
             env: BTreeMap<String, String>,
             secrets: BTreeMap<String, String>,
+            backends: Vec<crate::resources::NeedBackend>,
         }
         let mut prepared = Vec::new();
         for req in requests {
@@ -314,7 +317,10 @@ impl App {
             }
             let (env, mut secrets) = split_env(&name, &version.spec, req.env)?;
             fill_generated(&version.spec, &mut secrets);
+            self.check_need_backends(&name, &version.spec, &req.backends)
+                .await?;
             prepared.push(Prepared {
+                backends: req.backends,
                 name,
                 group: req.group,
                 registry_id: entry.service.id,
@@ -359,6 +365,13 @@ impl App {
             }
         }
         self.write_spec(workload).await?;
+        // Checked above; recorded now that the services' resources exist as pending rows.
+        for p in &prepared {
+            for c in &p.backends {
+                self.resource_bind(workload, &format!("{}.{}", p.name, c.need), &c.backend)
+                    .await?;
+            }
+        }
 
         self.after_services_changed(workload).await;
 
@@ -913,7 +926,8 @@ impl App {
         Ok(services
             .iter()
             .map(|s| {
-                let spec = specs.remove(&s.version_id).unwrap_or_default();
+                // Two instances of one version share its spec.
+                let spec = specs.get(&s.version_id).cloned().unwrap_or_default();
                 (
                     s.name.clone(),
                     s.registry_service.clone(),
@@ -949,6 +963,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
+            backends: Vec::new(),
         }
     }
 

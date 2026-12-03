@@ -281,8 +281,8 @@ Add a service with its first version. For full specs, use `ikit registry import`
 - `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
 - `--volume` Volume: NAME:/container/path (repeatable)
 - `--depends-on` Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable)
-- `--need` Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
-- `--env-from` Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url (repeatable)
+- `--need` Resource the service needs, created per workload: NAME:API[|API...][:OPTION,...] with APIs s3, sqs or amqp, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10, jobs:sqs|amqp (the code speaks either; each workload service picks one) or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
+- `--env-from` Env var filled from a reference: NAME[@API]=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url. With @API it is set only when the resource is on that API, e.g. AMQP_URL@amqp=resource:jobs.url (repeatable)
 - `--command` Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py". Arguments containing spaces need `registry import`. With `version set`, "" clears it
 - `--replicas` Containers to run per instance (compose deploy.replicas), e.g. 3 workers on one queue
 - `--display-name`
@@ -326,8 +326,8 @@ Change an existing version in place: image, digest, notes, or spec entries. Spec
 - `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
 - `--volume` Volume: NAME:/container/path (repeatable)
 - `--depends-on` Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable)
-- `--need` Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
-- `--env-from` Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url (repeatable)
+- `--need` Resource the service needs, created per workload: NAME:API[|API...][:OPTION,...] with APIs s3, sqs or amqp, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10, jobs:sqs|amqp (the code speaks either; each workload service picks one) or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
+- `--env-from` Env var filled from a reference: NAME[@API]=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url. With @API it is set only when the resource is on that API, e.g. AMQP_URL@amqp=resource:jobs.url (repeatable)
 - `--command` Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py". Arguments containing spaces need `registry import`. With `version set`, "" clears it
 - `--replicas` Containers to run per instance (compose deploy.replicas), e.g. 3 workers on one queue
 - `--remove-env`
@@ -351,8 +351,8 @@ Add a version. Without spec flags, the spec is copied from --from or the newest 
 - `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
 - `--volume` Volume: NAME:/container/path (repeatable)
 - `--depends-on` Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable)
-- `--need` Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
-- `--env-from` Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url (repeatable)
+- `--need` Resource the service needs, created per workload: NAME:API[|API...][:OPTION,...] with APIs s3, sqs or amqp, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10, jobs:sqs|amqp (the code speaks either; each workload service picks one) or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
+- `--env-from` Env var filled from a reference: NAME[@API]=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url. With @API it is set only when the resource is on that API, e.g. AMQP_URL@amqp=resource:jobs.url (repeatable)
 - `--command` Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py". Arguments containing spaces need `registry import`. With `version set`, "" clears it
 - `--replicas` Containers to run per instance (compose deploy.replicas), e.g. 3 workers on one queue
 
@@ -687,6 +687,7 @@ Add services from the registry to a group (created if needed). Without --service
 - `--with-deps` Add missing dependencies without asking
 - `--all-categories` Offer services from every category, not just this group's
 - `--set` Env value: SERVICE.KEY=VALUE (repeatable). Secrets come from prompts or IKIT_SECRET_<SERVICE>_<KEY>
+- `--backend` Backend for one of a service's own buckets or queues: SERVICE.NEED=BACKEND (repeatable), SERVICE being the instance name, e.g. sim.jobs=rabbitmq. It must speak one of the APIs the need lists. Others go on the env's binding; interactively, a need with several candidate backends is asked about
 
 ### `ikit sg list`
 
@@ -1211,10 +1212,11 @@ Show one resource: <service>.<resource>
 
 ### `ikit res bind`
 
-Create a resource on this backend instead of the one bound to the workload's env. Only before it exists
+Put a resource on this backend instead of the one bound to the workload's env; the backend must speak one of the APIs the service's need lists. Before it exists it just moves. Once it exists it is replaced: the next `ikit apply` creates a new one there and leaves the old one (nothing is copied) for `ikit res rm <resource> --replaced`
 
 - `<RESOURCE>`
 - `<BACKEND>`
+- `-y`, `--yes`
 
 ### `ikit res adopt`
 
@@ -1229,6 +1231,7 @@ Remove a resource no service needs any more (after `ikit svc rm`). One ikit crea
 
 - `<RESOURCE>`
 - `--keep` Forget it but leave it at the backend
+- `--replaced` Remove the ones it replaced when it was put on another backend, not it
 - `-y`, `--yes`
 
 ### `ikit res backend`
@@ -1343,6 +1346,7 @@ e.g. `ikit svc add postgres@16`, `ikit svc add orders-api@^1.4 redis --group app
 - `--name` Instance name, to run a registry service under another name or twice (e.g. a second postgres). Only with a single service
 - `--with-deps` Add missing dependencies without asking
 - `--set` Env value: SERVICE.KEY=VALUE (repeatable), SERVICE being the instance name. Secrets come from prompts or IKIT_SECRET_<SERVICE>_<KEY>
+- `--backend` Backend for one of a service's own buckets or queues: SERVICE.NEED=BACKEND (repeatable), SERVICE being the instance name, e.g. sim.jobs=rabbitmq. It must speak one of the APIs the need lists. Others go on the env's binding; interactively, a need with several candidate backends is asked about
 
 ### `ikit svc edit`
 

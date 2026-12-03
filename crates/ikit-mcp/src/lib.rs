@@ -242,6 +242,11 @@ pub struct ServiceAddArgs {
     /// Secrets cannot be set over MCP; services needing one must be added with the CLI.
     #[serde(default)]
     pub env: BTreeMap<String, BTreeMap<String, String>>,
+    /// Backends for services' own buckets and queues, per service then need, e.g.
+    /// {"sim": {"jobs": "rabbitmq"}}. Each must speak one of the APIs the need lists; needs
+    /// left out go on the env's binding.
+    #[serde(default)]
+    pub backends: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -822,6 +827,7 @@ impl IkitServer {
             return Err("`name` renames one service; add the others in their own call".to_owned());
         }
         let mut requests = Vec::new();
+        let mut backends = args.backends.clone();
         for s in &args.services {
             let dep: ikit_core::Dependency = s.parse().map_err(err)?;
             let (entry, version) = app
@@ -839,12 +845,23 @@ impl IkitServer {
                 ));
             }
             requests.push(ikit_app::ServiceRequest {
-                name: Some(name),
                 registry: dep.name,
                 constraint: dep.constraint,
                 group: group.unwrap_or(entry.service.category),
                 env,
+                backends: backends
+                    .remove(&name)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(need, backend)| ikit_app::NeedBackend { need, backend })
+                    .collect(),
+                name: Some(name),
             });
+        }
+        if let Some(service) = backends.keys().next() {
+            return Err(format!(
+                "`backends` names `{service}`, which is not one of the services being added"
+            ));
         }
         json(
             &app.services_add(&args.workload, requests)
@@ -1722,6 +1739,7 @@ mod tests {
             services: vec!["redis@7".into()],
             name: None,
             env: BTreeMap::new(),
+            backends: BTreeMap::new(),
         };
         server
             .service_add(Parameters(add), Extensions::default())
@@ -1734,6 +1752,7 @@ mod tests {
             services: vec!["redis@7".into()],
             name: Some("cache".into()),
             env: BTreeMap::new(),
+            backends: BTreeMap::new(),
         };
         server
             .service_add(Parameters(add), Extensions::default())
@@ -1849,6 +1868,7 @@ mod tests {
                 "postgres".into(),
                 BTreeMap::from([("POSTGRES_PASSWORD".into(), "x".into())]),
             )]),
+            backends: BTreeMap::new(),
         };
         let e = server
             .service_add(Parameters(secret), Extensions::default())
@@ -1917,6 +1937,7 @@ mod tests {
             services: vec!["redis@7".into()],
             name: None,
             env: BTreeMap::new(),
+            backends: BTreeMap::new(),
         };
         org.service_add(Parameters(redis(two)), none())
             .await

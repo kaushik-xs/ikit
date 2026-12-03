@@ -89,8 +89,8 @@ pub use remote::{
     org_status, org_unlock, remote_rm, remote_spec,
 };
 pub use resources::{
-    BackendChanges, IdentityAction, IdentityPlan, IdentityPolicies, NewBackendRequest,
-    PENDING_VALUE, ResourceInfo, ResourcePlan, UNBOUND_VALUE, parse_address,
+    BackendChanges, IdentityAction, IdentityPlan, IdentityPolicies, NeedBackend, NewBackendRequest,
+    PENDING_VALUE, Replaced, ResourceInfo, ResourcePlan, UNBOUND_VALUE, parse_address,
 };
 pub use routes::{RouteList, RouteRequest};
 pub use scripts::{

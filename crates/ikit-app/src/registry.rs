@@ -438,6 +438,7 @@ mod tests {
             constraint: "16".parse().unwrap(),
             group: Category::Data,
             env: [("POSTGRES_PASSWORD".to_owned(), "x".to_owned())].into(),
+            backends: Vec::new(),
         };
         app.services_add("dev-wl-acme-00001", vec![req])
             .await

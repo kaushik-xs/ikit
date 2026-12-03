@@ -158,6 +158,7 @@ mod tests {
             constraint: "7".parse().unwrap(),
             group,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         }
     }
 

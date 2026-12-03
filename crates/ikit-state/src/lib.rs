@@ -207,8 +207,16 @@ pub trait ResourceRepo: Send + Sync {
     async fn unbind(&self, env: &str, api: ResourceApi) -> Result<bool>;
     /// Resources of one workload, or of every workload, ordered by workload, service, name.
     async fn list(&self, workload_id: Option<i64>) -> Result<Vec<Resource>>;
-    /// Fails with `Conflict` if the service already has a resource with that name.
+    /// Fails with `Conflict` if the service already has a current (not replaced) resource
+    /// with that name.
     async fn insert(&self, workload_id: i64, new: NewResource<'_>) -> Result<Resource>;
+    /// Records `new` as what its `<service>.<name>` means from now on: every other row of that
+    /// address is orphaned and marked replaced by it. Fails with `NotFound` for an unknown
+    /// backend.
+    async fn insert_replacing(&self, workload_id: i64, new: NewResource<'_>) -> Result<Resource>;
+    /// Makes the existing row `id` current again (switching back to a backend it is on), and
+    /// the other rows of its address replaced by it.
+    async fn make_current(&self, id: i64) -> Result<()>;
     /// Fails with `NotFound` for an unknown backend.
     async fn update(&self, id: i64, update: ResourceUpdate<'_>) -> Result<()>;
     async fn delete(&self, id: i64) -> Result<bool>;
@@ -281,23 +289,28 @@ pub struct NewResource<'a> {
 /// Every mutable field of a resource; callers start from the current [`Resource`].
 #[derive(Debug, Clone, Copy)]
 pub struct ResourceUpdate<'a> {
+    /// Changes only while pending, when a need that speaks several APIs is put on a backend.
+    pub api: ResourceApi,
     pub backend: Option<&'a str>,
     pub external_id: &'a str,
     pub outputs: &'a BTreeMap<String, String>,
     pub origin: ResourceOrigin,
     pub status: ResourceStatus,
     pub orphaned: bool,
+    pub replaced_by: Option<i64>,
 }
 
 impl<'a> From<&'a Resource> for ResourceUpdate<'a> {
     fn from(r: &'a Resource) -> Self {
         Self {
+            api: r.api,
             backend: r.backend.as_deref(),
             external_id: &r.external_id,
             outputs: &r.outputs,
             origin: r.origin,
             status: r.status,
             orphaned: r.orphaned,
+            replaced_by: r.replaced_by,
         }
     }
 }

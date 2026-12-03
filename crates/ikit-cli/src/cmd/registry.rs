@@ -178,14 +178,16 @@ pub struct SpecArgs {
     /// Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable).
     #[arg(long = "depends-on", value_name = "SERVICE[@CONSTRAINT]")]
     depends_on: Vec<Dependency>,
-    /// Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or
-    /// sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning;
-    /// or NAME=SERVICE.RESOURCE to share another service's (repeatable).
+    /// Resource the service needs, created per workload: NAME:API[|API...][:OPTION,...] with
+    /// APIs s3, sqs or amqp, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10,
+    /// jobs:sqs|amqp (the code speaks either; each workload service picks one) or
+    /// assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable).
     #[arg(long = "need", value_name = "NAME:API[:OPTIONS]", value_parser = parse_need)]
     needs: Vec<Need>,
-    /// Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g.
-    /// SQS_QUEUE_URL=resource:jobs.url (repeatable).
-    #[arg(long = "env-from", value_name = "NAME=REFERENCE")]
+    /// Env var filled from a reference: NAME[@API]=resource:<name>.<field> (or service:…),
+    /// e.g. SQS_QUEUE_URL=resource:jobs.url. With @API it is set only when the resource is
+    /// on that API, e.g. AMQP_URL@amqp=resource:jobs.url (repeatable).
+    #[arg(long = "env-from", value_name = "NAME[@API]=REFERENCE")]
     env_from: Vec<String>,
     /// Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py".
     /// Arguments containing spaces need `registry import`. With `version set`, "" clears it.
@@ -308,11 +310,18 @@ impl SpecArgs {
         }));
         for e in self.env_from {
             let Some((name, reference)) = e.split_once('=') else {
-                bail!("--env-from takes NAME=REFERENCE, e.g. SQS_QUEUE_URL=resource:jobs.url");
+                bail!(
+                    "--env-from takes NAME[@API]=REFERENCE, e.g. SQS_QUEUE_URL=resource:jobs.url"
+                );
+            };
+            let (name, when) = match name.split_once('@') {
+                Some((name, api)) => (name, Some(api.parse::<ResourceApi>()?)),
+                None => (name, None),
             };
             env.push(EnvVar {
                 name: name.to_owned(),
                 from: Some(reference.to_owned()),
+                when,
                 ..Default::default()
             });
         }
@@ -1124,10 +1133,9 @@ fn render_entry(ctx: &Ctx, e: &RegistryEntry) -> anyhow::Result<()> {
                 .spec
                 .needs
                 .iter()
-                .map(|n| match (&n.uses, n.api) {
-                    (Some(u), _) => format!("{} = {u}", n.name),
-                    (None, Some(api)) => format!("{} ({api})", n.name),
-                    (None, None) => n.name.clone(),
+                .map(|n| match &n.uses {
+                    Some(u) => format!("{} = {u}", n.name),
+                    None => format!("{} ({})", n.name, n.apis_label()),
                 })
                 .collect();
             row.insert(5, needs.join("\n"));
@@ -1199,6 +1207,7 @@ fn parse_need(s: &str) -> Result<Need, String> {
             name: name.to_owned(),
             kind: None,
             api: None,
+            apis: Vec::new(),
             uses: Some(uses.to_owned()),
             options: NeedOptions::default(),
         };
@@ -1207,11 +1216,13 @@ fn parse_need(s: &str) -> Result<Need, String> {
     }
     let mut parts = s.splitn(3, ':');
     let name = parts.next().unwrap_or_default();
-    let api: ResourceApi = parts
+    let apis = parts
         .next()
-        .ok_or("expected NAME:API[:OPTIONS] or NAME=SERVICE.RESOURCE")?
-        .parse()
-        .map_err(|e: ikit_core::UnknownVariant| e.to_string())?;
+        .ok_or("expected NAME:API[|API...][:OPTIONS] or NAME=SERVICE.RESOURCE")?
+        .split('|')
+        .map(|a| a.parse::<ResourceApi>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     let mut options = NeedOptions::default();
     for opt in parts
         .next()
@@ -1241,13 +1252,7 @@ fn parse_need(s: &str) -> Result<Need, String> {
             }
         }
     }
-    let need = Need {
-        name: name.to_owned(),
-        kind: None,
-        api: Some(api),
-        uses: None,
-        options,
-    };
+    let need = Need::own(name, apis, options);
     need.validate()?;
     Ok(need)
 }
@@ -1272,11 +1277,16 @@ mod tests {
         assert_eq!(n.options.dead_letter.unwrap().max_receive, 10);
         let n = parse_need("assets:s3:versioning").unwrap();
         assert!(n.options.versioning);
+        let n = parse_need("jobs:sqs|amqp:dead_letter=3").unwrap();
+        assert_eq!(n.apis, [ResourceApi::Sqs, ResourceApi::Amqp]);
+        assert_eq!(n.api, None);
         let n = parse_need("jobs=simulation-service.jobs").unwrap();
         assert_eq!(n.uses.as_deref(), Some("simulation-service.jobs"));
         for bad in [
             "jobs",
             "jobs:kafka",
+            "jobs:sqs|s3",
+            "jobs:sqs|kafka",
             "assets:s3:dead_letter=3",
             "jobs:sqs:retention=x",
             "jobs=nodot",

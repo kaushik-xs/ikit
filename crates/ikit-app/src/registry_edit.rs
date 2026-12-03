@@ -467,6 +467,7 @@ mod tests {
             constraint: "16".parse().unwrap(),
             group: Category::Data,
             env,
+            backends: Vec::new(),
         };
         app.services_add("dev-wl-acme-00001", vec![req])
             .await

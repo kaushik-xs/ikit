@@ -237,6 +237,10 @@ fn rows(kind: &str, v: Json) -> Vec<Json> {
                     (_, b) if !b.is_empty() => format!("{b} (env binding)"),
                     _ => "none bound".to_owned(),
                 });
+                // One put on another backend since: still there, no longer what the address means.
+                if !r["replaced_by"].is_null() {
+                    r["status"] = json!(format!("{}, replaced", text(&r["status"])));
+                }
                 r
             })
             .collect(),

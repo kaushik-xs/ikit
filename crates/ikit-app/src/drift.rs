@@ -276,6 +276,7 @@ mod tests {
                 constraint: "latest".parse().unwrap(),
                 group: Category::Data,
                 env: BTreeMap::new(),
+                backends: Vec::new(),
             };
             app.services_add("dev-wl-acme-00001", vec![req])
                 .await

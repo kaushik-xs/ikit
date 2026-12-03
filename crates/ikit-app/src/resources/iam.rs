@@ -54,6 +54,8 @@ fn arns(r: &Resource, region: &str, account: &str) -> (Vec<String>, Vec<String>)
             }
             (queues, vec![])
         }
+        // Not an AWS resource: IAM has nothing to allow.
+        ResourceApi::Amqp => (vec![], vec![]),
     }
 }
 
@@ -70,6 +72,7 @@ pub(crate) fn service_policy(resources: &[&Resource], region: &str, account: &st
                 objects.extend(inner);
             }
             ResourceApi::Sqs => queues.extend(top),
+            ResourceApi::Amqp => {}
         }
     }
     let mut statements = Vec::new();
@@ -101,6 +104,7 @@ pub(crate) fn boundary_policy(prefix: &str, account: &str, extra: &[&Resource]) 
                 objects.extend(inner);
             }
             ResourceApi::Sqs => queues.extend(top),
+            ResourceApi::Amqp => {}
         }
     }
     json!({
@@ -190,6 +194,7 @@ mod tests {
             origin: ResourceOrigin::Created,
             status: ResourceStatus::Ready,
             orphaned: false,
+            replaced_by: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

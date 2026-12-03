@@ -260,6 +260,18 @@ fn direct_value(s: &ServiceInput, var: &EnvVar) -> Option<Resolved> {
     })
 }
 
+/// Whether the resource `reference` reads (`resource:<name>.<field>`, or a template reading
+/// one) is on `api`. An env var with `when: <api>` is only set when it is.
+fn resource_on(s: &ServiceInput, reference: &str, api: ResourceApi) -> bool {
+    let refs = match template_body(reference) {
+        Some(body) => ikit_core::template::template_refs(body).unwrap_or_default(),
+        None => vec![reference],
+    };
+    refs.into_iter()
+        .filter_map(|r| parse_reference(r)?.ok())
+        .any(|(name, _)| s.resources.get(name).is_some_and(|r| r.api == api))
+}
+
 /// Resolves `resource:<name>.<field>` from the service's own resources; `None` when the
 /// field has no value for this backend.
 fn resolve_resource(s: &ServiceInput, name: &str, field: &str) -> Result<Option<Resolved>, String> {
@@ -473,9 +485,14 @@ fn resolve_var(
     let Some(reference) = &var.from else {
         return Ok(direct_value(s, var));
     };
-    // A value set on the instance wins over the reference.
+    // A value set on the instance wins over the reference, `when` or not.
     if inst.env.contains_key(&var.name) || s.secrets.contains_key(&var.name) {
         return Ok(direct_value(s, var));
+    }
+    if let Some(when) = var.when
+        && !resource_on(s, reference, when)
+    {
+        return Ok(None);
     }
     if let Some(body) = template_body(reference) {
         return resolve_template(body, s, input, depth);
@@ -1292,6 +1309,65 @@ pub(crate) mod tests {
                 .to_string()
                 .contains("ikit res list")
         );
+    }
+
+    #[test]
+    fn env_vars_with_when_follow_the_resource_api() {
+        let mut input = sample();
+        let api = &mut input.services[1];
+        let var = |name: &str, from: &str, when: Option<ResourceApi>| EnvVar {
+            name: name.into(),
+            from: Some(from.into()),
+            when,
+            ..Default::default()
+        };
+        api.spec.env.extend([
+            var("QUEUE_API", "resource:jobs.api", None),
+            var("SQS_QUEUE_URL", "resource:jobs.url", Some(ResourceApi::Sqs)),
+            var("AMQP_URL", "resource:jobs.url", Some(ResourceApi::Amqp)),
+            var("AMQP_VHOST", "resource:jobs.vhost", Some(ResourceApi::Amqp)),
+        ]);
+        let on = |api: ResourceApi, fields: &[(&str, &str)]| ResourceValues {
+            api,
+            fields: fields
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        };
+        input.services[1].resources.insert(
+            "jobs".into(),
+            on(
+                ResourceApi::Amqp,
+                &[
+                    ("api", "amqp"),
+                    ("url", "amqp://u:p@mq:5672/v"),
+                    ("vhost", "v"),
+                ],
+            ),
+        );
+        let r = render(&input).unwrap();
+        let env = &yaml(&r.compose)["services"]["orders-api"]["environment"];
+        assert_eq!(env["QUEUE_API"], "amqp");
+        assert_eq!(env["AMQP_VHOST"], "v");
+        // `vhost` isn't an SQS field, but SQS_QUEUE_URL isn't read at all on amqp.
+        assert!(env.get("SQS_QUEUE_URL").is_none());
+        let secrets = yaml(&r.secrets);
+        let secret_env = &secrets["services"]["orders-api"]["environment"];
+        assert_eq!(secret_env["AMQP_URL"], "amqp://u:p@mq:5672/v");
+        assert!(secret_env.get("SQS_QUEUE_URL").is_none());
+
+        input.services[1].resources.insert(
+            "jobs".into(),
+            on(
+                ResourceApi::Sqs,
+                &[("api", "sqs"), ("url", "https://sqs/1/q")],
+            ),
+        );
+        let r = render(&input).unwrap();
+        let env = &yaml(&r.compose)["services"]["orders-api"]["environment"];
+        assert_eq!(env["SQS_QUEUE_URL"], "https://sqs/1/q");
+        assert_eq!(env["QUEUE_API"], "sqs");
+        assert!(env.get("AMQP_VHOST").is_none() && env.get("AMQP_URL").is_none());
     }
 
     #[test]
