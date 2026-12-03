@@ -17,7 +17,12 @@ root:
       style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
       children:
         - { type: include, props: { name: head-text, with: { title: Environments, text: "Each environment has an app part and a platform part. Open one to see what runs in it." } } }
-        - { type: ui-button, props: { label: New environment, icon: "space:rocket", href: /new } }
+        # New environment, with Create a workload (its services picked one by one) in the menu.
+        - type: ui-split-button
+          props: { label: New environment, menuLabel: More ways to add }
+          on: { click: { action: navigate, url: /new } }
+          children:
+            - { type: ui-menu-item, props: { label: Create a workload, href: /workloads/new } }
     - type: ui-card
       children:
         - type: if
