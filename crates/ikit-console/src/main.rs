@@ -1017,7 +1017,14 @@ async fn org_secrets_page(
     if let Ok(Json::Object(m)) = &mut d {
         m.insert("org".into(), json!(name));
     }
-    page(&app, "org-secrets", "orgs", &format!("Secrets of {name}"), d).await
+    page(
+        &app,
+        "org-secrets",
+        "orgs",
+        &format!("Secrets of {name}"),
+        d,
+    )
+    .await
 }
 
 /// A public key someone pasted: `age1…` or `ssh-ed25519 AAAA…` (a trailing SSH comment is
@@ -2743,6 +2750,21 @@ async fn registry_version_set(State(app): State<Shared>, AxJson(b): AxJson<Json>
     registry_job(&app, &b, title, args, org, name)
 }
 
+/// Pins a version to its image's current digest (`ikit registry version pin`), so deploys
+/// use `image@sha256:…`. Run again to re-pin after the tag was re-pushed.
+async fn registry_version_pin(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name, version) = (s(&b, "org"), s(&b, "name"), s(&b, "version"));
+    if !name_ok(&org) || !name_ok(&name) || !version_ok(&version) {
+        return bad("pick a version");
+    }
+    let args: Vec<String> = ["--org", &org, "registry", "version", "pin", &name, &version]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    let title = format!("Pin {name} {version}");
+    registry_job(&app, &b, title, args, org, name)
+}
+
 // ───────────────────────────── delete
 
 /// A route is `host` or `host/path`.
@@ -3039,6 +3061,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/registry/versions", post(registry_version_add))
         .route("/api/registry/sync", post(registry_sync_add))
         .route("/api/registry/version", post(registry_version_set))
+        .route("/api/registry/pin", post(registry_version_pin))
         .route("/services/new", get(service_new))
         .route("/services/edit", get(service_edit_page))
         .route("/api/services", post(service_add))

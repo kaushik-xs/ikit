@@ -1,5 +1,5 @@
-# Edit a registry service: its details (`ikit registry set`), its versions (deprecate or
-# delete one), add a version (`registry version add`, settings copied from another), and
+# Edit a registry service: its details (`ikit registry set`), its versions (pin to a digest,
+# deprecate or delete one), add a version (`registry version add`, settings copied from another), and
 # change a version in place (`registry version set`). Lists are comma separated.
 # Data: org, crumbs, service { name, displayName, description, category, owner, homepage,
 # tags, source }, versions [{ version, image, pinned, deprecated, state, env, envNames,
@@ -35,6 +35,13 @@ fragments:
     on:
       click:
         - { action: submit, endpoint: /api/registry/version, body: { org: "{{ org }}", name: "{{ service.name }}", version: "{{ row.version }}", deprecated: "{{ !row.deprecated }}" }, into: resp }
+        - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+  pin:
+    type: ui-menu-item
+    props: { label: "{{ row.pinned == 'Pinned' ? 'Re-pin' : 'Pin' }} {{ row.version }} to its digest" }
+    on:
+      click:
+        - { action: submit, endpoint: /api/registry/pin, body: { org: "{{ org }}", name: "{{ service.name }}", version: "{{ row.version }}" }, into: resp }
         - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
 root:
   type: stack
@@ -177,6 +184,9 @@ root:
             - type: ui-data-table-column
               props: { field: image, label: Image }
               children: [ { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
+            - type: ui-data-table-column
+              props: { field: pinned, label: Pin }
+              children: [ { type: ui-status-badge, props: { status: "{{ row.pinned }}", tones: { Pinned: success, "Not pinned": neutral, "Moving tag": warning } } } ]
             - { type: ui-data-table-column, props: { field: ports, label: Ports } }
             - type: ui-data-table-column
               props: { field: env, label: Env }
@@ -188,6 +198,7 @@ root:
                 - type: ui-dropdown-menu
                   props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
                   children:
+                    - { type: include, props: { name: pin } }
                     - { type: include, props: { name: deprecate } }
                     - { type: ui-menu-separator }
                     - { type: ui-menu-item, props: { label: "Delete {{ row.version }}…", variant: destructive, href: "/delete?kind=version&org={{ org }}&name={{ service.name }}&version={{ row.version }}" } }
