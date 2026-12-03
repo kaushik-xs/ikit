@@ -1531,7 +1531,11 @@ mod tests {
             .await
             .unwrap()
             .with_exec(host);
-        app.registry_add_builtins(&["nginx".into()]).await.unwrap();
+        let extra: ikit_core::registry::RegistryFile =
+            serde_yaml_ng::from_str(crate::testing::TEST_EXTRA).unwrap();
+        app.registry_import(&extra, ikit_core::registry::ImportMode::Merge)
+            .await
+            .unwrap();
         app.target_attach("box", Connection::Local).await.unwrap();
         let wl = app.workload_create("dev", "box").await.unwrap();
         let req = crate::ServiceRequest {

@@ -299,8 +299,12 @@ services:
         healthcheck: {command: [redis-cli, ping], interval: 10s, timeout: 3s, retries: 5}
 "#;
 
-    /// [`bare_app`] with every built-in service and [`TEST_REDIS`] in its registry, which
-    /// most tests deploy.
+    /// Services the tests deploy beyond the built-ins: older postgres versions, mysql, nginx
+    /// and traefik.
+    pub const TEST_EXTRA: &str = include_str!("../testdata/registry-extra.yaml");
+
+    /// [`bare_app`] with every built-in service, [`TEST_EXTRA`] and [`TEST_REDIS`] in its
+    /// registry, which most tests deploy.
     pub async fn app() -> (tempfile::TempDir, App, Arc<MemorySecretStore>) {
         let (dir, app, secrets) = bare_app().await;
         let all: Vec<String> = app
@@ -309,10 +313,12 @@ services:
             .map(|s| s.name)
             .collect();
         app.registry_add_builtins(&all).await.unwrap();
-        let redis: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(TEST_REDIS).unwrap();
-        app.registry_import(&redis, ikit_core::registry::ImportMode::Merge)
-            .await
-            .unwrap();
+        for yaml in [TEST_EXTRA, TEST_REDIS] {
+            let file: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(yaml).unwrap();
+            app.registry_import(&file, ikit_core::registry::ImportMode::Merge)
+                .await
+                .unwrap();
+        }
         (dir, app, secrets)
     }
 

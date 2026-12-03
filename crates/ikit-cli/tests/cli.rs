@@ -31,6 +31,8 @@ fn throwaway_key() -> String {
 }
 
 /// A redis the tests deploy: the built-ins carry valkey instead.
+const TEST_EXTRA: &str = include_str!("../../ikit-app/testdata/registry-extra.yaml");
+
 const TEST_REDIS: &str = r#"
 services:
   - name: redis
@@ -56,12 +58,14 @@ impl Ikit {
         };
         ikit.ok(&["init"]);
         ikit.ok(&["org", "create", &ikit.org.clone()]);
-        // A new org's registry is empty; the tests deploy the built-ins and a redis.
-        let builtins = ["postgres", "mysql", "valkey", "nginx", "traefik"];
-        ikit.ok(&[&["registry", "builtin", "add"][..], &builtins].concat());
-        let redis = ikit.home.path().join("test-redis.yaml");
-        std::fs::write(&redis, TEST_REDIS).unwrap();
-        ikit.ok(&["registry", "import", &redis.display().to_string()]);
+        // A new org's registry is empty; the tests deploy the built-ins, the services that
+        // used to be built in (mysql, nginx, traefik) and a redis.
+        ikit.ok(&["registry", "builtin", "add", "postgres", "valkey"]);
+        for (file, yaml) in [("test-extra.yaml", TEST_EXTRA), ("test-redis.yaml", TEST_REDIS)] {
+            let path = ikit.home.path().join(file);
+            std::fs::write(&path, yaml).unwrap();
+            ikit.ok(&["registry", "import", &path.display().to_string()]);
+        }
         ikit
     }
 

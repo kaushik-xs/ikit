@@ -383,10 +383,10 @@ mod tests {
         assert!(data.iter().all(|e| e.service.source == Source::Seed));
         // The full spec comes with it.
         let (_, v) = app
-            .registry_resolve("postgres", &"16".parse().unwrap())
+            .registry_resolve("postgres", &"18".parse().unwrap())
             .await
             .unwrap();
-        assert_eq!(v.version, Version::new(16, 6, 0));
+        assert_eq!(v.version, Version::new(18, 4, 0));
         assert!(v.spec.healthcheck.is_some() && !v.spec.volumes.is_empty());
 
         // Again: nothing new.
@@ -420,7 +420,7 @@ mod tests {
             .registry_show("postgres")
             .await
             .unwrap()
-            .version(&Version::new(17, 2, 0))
+            .version(&Version::new(18, 4, 0))
             .cloned();
         assert_eq!(Some(added.spec), newest_before.map(|v| v.spec));
     }
@@ -445,8 +445,8 @@ mod tests {
         let o = &app.registry_outdated(None).await.unwrap()[0];
         assert_eq!(
             (o.current.to_string(), o.wanted.clone(), o.latest.clone()),
-            ("16.6.0".to_owned(), None, Some(Version::new(17, 2, 0))),
-            "16 allows nothing newer; 17.2 is the newest"
+            ("16.6.0".to_owned(), None, Some(Version::new(18, 4, 0))),
+            "16 allows nothing newer; 18.4 is the newest"
         );
 
         let add = |v| AddVersion {

@@ -33,7 +33,7 @@ ikit org create globex --prefix gx --envs dev,uat,prod --color '#f97316'
 ikit org set acme --color '#22c55e' --logo https://acme.dev/logo.svg   # the console's accent and logo for it
 ikit org use acme                                  # or --org globex / IKIT_ORG=globex per command
 
-ikit registry builtin list                         # ready-made postgres, mysql, valkey, nginx, traefik
+ikit registry builtin list                         # ready-made postgres and valkey
 ikit registry builtin add postgres valkey          # with healthchecks, volumes and env
 ikit registry list --category data
 ikit registry show postgres

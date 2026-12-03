@@ -394,7 +394,7 @@ Remove a service and all its versions (refused while workloads use it)
 
 ### `ikit registry builtin`
 
-Ready-made services with full specs (postgres, mysql, valkey, nginx, traefik). A new org's registry starts empty; add the ones you want
+Ready-made services with full specs (postgres, valkey). A new org's registry starts empty; add the ones you want
 
 #### `ikit registry builtin list`
 

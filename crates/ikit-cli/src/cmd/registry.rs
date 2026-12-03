@@ -43,7 +43,7 @@ pub enum RegistryCmd {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Ready-made services with full specs (postgres, mysql, valkey, nginx, traefik). A new
+    /// Ready-made services with full specs (postgres, valkey). A new
     /// org's registry starts empty; add the ones you want.
     #[command(subcommand)]
     Builtin(BuiltinCmd),
