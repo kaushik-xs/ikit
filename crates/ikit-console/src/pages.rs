@@ -1600,6 +1600,16 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
     let (entry, usage) = tokio::join!(ik(&a), json_or(&u, json!([])));
     let entry = entry?;
     let usage = arr(&usage);
+    // Which environments set a value for each var: the services of every workload on it.
+    let mut wls: Vec<String> = usage.iter().map(|u| st(&u["workload"])).collect();
+    wls.sort();
+    wls.dedup();
+    let mut services = std::collections::HashMap::new();
+    for wl in wls {
+        let a = ["--org", org, "--wl", wl.as_str(), "wl", "show"];
+        let show = json_or(&a, Json::Null).await;
+        services.insert(wl, arr(&show["services"]));
+    }
     let mut versions = arr(&entry["versions"]);
     versions.sort_by_key(|v| std::cmp::Reverse(v["id"].as_i64().unwrap_or(0)));
     let rows: Vec<Json> = versions
@@ -1642,12 +1652,17 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
                 "ports": ports.join(", "),
                 "notes": v["release_notes"].as_str().unwrap_or(""),
                 "usedBy": users.join(", "),
+                "envRows": crate::env::version_rows(v, &usage, &services),
             })
         })
         .collect();
     let options: Vec<Json> = rows
         .iter()
         .map(|r| json!({ "value": r["version"], "label": format!("{}  {}", st(&r["version"]), st(&r["image"])) }))
+        .collect();
+    let env_by_version: serde_json::Map<String, Json> = rows
+        .iter()
+        .map(|r| (st(&r["version"]), r["envRows"].clone()))
         .collect();
     let newest = rows
         .first()
@@ -1683,6 +1698,7 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
         "versionOptions": options,
         "newest": newest,
         "repo": repo,
+        "envByVersion": env_by_version,
         "inUse": usage.len(),
         "categoryOptions": category_options(),
         "crumbs": [

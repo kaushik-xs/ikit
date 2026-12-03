@@ -182,7 +182,7 @@ root:
                       props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
                       children:
                         - { type: ui-menu-item, props: { label: "Edit {{ row.name }}…", href: "/services/edit?org={{ org }}&wl={{ wl.name }}&name={{ row.name }}" } }
-                        - { type: ui-menu-item, props: { label: "Change env values…", href: "/secrets/new?org={{ org }}&wl={{ wl.name }}" } }
+                        - { type: ui-menu-item, props: { label: "Env of {{ row.name }}…", href: "/services/env?org={{ org }}&wl={{ wl.name }}&svc={{ row.name }}" } }
                         - { type: ui-menu-separator }
                         - { type: ui-menu-item, props: { label: "Remove {{ row.name }}…", variant: destructive, href: "/delete?kind=service&org={{ org }}&wl={{ wl.name }}&name={{ row.name }}" } }
                         - { type: ui-menu-item, props: { label: "Remove the {{ row.group }} group…", variant: destructive, href: "/delete?kind=group&org={{ org }}&wl={{ wl.name }}&name={{ row.group }}" } }

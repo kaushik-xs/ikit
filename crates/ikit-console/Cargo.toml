@@ -12,6 +12,7 @@ exclude = ["docs"]
 anyhow.workspace = true
 axum = { workspace = true, features = ["json", "query", "form", "tokio", "http1", "macros", "original-uri", "matched-path", "tower-log", "tracing"] }
 chrono.workspace = true
+ikit-core.workspace = true
 include_dir = "0.7"
 reqwest.workspace = true
 sha2.workspace = true

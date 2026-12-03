@@ -1,1 +1,246 @@
-{"org": "acme", "orgCount": 1, "search": {"workloads": [{"label": "wl-acme-qa-001", "href": "/workloads/wl-acme-qa-001", "keywords": "acme qa"}], "targets": [], "orgs": [{"label": "acme", "href": "/targets?org=acme", "keywords": "wl-acme"}]}, "notifications": [{"id": 1, "title": "Launch qa", "body": "Finished", "when": "1 min ago", "tone": "success", "read": true}], "orgSwitch": [{"value": "acme", "label": "acme"}], "runningJobs": 1, "orgOptions": [{"value": "acme", "label": "acme"}], "service": {"name": "redis", "displayName": "Redis", "description": "In-memory key-value store", "category": "data", "owner": "", "homepage": "https://redis.io", "tags": "cache, kv", "source": "seed", "icon": "https://example.com/redis.png", "glyph": "it:database"}, "versions": [{"version": "7.4.2", "image": "redis:7.4.2", "pinned": "Not pinned", "deprecated": false, "state": "Active", "env": "", "envNames": [], "ports": "6379:redis", "notes": "", "usedBy": ""}, {"version": "7.4.1", "image": "redis:7.4.1", "pinned": "Pinned", "deprecated": true, "state": "Deprecated", "env": "REDIS_ARGS=--save 60 1", "envNames": ["REDIS_ARGS"], "ports": "6379:redis", "notes": "first", "usedBy": "wl-acme-dev-001/redis"}], "versionOptions": [{"value": "7.4.2", "label": "7.4.2  redis:7.4.2"}, {"value": "7.4.1", "label": "7.4.1  redis:7.4.1"}], "newest": "7.4.2", "inUse": 1, "categoryOptions": [{"value": "app", "label": "app: your own services"}, {"value": "platform", "label": "platform: proxies, gateways, shared services"}, {"value": "data", "label": "data: databases, caches, queues"}], "crumbs": [{"label": "Services", "href": "/registry?org=acme"}, {"label": "redis"}], "repo": "redis", "orgMenu": [{"name": "acme", "label": "Acme Corp", "sub": "acme \u00b7 2 workloads \u00b7 dev, qa", "initial": "A", "color": "#22c55e", "logo": "", "active": true}, {"name": "globex", "label": "globex", "sub": "0 workloads \u00b7 dev", "initial": "G", "color": "", "logo": "https://example.com/l.png", "active": false}], "orgLabel": "Acme Corp", "orgInitial": "A", "orgColor": "", "orgLogo": ""}
+{
+  "org": "acme",
+  "orgCount": 1,
+  "search": {
+    "workloads": [
+      {
+        "label": "wl-acme-qa-001",
+        "href": "/workloads/wl-acme-qa-001",
+        "keywords": "acme qa"
+      }
+    ],
+    "targets": [],
+    "orgs": [
+      {
+        "label": "acme",
+        "href": "/targets?org=acme",
+        "keywords": "wl-acme"
+      }
+    ]
+  },
+  "notifications": [
+    {
+      "id": 1,
+      "title": "Launch qa",
+      "body": "Finished",
+      "when": "1 min ago",
+      "tone": "success",
+      "read": true
+    }
+  ],
+  "orgSwitch": [
+    {
+      "value": "acme",
+      "label": "acme"
+    }
+  ],
+  "runningJobs": 1,
+  "orgOptions": [
+    {
+      "value": "acme",
+      "label": "acme"
+    }
+  ],
+  "service": {
+    "name": "redis",
+    "displayName": "Redis",
+    "description": "In-memory key-value store",
+    "category": "data",
+    "owner": "",
+    "homepage": "https://redis.io",
+    "tags": "cache, kv",
+    "source": "seed",
+    "icon": "https://example.com/redis.png",
+    "glyph": "it:database"
+  },
+  "versions": [
+    {
+      "version": "7.4.2",
+      "image": "redis:7.4.2",
+      "pinned": "Not pinned",
+      "deprecated": false,
+      "state": "Active",
+      "env": "",
+      "envNames": [],
+      "ports": "6379:redis",
+      "notes": "",
+      "usedBy": ""
+    },
+    {
+      "version": "7.4.1",
+      "image": "redis:7.4.1",
+      "pinned": "Pinned",
+      "deprecated": true,
+      "state": "Deprecated",
+      "env": "REDIS_ARGS=--save 60 1",
+      "envNames": [
+        "REDIS_ARGS"
+      ],
+      "ports": "6379:redis",
+      "notes": "first",
+      "usedBy": "wl-acme-dev-001/redis"
+    }
+  ],
+  "versionOptions": [
+    {
+      "value": "7.4.2",
+      "label": "7.4.2  redis:7.4.2"
+    },
+    {
+      "value": "7.4.1",
+      "label": "7.4.1  redis:7.4.1"
+    }
+  ],
+  "newest": "7.4.2",
+  "inUse": 1,
+  "categoryOptions": [
+    {
+      "value": "app",
+      "label": "app: your own services"
+    },
+    {
+      "value": "platform",
+      "label": "platform: proxies, gateways, shared services"
+    },
+    {
+      "value": "data",
+      "label": "data: databases, caches, queues"
+    }
+  ],
+  "crumbs": [
+    {
+      "label": "Services",
+      "href": "/registry?org=acme"
+    },
+    {
+      "label": "redis"
+    }
+  ],
+  "repo": "redis",
+  "orgMenu": [
+    {
+      "name": "acme",
+      "label": "Acme Corp",
+      "sub": "acme · 2 workloads · dev, qa",
+      "initial": "A",
+      "color": "#22c55e",
+      "logo": "",
+      "active": true
+    },
+    {
+      "name": "globex",
+      "label": "globex",
+      "sub": "0 workloads · dev",
+      "initial": "G",
+      "color": "",
+      "logo": "https://example.com/l.png",
+      "active": false
+    }
+  ],
+  "orgLabel": "Acme Corp",
+  "orgInitial": "A",
+  "orgColor": "",
+  "orgLogo": "",
+  "envByVersion": {
+    "7.4.2": [
+      {
+        "name": "LOG_LEVEL",
+        "kind": "optional",
+        "kindLabel": "Optional",
+        "locked": false,
+        "secret": false,
+        "default": "info",
+        "defaultShown": "info",
+        "description": "trace, debug, info, warn or error",
+        "setCount": 1,
+        "setIn": "wl-acme-dev-001 = warn"
+      },
+      {
+        "name": "FRONTEND_URL",
+        "kind": "required",
+        "kindLabel": "Required",
+        "locked": false,
+        "secret": false,
+        "default": "",
+        "defaultShown": "",
+        "description": "",
+        "setCount": 2,
+        "setIn": "wl-acme-dev-001 = http://localhost:3000, wl-acme-prod-001 = https://app.acme.dev"
+      },
+      {
+        "name": "SMTP_PASS",
+        "kind": "secret",
+        "kindLabel": "Secret, required",
+        "locked": false,
+        "secret": true,
+        "default": "",
+        "defaultShown": "",
+        "description": "",
+        "setCount": 2,
+        "setIn": "wl-acme-dev-001 (secret), wl-acme-prod-001 (secret)"
+      },
+      {
+        "name": "DATABASE_URL",
+        "kind": "from",
+        "kindLabel": "Filled at deploy from service:postgres.url",
+        "locked": true,
+        "secret": true,
+        "default": "",
+        "defaultShown": "",
+        "description": "",
+        "setCount": 0,
+        "setIn": "No environment sets it"
+      }
+    ],
+    "7.4.1": [
+      {
+        "name": "LOG_LEVEL",
+        "kind": "optional",
+        "kindLabel": "Optional",
+        "locked": false,
+        "secret": false,
+        "default": "info",
+        "defaultShown": "info",
+        "description": "trace, debug, info, warn or error",
+        "setCount": 1,
+        "setIn": "wl-acme-dev-001 = warn"
+      },
+      {
+        "name": "FRONTEND_URL",
+        "kind": "required",
+        "kindLabel": "Required",
+        "locked": false,
+        "secret": false,
+        "default": "",
+        "defaultShown": "",
+        "description": "",
+        "setCount": 2,
+        "setIn": "wl-acme-dev-001 = http://localhost:3000, wl-acme-prod-001 = https://app.acme.dev"
+      },
+      {
+        "name": "SMTP_PASS",
+        "kind": "secret",
+        "kindLabel": "Secret, required",
+        "locked": false,
+        "secret": true,
+        "default": "",
+        "defaultShown": "",
+        "description": "",
+        "setCount": 2,
+        "setIn": "wl-acme-dev-001 (secret), wl-acme-prod-001 (secret)"
+      },
+      {
+        "name": "DATABASE_URL",
+        "kind": "from",
+        "kindLabel": "Filled at deploy from service:postgres.url",
+        "locked": true,
+        "secret": true,
+        "default": "",
+        "defaultShown": "",
+        "description": "",
+        "setCount": 0,
+        "setIn": "No environment sets it"
+      }
+    ]
+  }
+}

@@ -258,6 +258,25 @@ pub struct VersionSetArgs {
     remove_depends_on: Vec<String>,
     #[arg(long = "remove-need", value_name = "NAME")]
     remove_needs: Vec<String>,
+    /// Optional env var without a default: set per workload, or left out (repeatable).
+    #[arg(long = "optional-env", value_name = "NAME")]
+    optional_env: Vec<String>,
+    /// Optional secret env var: set per workload in the keychain, or left out (repeatable).
+    #[arg(long = "optional-secret-env", value_name = "NAME")]
+    optional_secret_env: Vec<String>,
+    /// An env var's description, shown where its value is set; "" clears it (repeatable).
+    #[arg(long = "env-description", value_name = "NAME=TEXT")]
+    env_descriptions: Vec<String>,
+    /// Declare the vars of a .env file: NAME=VALUE becomes optional with that default,
+    /// NAME= optional without one. Names also given to --secret-env or
+    /// --optional-secret-env are declared secret and their value in the file is ignored:
+    /// set it per workload (`ikit svc set --env-file`).
+    #[arg(long = "env-file", value_name = "FILE")]
+    env_file: Option<std::path::PathBuf>,
+    /// Make the env var changes to this version and every later one, so they aren't lost
+    /// on the next upgrade. Only env var changes can go with it.
+    #[arg(long)]
+    onward: bool,
     /// Skip the confirmation when workloads use this version.
     #[arg(long, short)]
     yes: bool,
@@ -602,6 +621,11 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 remove_volumes,
                 remove_depends_on,
                 remove_needs,
+                optional_env,
+                optional_secret_env,
+                env_descriptions,
+                env_file,
+                onward,
                 yes,
             } = args;
             if let Some(image) = &image {
@@ -611,13 +635,14 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 .registry_usage(&name)
                 .await?
                 .into_iter()
-                .filter(|u| u.version == version)
-                .map(|u| format!("{}/{}", u.workload, u.service))
+                .filter(|u| u.version == version || (onward && u.version > version))
+                .map(|u| format!("{}/{} ({})", u.workload, u.service, u.version))
                 .collect();
             if !users.is_empty()
                 && !ctx.confirm(
                     &format!(
-                        "{name}@{version} is used by {}. Change it in place?",
+                        "{name}@{version}{} is used by {}. Change it in place?",
+                        if onward { " and later" } else { "" },
                         users.join(", ")
                     ),
                     yes,
@@ -627,7 +652,48 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             }
             let command = spec.command_argv();
             let replicas = spec.replicas.map(Some);
-            let spec = spec.into_spec()?;
+            let secret_names: Vec<String> = spec
+                .secret_env
+                .iter()
+                .chain(&optional_secret_env)
+                .cloned()
+                .collect();
+            let mut spec = spec.into_spec()?;
+            if let Some(file) = &env_file {
+                let text = fs::read_to_string(file)
+                    .with_context(|| format!("reading {}", file.display()))?;
+                let pairs = ikit_core::dotenv::parse(&text)
+                    .with_context(|| format!("reading {}", file.display()))?;
+                for (n, value) in pairs {
+                    if secret_names.contains(&n) || spec.env.iter().any(|e| e.name == n) {
+                        continue;
+                    }
+                    spec.env.push(EnvVar {
+                        name: n,
+                        default: (!value.is_empty()).then_some(value),
+                        ..Default::default()
+                    });
+                }
+            }
+            spec.env.extend(optional_env.into_iter().map(|name| EnvVar {
+                name,
+                ..Default::default()
+            }));
+            spec.env
+                .extend(optional_secret_env.into_iter().map(|name| EnvVar {
+                    name,
+                    secret: true,
+                    ..Default::default()
+                }));
+            let mut descriptions = std::collections::BTreeMap::new();
+            for d in env_descriptions {
+                let Some((n, text)) = d.split_once('=') else {
+                    bail!(
+                        "--env-description takes NAME=TEXT, e.g. LOG_LEVEL=\"trace, debug, info\""
+                    );
+                };
+                descriptions.insert(n.trim().to_owned(), text.to_owned());
+            }
             let changes = VersionChanges {
                 command,
                 replicas,
@@ -645,16 +711,35 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 remove_volumes,
                 remove_depends_on,
                 remove_needs,
+                env_descriptions: descriptions,
             };
-            let update = app
-                .registry_version_update(&name, &version, changes)
-                .await?;
+            let updates = if onward {
+                app.registry_env_update(&name, &version, changes, true)
+                    .await?
+            } else {
+                vec![
+                    app.registry_version_update(&name, &version, changes)
+                        .await?,
+                ]
+            };
             if ctx.output == Output::Json {
-                return print_json(&update);
+                return if onward {
+                    print_json(&updates)
+                } else {
+                    print_json(&updates[0])
+                };
             }
-            println!("Updated {name}@{version}.");
-            if !update.affected.is_empty() {
-                println!("Specs rewritten for: {}.", update.affected.join(", "));
+            let affected: Vec<&str> = updates
+                .iter()
+                .flat_map(|u| u.affected.iter().map(String::as_str))
+                .collect();
+            let versions: Vec<String> = updates
+                .iter()
+                .map(|u| u.version.version.to_string())
+                .collect();
+            println!("Updated {name}@{}.", versions.join(", "));
+            if !affected.is_empty() {
+                println!("Specs rewritten for: {}.", affected.join(", "));
             }
             render_entry(ctx, &app.registry_show(&name).await?)?;
         }

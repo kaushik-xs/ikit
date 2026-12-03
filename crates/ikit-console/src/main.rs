@@ -12,6 +12,7 @@
 
 mod access;
 mod alerts;
+mod env;
 mod environment;
 mod ikit;
 mod jobs;
@@ -3345,6 +3346,16 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/registry/versions", post(registry_version_add))
         .route("/api/registry/sync", post(registry_sync_add))
         .route("/api/registry/version", post(registry_version_set))
+        .route("/api/registry/env", post(env::registry_env_save))
+        .route("/api/registry/env/remove", post(env::registry_env_remove))
+        .route("/api/registry/env/preview", post(env::registry_env_preview))
+        .route("/api/registry/env/import", post(env::registry_env_import))
+        .route("/api/registry/env/export", get(env::registry_env_export))
+        .route("/services/env", get(env::service_env_page))
+        .route("/api/services/env", post(env::service_env_set))
+        .route("/api/services/env/preview", post(env::service_env_preview))
+        .route("/api/services/env/import", post(env::service_env_import))
+        .route("/api/services/env/export", get(env::service_env_export))
         .route("/api/registry/pin", post(registry_version_pin))
         .route("/services/new", get(service_new))
         .route("/services/edit", get(service_edit_page))

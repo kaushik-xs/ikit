@@ -61,5 +61,5 @@ root:
                 - type: stack
                   props: { gap: 8 }
                   children:
-                    - { type: ui-button, props: { label: Change its env values, variant: outline, href: "{{ '/secrets/new?org=' + org + '&wl=' + wl }}" }, style: { width: 100% } }
+                    - { type: ui-button, props: { label: Change its env values, variant: outline, href: "{{ '/services/env?org=' + org + '&wl=' + wl + '&svc=' + service.name }}" }, style: { width: 100% } }
                     - { type: ui-button, props: { label: "Remove {{ service.name }}…", variant: destructive, href: "{{ '/delete?kind=service&org=' + org + '&wl=' + wl + '&name=' + service.name }}" }, style: { width: 100% } }

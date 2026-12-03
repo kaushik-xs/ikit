@@ -133,6 +133,26 @@ pub enum ServiceCmd {
         /// Services that read it pick the new value up on their next apply.
         #[arg(long = "generate", value_name = "KEY")]
         generate: Vec<String>,
+        /// Set every value in a .env file, secrets included (vars the image marks secret go
+        /// to the keychain). Empty values are skipped; KEY=VALUE arguments win over the file.
+        /// A name the image doesn't declare is refused: declare it first with `ikit registry
+        /// version set <service> <version> --onward --optional-env NAME`.
+        #[arg(long = "env-file", value_name = "FILE")]
+        env_file: Option<std::path::PathBuf>,
+    },
+    /// Print the service's env as a .env file. The values set in this workload are lines;
+    /// the image's defaults, vars filled at deploy (`from:`) and unset ones are comments.
+    /// Secret values are left out unless --secrets, which asks first.
+    ///
+    /// e.g. `ikit svc env authrs > authrs.env`, then `ikit svc set authrs --env-file authrs.env`.
+    Env {
+        name: String,
+        /// Include secret values in clear text.
+        #[arg(long)]
+        secrets: bool,
+        /// With --secrets: skip the confirmation.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Publish container ports on the target's host, or stop publishing them. Takes effect
     /// on the next `ikit apply`.
@@ -410,9 +430,19 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
             secrets,
             unset,
             generate,
+            env_file,
         } => {
             let (_, version) = app.service_show(&wl, &name).await?;
-            let set = env_values(ctx, &name, &version.spec, &values, &secrets)?;
+            let mut set = match &env_file {
+                Some(file) => env_file_values(&name, &version.spec, file)?,
+                None => BTreeMap::new(),
+            };
+            set.extend(env_values(ctx, &name, &version.spec, &values, &secrets)?);
+            if set.is_empty() && unset.is_empty() && generate.is_empty() {
+                bail!(
+                    "nothing to set: give KEY=VALUE, --secret, --unset, --generate or a non-empty --env-file"
+                );
+            }
             let svc = app
                 .service_set_env_generating(&wl, &name, set, &unset, &generate)
                 .await?;
@@ -473,6 +503,64 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                 ports.join(", ")
             };
             println!("{name} publishes {ports}. Run `ikit apply` to make it take effect.");
+        }
+        ServiceCmd::Env { name, secrets, yes } => {
+            let (service, version) = app.service_show(&wl, &name).await?;
+            if secrets
+                && !service.secret_env.is_empty()
+                && !ctx.confirm(
+                    &format!("Print {name}'s secrets in {wl} in clear text?"),
+                    yes,
+                )?
+            {
+                return Ok(());
+            }
+            let mut rows = Vec::new();
+            for var in &version.spec.env {
+                let (value, source) = if let Some(from) = &var.from {
+                    (None, format!("from {from}"))
+                } else if var.secret {
+                    if !service.secret_env.contains(&var.name) {
+                        (None, "secret, not set".to_owned())
+                    } else if secrets {
+                        let v = app.service_secret_value(&wl, &name, &var.name).await?;
+                        (Some(v), "secret".to_owned())
+                    } else {
+                        (None, "secret, kept in the keychain".to_owned())
+                    }
+                } else if let Some(v) = service.env.get(&var.name) {
+                    (Some(v.clone()), "set".to_owned())
+                } else if let Some(d) = &var.default {
+                    (Some(d.clone()), "default".to_owned())
+                } else {
+                    (None, "not set".to_owned())
+                };
+                rows.push((var.name.clone(), value, source, var.secret));
+            }
+            if ctx.output == Output::Json {
+                let rows: Vec<_> = rows
+                    .iter()
+                    .map(|(n, v, s, secret)| {
+                        serde_json::json!({ "name": n, "value": v, "source": s, "secret": secret })
+                    })
+                    .collect();
+                return print_json(&rows);
+            }
+            println!(
+                "# {name} in {wl}: {}@{}",
+                service.registry_service, service.version
+            );
+            // Only what this workload sets is a live line, so importing the file back
+            // (`svc set --env-file`) doesn't pin the image's defaults here.
+            for (n, v, source, _) in rows {
+                match v {
+                    Some(v) if source == "set" || source == "secret" => {
+                        println!("{}", ikit_core::dotenv::line(&n, &v))
+                    }
+                    Some(v) => println!("# {}  ({source})", ikit_core::dotenv::line(&n, &v)),
+                    None => println!("# {n}=  ({source})"),
+                }
+            }
         }
         ServiceCmd::Secret(SecretCmd::Show { name, key, yes }) => {
             // Check it exists before asking, so a typo fails without a prompt.
@@ -537,6 +625,32 @@ fn env_values(
         set.insert(k.clone(), value);
     }
     Ok(set)
+}
+
+/// The non-empty values of a `.env` file, checked against `spec` like `KEY=VALUE`s, except
+/// that secrets may come from it (the file is already on disk, not on a command line).
+fn env_file_values(
+    name: &str,
+    spec: &ServiceSpec,
+    file: &std::path::Path,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let text =
+        std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let pairs =
+        ikit_core::dotenv::parse(&text).with_context(|| format!("reading {}", file.display()))?;
+    let unknown: Vec<&str> = pairs
+        .iter()
+        .filter(|(k, _)| spec.env_var(k).is_none())
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if !unknown.is_empty() {
+        bail!(
+            "{name} doesn't declare {}; declare them first, e.g. `ikit registry version set {name} <version> --onward --optional-env {}`",
+            unknown.join(", "),
+            unknown[0]
+        );
+    }
+    Ok(pairs.into_iter().filter(|(_, v)| !v.is_empty()).collect())
 }
 
 /// The service's environment as rendered into the compose file (references resolved).

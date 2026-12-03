@@ -142,7 +142,10 @@ impl Command {
                 GroupCmd::Add { .. } | GroupCmd::Rm { .. } => Write,
             },
             Command::Service(c) => match c {
-                ServiceCmd::List | ServiceCmd::Show { .. } | ServiceCmd::Secret(_) => Read,
+                ServiceCmd::List
+                | ServiceCmd::Show { .. }
+                | ServiceCmd::Env { .. }
+                | ServiceCmd::Secret(_) => Read,
                 ServiceCmd::Add { .. }
                 | ServiceCmd::Edit { .. }
                 | ServiceCmd::Upgrade { .. }

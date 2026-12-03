@@ -335,6 +335,11 @@ Change an existing version in place: image, digest, notes, or spec entries. Spec
 - `--remove-volume`
 - `--remove-depends-on`
 - `--remove-need`
+- `--optional-env` Optional env var without a default: set per workload, or left out (repeatable)
+- `--optional-secret-env` Optional secret env var: set per workload in the keychain, or left out (repeatable)
+- `--env-description` An env var's description, shown where its value is set; "" clears it (repeatable)
+- `--env-file` Declare the vars of a .env file: NAME=VALUE becomes optional with that default, NAME= optional without one. Names also given to --secret-env or --optional-secret-env are declared secret and their value in the file is ignored: set it per workload (`ikit svc set --env-file`)
+- `--onward` Make the env var changes to this version and every later one, so they aren't lost on the next upgrade. Only env var changes can go with it
 - `-y`, `--yes` Skip the confirmation when workloads use this version
 
 #### `ikit registry version add`
@@ -1397,6 +1402,17 @@ Set or unset env values
 - `--secret` Secret var to set; prompts, or reads IKIT_SECRET_<SERVICE>_<KEY> (repeatable)
 - `--unset`
 - `--generate` Generate (or regenerate) a secret the registry marks `generate:` (repeatable). Services that read it pick the new value up on their next apply
+- `--env-file` Set every value in a .env file, secrets included (vars the image marks secret go to the keychain). Empty values are skipped; KEY=VALUE arguments win over the file. A name the image doesn't declare is refused: declare it first with `ikit registry version set <service> <version> --onward --optional-env NAME`
+
+### `ikit svc env`
+
+Print the service's env as a .env file. The values set in this workload are lines; the image's defaults, vars filled at deploy (`from:`) and unset ones are comments. Secret values are left out unless --secrets, which asks first.
+
+e.g. `ikit svc env authrs > authrs.env`, then `ikit svc set authrs --env-file authrs.env`.
+
+- `<NAME>`
+- `--secrets` Include secret values in clear text
+- `-y`, `--yes` With --secrets: skip the confirmation
 
 ### `ikit svc publish`
 
