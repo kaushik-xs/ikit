@@ -10,7 +10,7 @@ use semver::Version;
 use sqlx::types::Json;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::{RegistryRepo, Result, StateError, map_constraint};
+use crate::{EnvHistoryWrite, RegistryRepo, Result, StateError, map_constraint};
 
 pub(super) struct SqliteRegistry {
     pool: SqlitePool,
@@ -369,6 +369,34 @@ impl RegistryRepo for SqliteRegistry {
             Some(id) => update_version(&mut conn, id, def).await.map(|()| true),
             None => Ok(false),
         }
+    }
+
+    async fn update_versions(
+        &self,
+        service: &str,
+        defs: &[VersionDef],
+        history: Option<EnvHistoryWrite<'_>>,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for def in defs {
+            let version = def.version.to_string();
+            let id = sqlx::query_scalar!(
+                r#"SELECT v.id AS "id!" FROM registry_versions v
+                   JOIN registry_services s ON s.id = v.service_id
+                   WHERE s.name = ? AND v.version = ?"#,
+                service,
+                version,
+            )
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| StateError::NotFound(format!("{service}@{version}")))?;
+            update_version(&mut tx, id, def).await?;
+        }
+        if let Some(h) = &history {
+            super::env_history::insert(&mut tx, h).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn delete_service(&self, name: &str) -> Result<bool> {

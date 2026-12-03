@@ -424,6 +424,22 @@ Write the registry as YAML (to stdout, or --file)
 
 - `-f`, `--file`
 
+### `ikit registry env-history`
+
+What changed in a service's env: its versions' declarations (the image) and the values environments set, newest first, with who and when. Secrets by name only
+
+- `<NAME>`
+- `--var` Only this var's changes
+- `--image-only` Only the image's changes, no environment's
+- `--limit` At most this many
+
+### `ikit registry env-compare`
+
+A service's env side by side in every environment running it: each var's value (set there, or the image's default) per environment, the ones that differ marked. Secrets show only whether they are set
+
+- `<NAME>`
+- `--differences` Only the vars whose values differ
+
 ### `ikit registry usage`
 
 Show which workload services use a registry service
@@ -1414,6 +1430,23 @@ e.g. `ikit svc env authrs > authrs.env`, then `ikit svc set authrs --env-file au
 - `--secrets` Include secret values in clear text
 - `-y`, `--yes` With --secrets: skip the confirmation
 
+### `ikit svc env-history`
+
+What changed in the service's env (every service's, without a name), newest first: who, when, and the value before and after (secrets by name only)
+
+- `<NAME>`
+- `--var` Only this var's changes
+- `--limit` At most this many
+
+### `ikit svc env-restore`
+
+Put the service's env back to how it was before a change (and everything after it), from `ikit svc env-history`. Plain values come back; what wasn't set then is unset. A secret that had another value before has to be entered again: its old value isn't kept. Takes effect on the next `ikit apply`
+
+- `<NAME>`
+- `--to` The change's number (ID in `ikit svc env-history`)
+- `--dry-run` Only show what it would do
+- `-y`, `--yes` Skip the confirmation
+
 ### `ikit svc publish`
 
 Publish container ports on the target's host, or stop publishing them. Takes effect on the next `ikit apply`.
@@ -1452,6 +1485,10 @@ Only the value goes to stdout, so `$(ikit svc secret show api DB_PASS --yes)` wo
 Say what needs someone: failed deploys, targets that don't answer, containers that keep restarting or aren't up, each with the command that helps. Exits 2 when there is something
 
 - `--all-orgs` Every org on this machine
+
+## `ikit version`
+
+This build of ikit: its release, the git commit it was built from and when (`-o json` for tools such as ikit-console, which warns when it runs another build)
 
 ## `ikit ask`
 

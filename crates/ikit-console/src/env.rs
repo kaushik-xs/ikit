@@ -5,7 +5,10 @@
 //!   picked and, by default, every later one (`registry version set --onward`), so they
 //!   aren't lost on the next upgrade.
 //! - an environment's (a workload service): the value it sets for each, over the image's
-//!   default (`svc set`). Secret values go to the keychain.
+//!   default (`svc set`). Secret values go to the org's encrypted secrets.
+//!
+//! Each of an environment's vars also shows whether it is live: the same as in the files
+//! last deployed, or waiting for the next deploy (from `ikit plan`).
 //!
 //! Both take a `.env` (pasted), shown as a review of what changes before anything is
 //! written, and both export one. Everything is done by the ikit CLI, as jobs.
@@ -507,9 +510,142 @@ async fn load_svc_body(b: &Json) -> Result<Svc, String> {
     load_svc(&s(b, "org"), &s(b, "wl"), &s(b, "svc")).await
 }
 
+/// How long the env page waits for `ikit plan` (it reads the target, over SSH for a remote
+/// one) before showing the live state as unknown.
+const PLAN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The workload's `ikit plan`, or why it isn't known.
+async fn plan_of(org: &str, wl: &str) -> Result<Json, String> {
+    match tokio::time::timeout(
+        PLAN_WAIT,
+        crate::ikit::json(&["--org", org, "--wl", wl, "plan"]),
+    )
+    .await
+    {
+        Ok(Ok(p)) => Ok(p),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err(format!(
+            "the target didn't answer within {}s",
+            PLAN_WAIT.as_secs()
+        )),
+    }
+}
+
+/// Whether each var of `svc` is live, from the workload's plan: `(summary, per var)`.
+/// The summary's `state` is `live` (deployed; `pending` says how many vars wait for the
+/// next deploy), `never` (not deployed yet) or `unknown` (`reason`). Per var: a label, a
+/// badge tone and what the next deploy changes (plain values only).
+fn live_status(plan: &Result<Json, String>, svc: &str) -> (Json, HashMap<String, Json>) {
+    let mut per = HashMap::new();
+    let plan = match plan {
+        Err(e) => {
+            return (
+                json!({ "state": "unknown", "reason": e, "pending": 0 }),
+                per,
+            );
+        }
+        Ok(p) => &p["plan"],
+    };
+    let changes = arr(&plan["changes"]);
+    let mine = changes.iter().find(|c| st(&c["service"]) == svc);
+    if plan["first_apply"] == true || mine.is_some_and(|c| c["action"] == "add") {
+        return (json!({ "state": "never", "pending": 0 }), per);
+    }
+    for e in mine.map(|c| arr(&c["env"])).unwrap_or_default() {
+        let detail = if e["secret"] == true {
+            match e["change"].as_str() {
+                Some("removed") => "removed".to_string(),
+                _ => "changed".to_string(),
+            }
+        } else {
+            match e["change"].as_str() {
+                Some("added") => format!("now: {}", short(&st(&e["to"]))),
+                Some("removed") => format!("was {}; removed", short(&st(&e["from"]))),
+                _ => format!("{} → {}", short(&st(&e["from"])), short(&st(&e["to"]))),
+            }
+        };
+        per.insert(
+            st(&e["name"]),
+            json!({ "label": "Waiting for deploy", "tone": "warning", "detail": detail }),
+        );
+    }
+    (json!({ "state": "live", "pending": per.len() }), per)
+}
+
+/// A recorded env change in a few words, as `ikit svc env-history` says it.
+pub(crate) fn change_text(r: &Json) -> String {
+    let v = |k: &str| match r[k].as_str() {
+        Some(x) => short(x),
+        None => "(none)".to_string(),
+    };
+    let secret = r["secret"] == true;
+    let mut out = match (r["change"].as_str().unwrap_or(""), secret) {
+        ("set", false) => format!("{} → {}", v("old_value"), v("new_value")),
+        ("unset", false) => format!("unset (was {})", v("old_value")),
+        ("set", true) => "secret set".into(),
+        ("unset", true) => "secret unset".into(),
+        ("generated", _) => "secret generated".into(),
+        ("exported", _) => "secret exported in clear text".into(),
+        ("declared", _) => "declared".into(),
+        ("removed", _) => "no longer declared".into(),
+        ("changed", _) => "declaration changed".into(),
+        (other, _) => other.to_string(),
+    };
+    if let Some(d) = r["detail"].as_str() {
+        out.push_str(&format!(" ({d})"));
+    }
+    out
+}
+
+/// History rows for a table: {id, batch, when, ago, who, where, name, change, restorable}.
+fn history_rows(list: &Json) -> Vec<Json> {
+    arr(list)
+        .iter()
+        .map(|r| {
+            let at = st(&r["at"]);
+            let place = match (r["workload"].as_str(), r["service"].as_str()) {
+                (Some(w), Some(s)) => format!("{w} · {s}"),
+                _ => format!("Image {}", st(&r["version"])),
+            };
+            json!({
+                "id": r["id"],
+                "batch": r["batch"],
+                "when": at.get(..16).unwrap_or(&at).replace('T', " "),
+                "ago": crate::pages::ago(&at),
+                "who": r["actor"],
+                "where": place,
+                "name": r["name"],
+                "change": change_text(r),
+                "secret": r["secret"],
+                "restorable": r["change"] != "exported" && r["workload"].is_string(),
+            })
+        })
+        .collect()
+}
+
 /// The Env page of one service in one environment.
 pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<Json> {
-    let x = load_svc(org, wl, svc).await.map_err(anyhow::Error::msg)?;
+    if !name_ok(org) || !name_ok(wl) || !name_ok(svc) {
+        anyhow::bail!("no such service");
+    }
+    let history_args = [
+        "--org",
+        org,
+        "--wl",
+        wl,
+        "svc",
+        "env-history",
+        svc,
+        "--limit",
+        "200",
+    ];
+    let (x, plan, history) = tokio::join!(
+        load_svc(org, wl, svc),
+        plan_of(org, wl),
+        crate::ikit::json(&history_args)
+    );
+    let x = x.map_err(anyhow::Error::msg)?;
+    let (live, mut live_of) = live_status(&plan, svc);
     let mut rows = Vec::new();
     let mut missing = 0;
     for e in arr(&x.spec()["env"]) {
@@ -521,7 +657,7 @@ pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<
             (from.to_string(), "Filled at deploy", "outline", false)
         } else if secret {
             if x.secret_set(&n) {
-                (mask("x"), "In the keychain", "success", true)
+                (mask("x"), "Set here (secret)", "success", true)
             } else if kind == "generated" {
                 (String::new(), "Generated when deployed", "outline", false)
             } else if kind == "secret" {
@@ -540,9 +676,24 @@ pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<
         } else {
             (String::new(), "Not set", "outline", false)
         };
+        // Unchanged since the last deploy: live, if it's there at all.
+        let live = match (live_of.remove(&n), live["state"].as_str()) {
+            (Some(l), _) => l,
+            (None, Some("live")) if is_set || !value.is_empty() || kind == "generated" => {
+                json!({ "label": "Live", "tone": "success", "detail": "" })
+            }
+            (None, Some("never")) => {
+                json!({ "label": "Not deployed yet", "tone": "outline", "detail": "" })
+            }
+            (None, Some("unknown")) => {
+                json!({ "label": "Unknown", "tone": "outline", "detail": "" })
+            }
+            _ => json!({ "label": "", "tone": "outline", "detail": "" }),
+        };
         rows.push(json!({
             "name": n,
             "value": value,
+            "live": live,
             "full": if secret { String::new() } else { x.set_value(&n).unwrap_or(default).to_string() },
             "source": source,
             "tone": tone,
@@ -567,6 +718,14 @@ pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<
         },
         "rows": rows,
         "missing": missing,
+        "history": history.map(|h| history_rows(&h)).unwrap_or_default(),
+        // Changes to vars the page doesn't list (filled in by ikit, e.g. from a link) still
+        // wait for the deploy, so they count.
+        "live": {
+            "state": live["state"],
+            "reason": live["reason"],
+            "pending": live["pending"],
+        },
         "crumbs": [
             { "label": "Environments", "href": "/workloads" },
             { "label": wl, "href": format!("/workloads/{wl}?org={org}") },
@@ -887,6 +1046,198 @@ pub async fn service_env_export(Query(q): Query<HashMap<String, String>>) -> Res
     }
 }
 
+/// What restoring a service's env to before change `to` would do, as rows for the
+/// dialog: {rows [{name, value, status, tone}], changes, reenter, undoes}.
+pub async fn service_env_restore_preview(AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, svc) = (s(&b, "org"), s(&b, "wl"), s(&b, "svc"));
+    let to = b["to"].as_i64().unwrap_or(0);
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&svc) || to <= 0 {
+        return bad("no such change");
+    }
+    let to_s = to.to_string();
+    let plan = match crate::ikit::json(&[
+        "--org",
+        &org,
+        "--wl",
+        &wl,
+        "svc",
+        "env-restore",
+        &svc,
+        "--to",
+        &to_s,
+        "--dry-run",
+    ])
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => return bad(e),
+    };
+    let mut rows = Vec::new();
+    if let Some(set) = plan["set"].as_object() {
+        for (k, v) in set {
+            rows.push(
+                json!({ "name": k, "value": short(&st(v)), "status": "Put back", "tone": "info" }),
+            );
+        }
+    }
+    for k in arr(&plan["unset"]) {
+        rows.push(json!({ "name": k, "value": "", "status": "Unset (wasn't set then)", "tone": "outline" }));
+    }
+    for k in arr(&plan["reenter"]) {
+        rows.push(json!({ "name": k, "value": "", "status": "Secret: enter it again", "tone": "warning" }));
+    }
+    let changes = plan["set"].as_object().map_or(0, |m| m.len()) + arr(&plan["unset"]).len();
+    AxJson(json!({
+        "rows": rows,
+        "changes": changes,
+        "reenter": arr(&plan["reenter"]).len(),
+        "undoes": plan["undoes"],
+        "to": to,
+    }))
+    .into_response()
+}
+
+/// Restores a service's env to before change `to`, as a job; deploys after it with `apply`.
+pub async fn service_env_restore(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, svc) = (s(&b, "org"), s(&b, "wl"), s(&b, "svc"));
+    let to = b["to"].as_i64().unwrap_or(0);
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&svc) || to <= 0 {
+        return bad("no such change");
+    }
+    let apply = b["apply"] == true;
+    let mut steps = vec!["Restore"];
+    if apply {
+        steps.extend(["Apply", "Status"]);
+    }
+    let id = app.jobs.start(
+        request_key(&("service-env-restore", &b)),
+        &format!("Restore {svc} env in {wl} to before #{to}"),
+        "workload",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            let to = to.to_string();
+            let w = ["--org", org.as_str(), "--wl", wl.as_str()];
+            ctx.step("Restore");
+            ctx.ikit(&[&w[..], &["svc", "env-restore", &svc, "--to", &to, "-y"]].concat())
+                .await?;
+            if apply {
+                ctx.step("Apply");
+                ctx.ikit(&[&w[..], &["apply", "-y"]].concat()).await?;
+                ctx.step("Status");
+                ctx.ikit(&[&w[..], &["status"]].concat()).await?;
+            }
+            ctx.link(
+                "Back to its env",
+                format!("/services/env?org={org}&wl={wl}&svc={svc}"),
+            );
+            ctx.link("Open the environment", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+// ───────────────────────────── one service's env across environments
+
+/// `/registry/env-compare`: a registry service's env side by side in every environment
+/// running it (`ikit registry env-compare`).
+pub async fn env_compare_data(org: &str, name: &str) -> anyhow::Result<Json> {
+    if !name_ok(org) || !name_ok(name) {
+        anyhow::bail!("no such service");
+    }
+    let c = crate::ikit::json(&["--org", org, "registry", "env-compare", name]).await?;
+    let columns = arr(&c["columns"]);
+    let rows: Vec<Json> = arr(&c["rows"])
+        .iter()
+        .map(|r| {
+            let cells: Vec<Json> = arr(&r["cells"])
+                .iter()
+                .map(|cell| {
+                    let v = cell["value"].as_str().map(short).unwrap_or_default();
+                    let (text, tone) = match cell["source"].as_str().unwrap_or("") {
+                        "set" => (v, "set"),
+                        "default" => (v, "default"),
+                        "from" => (format!("from {v}"), "default"),
+                        "secret-set" => ("set (secret)".to_string(), "set"),
+                        "generated" => ("generated at deploy".to_string(), "default"),
+                        "undeclared" => ("not declared".to_string(), "none"),
+                        _ => ("—".to_string(), "none"),
+                    };
+                    json!({ "text": text, "tone": tone })
+                })
+                .collect();
+            json!({
+                "name": r["name"],
+                "secret": r["secret"],
+                "differs": r["differs"],
+                "cells": cells,
+            })
+        })
+        .collect();
+    let differ = rows.iter().filter(|r| r["differs"] == true).count();
+    Ok(json!({
+        "org": org,
+        "name": name,
+        "columns": columns.iter().map(|col| json!({
+            "env": col["env"],
+            "workload": col["workload"],
+            "service": col["service"],
+            "version": col["version"],
+            "href": format!("/services/env?org={org}&wl={}&svc={}", st(&col["workload"]), st(&col["service"])),
+        })).collect::<Vec<_>>(),
+        "rows": rows,
+        "differ": differ,
+        "crumbs": [
+            { "label": "Services", "href": format!("/registry?org={org}") },
+            { "label": name, "href": format!("/registry/edit?org={org}&name={name}#env") },
+            { "label": "Compare environments" },
+        ],
+    }))
+}
+
+pub async fn env_compare_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    let (org, name) = (g("org"), g("name"));
+    if !name_ok(org) || !name_ok(name) {
+        return lost(&app, "There's no such service.").await;
+    }
+    let d = env_compare_data(org, name).await;
+    page(
+        &app,
+        "env-compare",
+        "registry",
+        &format!("{name} env across environments"),
+        d,
+    )
+    .await
+}
+
+/// The image's env history for the registry edit page: every change to `name`'s env,
+/// the image's and the environments'.
+pub async fn registry_history(org: &str, name: &str) -> Vec<Json> {
+    match crate::ikit::json(&[
+        "--org",
+        org,
+        "registry",
+        "env-history",
+        name,
+        "--limit",
+        "200",
+    ])
+    .await
+    {
+        Ok(h) => history_rows(&h),
+        Err(e) => {
+            tracing::debug!("{e}");
+            Vec::new()
+        }
+    }
+}
+
 /// The values a `.env` sets, for tests.
 #[cfg(test)]
 fn pairs_of(text: &str) -> std::collections::BTreeMap<String, String> {
@@ -918,6 +1269,40 @@ mod tests {
                 "version": { "spec": spec() },
             }),
         }
+    }
+
+    #[test]
+    fn live_status_reads_the_plan() {
+        let plan = Ok(json!({ "plan": { "first_apply": false, "changes": [
+            { "action": "update", "service": "authrs", "details": [], "env": [
+                { "name": "LOG_LEVEL", "change": "changed", "from": "debug", "to": "warn" },
+                { "name": "SMTP_PASS", "change": "changed", "secret": true },
+                { "name": "LINKED_URL", "change": "added", "to": "http://x" },
+            ] },
+            { "action": "update", "service": "other", "details": [], "env": [
+                { "name": "LOG_LEVEL", "change": "removed", "from": "x" },
+            ] },
+        ] } }));
+        let (sum, per) = live_status(&plan, "authrs");
+        assert_eq!(sum["state"], "live");
+        assert_eq!(sum["pending"], 3, "vars the page doesn't list count too");
+        assert_eq!(per["LOG_LEVEL"]["detail"], "debug → warn");
+        assert_eq!(
+            per["SMTP_PASS"]["detail"], "changed",
+            "never a secret's value"
+        );
+        assert_eq!(per["LINKED_URL"]["detail"], "now: http://x");
+
+        let never = Ok(json!({ "plan": { "first_apply": true, "changes": [] } }));
+        assert_eq!(live_status(&never, "authrs").0["state"], "never");
+        let added = Ok(json!({ "plan": { "first_apply": false, "changes": [
+            { "action": "add", "service": "authrs", "image": "x" } ] } }));
+        assert_eq!(live_status(&added, "authrs").0["state"], "never");
+        let (unknown, _) = live_status(&Err("no answer".into()), "authrs");
+        assert_eq!(
+            (unknown["state"].as_str(), unknown["reason"].as_str()),
+            (Some("unknown"), Some("no answer"))
+        );
     }
 
     #[test]

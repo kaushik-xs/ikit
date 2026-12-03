@@ -154,6 +154,35 @@ pub enum ServiceCmd {
         #[arg(long, short)]
         yes: bool,
     },
+    /// What changed in the service's env (every service's, without a name), newest first:
+    /// who, when, and the value before and after (secrets by name only).
+    #[command(name = "env-history")]
+    EnvHistory {
+        name: Option<String>,
+        /// Only this var's changes.
+        #[arg(long, value_name = "NAME")]
+        var: Option<String>,
+        /// At most this many.
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// Put the service's env back to how it was before a change (and everything after it),
+    /// from `ikit svc env-history`. Plain values come back; what wasn't set then is unset.
+    /// A secret that had another value before has to be entered again: its old value isn't
+    /// kept. Takes effect on the next `ikit apply`.
+    #[command(name = "env-restore")]
+    EnvRestore {
+        name: String,
+        /// The change's number (ID in `ikit svc env-history`).
+        #[arg(long, value_name = "ID")]
+        to: i64,
+        /// Only show what it would do.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip the confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Publish container ports on the target's host, or stop publishing them. Takes effect
     /// on the next `ikit apply`.
     ///
@@ -526,7 +555,7 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                         let v = app.service_secret_value(&wl, &name, &var.name).await?;
                         (Some(v), "secret".to_owned())
                     } else {
-                        (None, "secret, kept in the keychain".to_owned())
+                        (None, "secret, set".to_owned())
                     }
                 } else if let Some(v) = service.env.get(&var.name) {
                     (Some(v.clone()), "set".to_owned())
@@ -536,6 +565,14 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                     (None, "not set".to_owned())
                 };
                 rows.push((var.name.clone(), value, source, var.secret));
+            }
+            if secrets {
+                let shown: Vec<String> = rows
+                    .iter()
+                    .filter(|(_, v, _, secret)| *secret && v.is_some())
+                    .map(|(n, ..)| n.clone())
+                    .collect();
+                app.env_record_export(&wl, &name, &shown).await?;
             }
             if ctx.output == Output::Json {
                 let rows: Vec<_> = rows
@@ -561,6 +598,89 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                     None => println!("# {n}=  ({source})"),
                 }
             }
+        }
+        ServiceCmd::EnvHistory { name, var, limit } => {
+            if let Some(name) = &name {
+                app.service_show(&wl, name).await?;
+            }
+            let rows = app
+                .env_history(&ikit_core::env_history::EnvHistoryQuery {
+                    workload: Some(&wl),
+                    service: name.as_deref(),
+                    name: var.as_deref(),
+                    limit,
+                    ..Default::default()
+                })
+                .await?;
+            if ctx.output == Output::Json {
+                return print_json(&rows);
+            }
+            let what = name.as_deref().unwrap_or("any service");
+            if rows.is_empty() {
+                println!("No env changes recorded for {what} in {wl}.");
+                return Ok(());
+            }
+            let mut t = table(&["ID", "When", "Who", "Service", "Var", "Change"]);
+            for r in &rows {
+                t.add_row(vec![
+                    r.id.to_string(),
+                    r.at.format("%Y-%m-%d %H:%M").to_string(),
+                    r.actor.clone(),
+                    r.service.clone().unwrap_or_default(),
+                    r.name.clone(),
+                    describe_change(r),
+                ]);
+            }
+            println!("{t}");
+            println!("Undo with `ikit svc env-restore <service> --to <ID>`.");
+        }
+        ServiceCmd::EnvRestore {
+            name,
+            to,
+            dry_run,
+            yes,
+        } => {
+            let plan = app.env_restore_plan(&wl, &name, to).await?;
+            if dry_run && ctx.output == Output::Json {
+                return print_json(&plan);
+            }
+            if ctx.output == Output::Table {
+                for (k, v) in &plan.set {
+                    println!("  {}", ikit_core::dotenv::line(k, v));
+                }
+                for k in &plan.unset {
+                    println!("  unset {k}");
+                }
+                for k in &plan.reenter {
+                    println!(
+                        "  {k}: a secret with another value before; enter it again with `ikit svc set {name} --secret {k}`"
+                    );
+                }
+            }
+            if plan.is_empty() {
+                if ctx.output == Output::Json {
+                    return print_json(&plan);
+                }
+                println!("Nothing to restore: {name}'s values are as they were before #{to}.");
+                return Ok(());
+            }
+            if dry_run {
+                return Ok(());
+            }
+            if !ctx.confirm(
+                &format!(
+                    "Restore {name} in {wl} to before #{to} ({} change(s) undone)?",
+                    plan.undoes
+                ),
+                yes,
+            )? {
+                return Ok(());
+            }
+            let plan = app.env_restore(&wl, &name, to).await?;
+            if ctx.output == Output::Json {
+                return print_json(&plan);
+            }
+            println!("Restored. Run `ikit apply` to make it take effect.");
         }
         ServiceCmd::Secret(SecretCmd::Show { name, key, yes }) => {
             // Check it exists before asking, so a typo fails without a prompt.
@@ -722,4 +842,25 @@ pub fn parse_assignment(s: &str) -> anyhow::Result<(String, String)> {
         .split_once('=')
         .with_context(|| format!("expected KEY=VALUE, got `{s}`"))?;
     Ok((k.trim().to_owned(), v.to_owned()))
+}
+
+/// A change in a few words: `debug → warn`, `set (secret)`, `optional → required`.
+pub fn describe_change(r: &ikit_core::env_history::EnvChangeRecord) -> String {
+    use ikit_core::env_history::EnvChangeKind as K;
+    let v = |v: &Option<String>| v.clone().unwrap_or_else(|| "(none)".into());
+    let mut out = match (r.change, r.secret) {
+        (K::Set, false) => format!("{} → {}", v(&r.old_value), v(&r.new_value)),
+        (K::Unset, false) => format!("unset (was {})", v(&r.old_value)),
+        (K::Set, true) => "secret set".into(),
+        (K::Unset, true) => "secret unset".into(),
+        (K::Generated, _) => "secret generated".into(),
+        (K::Exported, _) => "secret exported in clear text".into(),
+        (K::Declared, _) => "declared".into(),
+        (K::Removed, _) => "no longer declared".into(),
+        (K::Changed, _) => "declaration changed".into(),
+    };
+    if let Some(d) = &r.detail {
+        out.push_str(&format!(" ({d})"));
+    }
+    out
 }

@@ -9,7 +9,12 @@ use semver::Version;
 use sqlx::types::Json;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::{NewRun, NewService, Result, ServiceUpdate, StateError, WorkloadRepo, map_constraint};
+use ikit_core::env_history::{EnvChangeRecord, EnvHistoryQuery};
+
+use crate::{
+    EnvHistoryWrite, NewRun, NewService, Result, ServiceUpdate, StateError, WorkloadRepo,
+    map_constraint,
+};
 
 pub(super) struct SqliteWorkloads {
     pool: SqlitePool,
@@ -302,9 +307,25 @@ impl WorkloadRepo for SqliteWorkloads {
         )
         .execute(&mut *tx)
         .await?;
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+        if let Some(h) = &update.history {
+            super::env_history::insert(&mut tx, h).await?;
+        }
         touch(&mut tx, workload_id).await?;
         tx.commit().await?;
-        Ok(result.rows_affected() > 0)
+        Ok(true)
+    }
+
+    async fn record_env(&self, history: EnvHistoryWrite<'_>) -> Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        super::env_history::insert(&mut conn, &history).await
+    }
+
+    async fn env_history(&self, q: &EnvHistoryQuery<'_>) -> Result<Vec<EnvChangeRecord>> {
+        let mut conn = self.pool.acquire().await?;
+        super::env_history::list(&mut conn, q).await
     }
 
     async fn move_service(&self, workload_id: i64, name: &str, group: Category) -> Result<bool> {

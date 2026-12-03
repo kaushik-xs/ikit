@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use ikit_core::env_history::{self, EnvChangeEntry};
 use ikit_core::registry::unknown_env;
 use ikit_core::{
     Category, Dependency, Generate, PortRequest, PublishedPort, RegistryVersion, ServiceInstance,
     ServiceSpec, VersionConstraint,
 };
-use ikit_state::{NewService, ServiceUpdate};
+use ikit_state::{EnvHistoryWrite, NewService, ServiceUpdate};
 use semver::Version;
 use serde::Serialize;
 
@@ -459,6 +460,7 @@ impl App {
             env: &service.env,
             secret_env: &secret_env,
             publish: &service.publish,
+            history: None,
         };
         self.store
             .workloads()
@@ -513,6 +515,18 @@ impl App {
         name: &str,
         edit: ServiceEdit,
     ) -> Result<ServiceEdited> {
+        self.service_edit_noted(workload, name, edit, None).await
+    }
+
+    /// [`App::service_edit`], with `note` on each env change it records (e.g. that it was
+    /// a restore).
+    pub(crate) async fn service_edit_noted(
+        &self,
+        workload: &str,
+        name: &str,
+        edit: ServiceEdit,
+        note: Option<&str>,
+    ) -> Result<ServiceEdited> {
         if edit.is_empty() {
             return Err(AppError::Invalid(format!(
                 "nothing to change for `{name}`: give a group, a version or env values"
@@ -564,6 +578,8 @@ impl App {
         } else {
             None
         };
+        // The secrets as they were, to tell which ones this edit changes.
+        let old_secret_values = secrets.clone();
 
         let mut env = service.env.clone();
         for k in &edit.unset {
@@ -639,12 +655,58 @@ impl App {
             }
         }
         let wl = self.workload_get(workload).await?;
+        let changed_secrets: Vec<String> = match (&old_secret_values, &secrets) {
+            (Some(old), Some(new)) => new
+                .iter()
+                .filter(|(k, v)| old.get(*k) != Some(*v))
+                .map(|(k, _)| k.clone())
+                .collect(),
+            _ => vec![],
+        };
+        let mut generated: Vec<String> = edit.generate.clone();
+        generated.extend(to_generate.iter().map(|n| (*n).to_owned()));
+        let entries: Vec<EnvChangeEntry> = env_history::service_changes(
+            &service.env,
+            &env,
+            &service.secret_env,
+            &secret_env,
+            &changed_secrets,
+            &generated,
+        )
+        .into_iter()
+        .map(|d| {
+            let first = d.secret && !service.secret_env.contains(&d.name);
+            EnvChangeEntry {
+                workload: Some(workload.to_owned()),
+                service: Some(name.to_owned()),
+                registry: service.registry_service.clone(),
+                version: version.version.to_string(),
+                detail: match (note, first) {
+                    (Some(n), true) => Some(format!("{n}; {}", crate::env_history::NOT_SET_BEFORE)),
+                    (Some(n), false) => Some(n.to_owned()),
+                    (None, true) => Some(crate::env_history::NOT_SET_BEFORE.to_owned()),
+                    (None, false) => None,
+                },
+                name: d.name,
+                change: d.change,
+                secret: d.secret,
+                old_value: d.old_value,
+                new_value: d.new_value,
+            }
+        })
+        .collect();
+        let batch = crate::env_history::batch_id();
         let update = ServiceUpdate {
             version_id: version.id,
             constraint: &constraint,
             env: &env,
             secret_env: &secret_env,
             publish: &service.publish,
+            history: (!entries.is_empty()).then_some(EnvHistoryWrite {
+                batch: &batch,
+                actor: &self.actor,
+                entries: &entries,
+            }),
         };
         self.store
             .workloads()
@@ -756,6 +818,7 @@ impl App {
             env: &service.env,
             secret_env: &service.secret_env,
             publish: &publish,
+            history: None,
         };
         self.store
             .workloads()

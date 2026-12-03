@@ -13,7 +13,11 @@
 # Data: org, orgOptions, envOptions, targetOptions, firstEnv, firstTarget, firstName,
 # prefix, nextNnn, nameVars, services [{ name, label, category, description, version,
 # needs }], and in part 2 chosen [{ name, label, category, added }], needs [{ service, key,
-# secret, description }], env, target, servicesCsv, depsAdded.
+# secret, description }], env, target, servicesCsv, depsAdded, and access (what deploying
+# them still needs: setup::access_needs, plus the ~/.aws choices): { needed, registries
+# [{ host, ghcr, services }], apis, apiUsers [{ api, users }], s3Options, sqsOptions,
+# firstS3, firstSqs, mode, hasExisting, awsProfiles, awsRegionOf, awsRegionOptions,
+# awsPick, awsPickRegion }.
 version: 1
 state:
   step: where
@@ -41,7 +45,45 @@ state:
   v13: ''
   v14: ''
   v15: ''
+  # The Access step (part 2): logins for up to three private registries, and where the
+  # env's buckets and queues go (setup.rs). Asked only for what's missing.
+  lu0: ''
+  lp0: ''
+  lu1: ''
+  lp1: ''
+  lu2: ''
+  lp2: ''
+  lPublic: false
+  bMode: "{{ access ? access.mode : 'aws' }}"
+  bS3: "{{ access ? access.firstS3 : '' }}"
+  bSqs: "{{ access ? access.firstSqs : '' }}"
+  awsProfile: "{{ access ? access.awsPick : '' }}"
+  region: "{{ access ? access.awsPickRegion : 'us-east-1' }}"
+  s3Endpoint: ''
+  sqsEndpoint: ''
+  accessKey: ''
+  secretKey: ''
 fragments:
+  # One registry login the Access step asks for: registry `i`, its state keys `u`, `p`.
+  login-slot:
+    type: if
+    props: { when: "{{ access.registries.length > i }}" }
+    children:
+      - type: stack
+        props: { gap: 10 }
+        children:
+          - type: text
+            props: { tag: div, value: "{{ access.registries[i].host }} · images of {{ access.registries[i].services }}" }
+            style: { font-weight: 600 }
+          - type: element
+            style: { display: grid, gap: 12, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)", "@media (max-width: 700px)": { grid-template-columns: "minmax(0, 1fr)" } }
+            children:
+              - type: ui-field
+                props: { label: "{{ access.registries[i].ghcr ? 'GitHub user' : 'User' }}" }
+                children: [ { type: ui-input, props: { bind: "{{ u }}", placeholder: "{{ access.registries[i].ghcr ? 'your GitHub login' : '' }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+              - type: ui-field
+                props: { label: "{{ access.registries[i].ghcr ? 'Token (classic, read:packages)' : 'Password or token' }}", description: "Kept in the org's encrypted secrets; ikit logs the target in before pulling." }
+                children: [ { type: ui-input, props: { bind: "{{ p }}", type: password, placeholder: "••••••••" }, attrs: { autocomplete: "off" } } ]
   # The name the template gives, as far as the page can tell.
   name-preview:
     type: text
@@ -209,7 +251,7 @@ root:
                     finish:
                       - action: submit
                         endpoint: /api/workloads
-                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}" }
+                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", logins: [ { user: "{{ lu0 }}", token: "{{ lp0 }}" }, { user: "{{ lu1 }}", token: "{{ lp1 }}" }, { user: "{{ lu2 }}", token: "{{ lp2 }}" } ], public: "{{ lPublic }}", backends: { mode: "{{ bMode }}", s3: "{{ bS3 }}", sqs: "{{ bSqs }}", awsProfile: "{{ awsProfile }}", region: "{{ region }}", s3Endpoint: "{{ s3Endpoint }}", sqsEndpoint: "{{ sqsEndpoint }}", accessKey: "{{ accessKey }}", secretKey: "{{ secretKey }}" } }
                         into: resp
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                   children:
@@ -246,6 +288,119 @@ root:
                             - { type: include, props: { name: need-slot, with: { i: 14, slot: v14 } } }
                             - { type: include, props: { name: need-slot, with: { i: 15, slot: v15 } } }
                     - type: ui-step
+                      props: { value: access, label: Access, description: "{{ !access.needed ? 'Nothing missing' : 'Logins and buckets' }}", valid: "{{ !access.needed || ((lPublic || ((access.registries.length < 1 || lp0 != '') && (access.registries.length < 2 || lp1 != '') && (access.registries.length < 3 || lp2 != ''))) && (access.apis.length == 0 || bMode == 'aws' || (bMode == 'existing' && (!includes(access.apis, 's3') || bS3 != '') && (!includes(access.apis, 'sqs') || bSqs != '')) || (bMode == 'endpoint' && accessKey != '' && secretKey != '' && (!includes(access.apis, 's3') || s3Endpoint != '') && (!includes(access.apis, 'sqs') || sqsEndpoint != '')))) }}" }
+                      children:
+                        - type: stack
+                          props: { gap: 18 }
+                          style: { padding-top: 12 }
+                          children:
+                            - type: if
+                              props: { when: "{{ !access.needed }}" }
+                              children:
+                                - type: ui-empty
+                                  props: { illustration: all-done, title: Nothing missing, description: "The org can pull these images, and {{ env }} already has somewhere for their buckets and queues." }
+                            # ── Private image registries
+                            - type: if
+                              props: { when: "{{ access.registries.length > 0 }}" }
+                              children:
+                                - type: stack
+                                  props: { gap: 14 }
+                                  children:
+                                    - { type: text, props: { tag: h4, value: Image registry login }, style: { margin: 0 } }
+                                    - { type: text, props: { value: "The org has no login for where these images come from, so pulling private ones fails." }, attrs: { class: mut } }
+                                    - type: if
+                                      props: { when: "{{ !lPublic }}" }
+                                      children:
+                                        - { type: include, props: { name: login-slot, with: { i: 0, u: lu0, p: lp0 } } }
+                                        - { type: include, props: { name: login-slot, with: { i: 1, u: lu1, p: lp1 } } }
+                                        - { type: include, props: { name: login-slot, with: { i: 2, u: lu2, p: lp2 } } }
+                                    - { type: ui-switch, props: { label: "These images are public: no login", bind: lPublic } }
+                            # ── Buckets and queues
+                            - type: if
+                              props: { when: "{{ access.apis.length > 0 }}" }
+                              children:
+                                - type: stack
+                                  props: { gap: 14 }
+                                  children:
+                                    - { type: text, props: { tag: h4, value: "Buckets and queues for {{ env }}" }, style: { margin: 0 } }
+                                    - type: list
+                                      props: { items: "{{ access.apiUsers }}", as: u }
+                                      children:
+                                        - { type: text, props: { tag: div, value: "{{ u.api == 's3' ? 'Buckets (S3)' : (u.api == 'sqs' ? 'Queues (SQS)' : u.api) }} for {{ u.users }}" }, attrs: { class: mut } }
+                                    - type: ui-field
+                                      props: { label: Where they go, description: "{{ env }} is bound to it, so every workload in {{ env }} puts its new buckets and queues there." }
+                                      children:
+                                        - type: ui-select
+                                          props:
+                                            bind: bMode
+                                            options:
+                                              - { value: existing, label: "A backend the org already has", disabled: "{{ !access.hasExisting }}" }
+                                              - { value: aws, label: "AWS, from a ~/.aws profile" }
+                                              - { value: endpoint, label: "My own S3 / SQS server (MinIO, LocalStack …)" }
+                                    - type: if
+                                      props: { when: "{{ bMode == 'existing' }}" }
+                                      children:
+                                        - type: element
+                                          style: { display: grid, gap: 12, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)" }
+                                          children:
+                                            - type: if
+                                              props: { when: "{{ includes(access.apis, 's3') }}" }
+                                              children:
+                                                - type: ui-field
+                                                  props: { label: Buckets }
+                                                  children: [ { type: ui-select, props: { bind: bS3, options: "{{ access.s3Options }}" } } ]
+                                            - type: if
+                                              props: { when: "{{ includes(access.apis, 'sqs') }}" }
+                                              children:
+                                                - type: ui-field
+                                                  props: { label: Queues }
+                                                  children: [ { type: ui-select, props: { bind: bSqs, options: "{{ access.sqsOptions }}" } } ]
+                                    - type: if
+                                      props: { when: "{{ bMode == 'aws' }}" }
+                                      children:
+                                        - type: element
+                                          style: { display: grid, gap: 12, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)" }
+                                          children:
+                                            - type: ui-field
+                                              props: { label: "~/.aws profile", description: "{{ access.awsProfiles.length == 0 ? 'No profiles in ~/.aws: type one, or leave it empty to use the default AWS credentials.' : 'Its keys create the buckets and queues.' }}" }
+                                              children:
+                                                - type: if
+                                                  props: { when: "{{ access.awsProfiles.length > 0 }}" }
+                                                  children:
+                                                    - type: ui-combobox
+                                                      props: { options: "{{ access.awsProfiles }}", bind: awsProfile, placeholder: Pick a profile, noOptionsText: "No such profile in ~/.aws" }
+                                                      on: { change: { action: set_state, key: region, value: "{{ access.awsRegionOf[awsProfile] ? access.awsRegionOf[awsProfile] : region }}" } }
+                                                - type: if
+                                                  props: { when: "{{ access.awsProfiles.length == 0 }}" }
+                                                  children: [ { type: ui-input, props: { bind: awsProfile, placeholder: "default" }, attrs: { autocomplete: "off" } } ]
+                                            - type: ui-field
+                                              props: { label: Region }
+                                              children: [ { type: ui-combobox, props: { options: "{{ access.awsRegionOptions }}", bind: region, placeholder: Pick a region, noOptionsText: No such region } } ]
+                                    - type: if
+                                      props: { when: "{{ bMode == 'endpoint' }}" }
+                                      children:
+                                        - type: element
+                                          style: { display: grid, gap: 12, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)" }
+                                          children:
+                                            - type: if
+                                              props: { when: "{{ includes(access.apis, 's3') }}" }
+                                              children:
+                                                - type: ui-field
+                                                  props: { label: S3 address }
+                                                  children: [ { type: ui-input, props: { bind: s3Endpoint, placeholder: "http://172.17.0.1:19000" }, attrs: { autocomplete: "off" } } ]
+                                            - type: if
+                                              props: { when: "{{ includes(access.apis, 'sqs') }}" }
+                                              children:
+                                                - type: ui-field
+                                                  props: { label: SQS address }
+                                                  children: [ { type: ui-input, props: { bind: sqsEndpoint, placeholder: "http://172.17.0.1:19324" }, attrs: { autocomplete: "off" } } ]
+                                            - type: ui-field
+                                              props: { label: Access key }
+                                              children: [ { type: ui-input, props: { bind: accessKey }, attrs: { autocomplete: "off" } } ]
+                                            - type: ui-field
+                                              props: { label: Secret key }
+                                              children: [ { type: ui-input, props: { bind: secretKey, type: password }, attrs: { autocomplete: "off" } } ]
+                    - type: ui-step
                       props: { value: review, label: Review }
                       children:
                         - type: stack
@@ -261,6 +416,14 @@ root:
                                 - { type: ui-description-item, props: { label: Environment, value: "{{ env }}" } }
                                 - { type: ui-description-item, props: { label: Target, value: "{{ target }}" } }
                                 - { type: ui-description-item, props: { label: Services, value: "{{ chosen.length + ' (' + depsAdded + ' added as dependencies)' }}" } }
+                                - type: if
+                                  props: { when: "{{ access.registries.length > 0 }}" }
+                                  children:
+                                    - { type: ui-description-item, props: { label: Registry login, value: "{{ lPublic ? 'None: the images are public' : join(map(access.registries, 'host'), ', ') }}" } }
+                                - type: if
+                                  props: { when: "{{ access.apis.length > 0 }}" }
+                                  children:
+                                    - { type: ui-description-item, props: { label: "Buckets and queues", value: "{{ bMode == 'existing' ? trim((includes(access.apis, 's3') ? bS3 + ' ' : '') + (includes(access.apis, 'sqs') ? bSqs : '')) : (bMode == 'aws' ? 'New on AWS (' + (awsProfile == '' ? 'default credentials' : awsProfile) + ', ' + region + ')' : 'Your server') }} · bound to {{ env }}" } }
                             - { type: ui-switch, props: { label: "Deploy when it's created (plan, then apply)", bind: deploy } }
                             - { type: text, props: { value: "{{ deploy ? 'It starts the containers on ' + target + ' right away.' : 'It is kept as a draft: deploy it from its page when you are ready.' }}" }, attrs: { class: mut } }
             - type: ui-card

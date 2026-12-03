@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod edge;
+mod env_history;
 mod hooks;
 mod networks;
 mod profiles;

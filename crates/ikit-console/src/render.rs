@@ -61,6 +61,14 @@ impl Files {
         }
     }
 
+    /// A binary file, such as a font.
+    pub fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        match &self.0 {
+            Some(dir) => std::fs::read(dir.join(path)).ok(),
+            None => EMBEDDED.get_file(path).map(|f| f.contents().to_vec()),
+        }
+    }
+
     /// Names of the screens, sorted.
     fn screens(&self) -> Vec<String> {
         let stem = |p: &std::path::Path| p.file_stem().map(|s| s.to_string_lossy().to_string());

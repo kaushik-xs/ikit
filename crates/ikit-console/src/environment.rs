@@ -236,7 +236,7 @@ fn recipe_has(text: &str, name: &str) -> bool {
         .any(|d| Json::deserialize(d).is_ok_and(|v| named(&v, name)))
 }
 
-fn docker_login(host: &str) -> bool {
+pub(crate) fn docker_login(host: &str) -> bool {
     let Ok(home) = std::env::var("HOME") else {
         return false;
     };
@@ -381,6 +381,28 @@ const AWS_REGIONS: &[(&str, &str)] = &[
     ("us-gov-east-1", "AWS GovCloud (US-East)"),
     ("us-gov-west-1", "AWS GovCloud (US-West)"),
 ];
+
+/// The AWS choices a form offers for buckets on AWS: the ~/.aws profiles (`awsProfiles`),
+/// each one's region (`awsRegionOf`), the region picker's options, and the profile to
+/// pick first for an org with `org_profiles` (`awsPick`) and its region.
+pub(crate) fn aws_choices(org_profiles: &Json) -> Json {
+    let text = aws_files();
+    let local = parse_aws_profiles(&text);
+    let regions = parse_aws_regions(&text);
+    let pick = aws_pick(org_profiles, &local);
+    let region = regions
+        .get(&pick)
+        .and_then(Json::as_str)
+        .unwrap_or("us-east-1")
+        .to_string();
+    json!({
+        "awsProfiles": local.iter().map(|p| json!({ "value": p, "label": p, "badge": regions.get(p).cloned().unwrap_or(json!("")) })).collect::<Vec<_>>(),
+        "awsRegionOf": regions,
+        "awsRegionOptions": region_options(&regions),
+        "awsPick": pick,
+        "awsPickRegion": region,
+    })
+}
 
 /// The Region picker's options: every region by name and code, plus any a profile uses
 /// that the list doesn't know yet.

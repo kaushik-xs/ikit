@@ -43,6 +43,7 @@ macro_rules! string_enum {
 pub mod config;
 pub mod dotenv;
 pub mod edge;
+pub mod env_history;
 pub mod hook;
 pub mod network;
 pub mod ports;

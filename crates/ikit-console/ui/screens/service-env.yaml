@@ -3,9 +3,14 @@
 # unset or regenerate one; add one the image doesn't declare yet (it's added to the image,
 # optional, from this version on); import a .env after a review; export one. Changes take
 # effect on the next deploy, which can follow straight away.
+# Each var also shows whether it's live: the same as in the files last deployed, or waiting
+# for the next deploy (from `ikit plan`; unknown when the target doesn't answer).
 # Data: org, wl, service { name, registry, version, image }, missing,
-# rows [{ name, value, full, source, tone, isSet, secret, kindLabel, editable, generate,
-# default, description, choices }].
+# live { state: live|never|unknown, reason, pending },
+# rows [{ name, value, full, source, tone, live { label, tone, detail }, isSet, secret,
+# kindLabel, editable, generate, default, description, choices }],
+# history [{ id, batch, when, ago, who, where, name, change, secret, restorable }] (newest
+# first; `ikit svc env-history`).
 version: 1
 state:
   var: ''
@@ -18,6 +23,10 @@ state:
   preview: null
   secrets: ''
   resp: null
+  tab: values
+  histVar: ''
+  restore: null
+  restoreTo: 0
 root:
   type: stack
   props: { gap: 20 }
@@ -38,71 +47,182 @@ root:
       children:
         - { type: ui-alert, props: { variant: warning, title: "{{ missing }} required variable{{ missing == 1 ? '' : 's' }} not set", description: "The next deploy is refused until {{ missing == 1 ? 'it is' : 'they are' }} set." } }
 
-    - type: ui-card
+    # Saved but not deployed: the running service still has the old values.
+    - type: if
+      props: { when: "{{ live.state == 'live' && live.pending > 0 }}" }
       children:
-        - type: stack
-          props: { gap: 14 }
+        - type: element
+          props: { tag: div }
+          attrs: { class: k-banner, role: status }
           children:
             - type: element
-              style: { display: flex, gap: 8, flex-wrap: wrap }
+              props: { tag: div }
+              attrs: { style: "min-width:0;overflow-wrap:anywhere" }
+              children:
+                - { type: text, props: { tag: b, value: "{{ live.pending }} env change{{ live.pending == 1 ? '' : 's' }} not deployed yet. " } }
+                - { type: text, props: { value: "{{ service.name }} in {{ wl }} still runs with the old value{{ live.pending == 1 ? '' : 's' }} until it's deployed." } }
+            - type: element
+              props: { tag: div }
+              attrs: { class: end }
               children:
                 - type: ui-button
-                  props: { label: Add variable }
-                  attrs: { command: show-modal, commandfor: env-set }
-                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: true }, { action: set_state, key: pick, value: "{{ null }}" }, { action: set_state, key: var, value: "" }, { action: set_state, key: value, value: "" }, { action: set_state, key: secret, value: false } ] }
-                - type: ui-button
-                  props: { label: Import .env, variant: outline }
-                  attrs: { command: show-modal, commandfor: env-import }
-                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: preview, value: "{{ null }}" }, { action: set_state, key: text, value: "" } ] }
-                - { type: ui-button, props: { label: Export .env, variant: outline, href: "/api/services/env/export?org={{ org }}&wl={{ wl }}&svc={{ service.name }}" } }
-                - type: ui-button
-                  props: { label: Export with secrets…, variant: ghost }
-                  attrs: { command: show-modal, commandfor: env-export-secrets }
-            - type: ui-data-table
-              props: { rows: "{{ rows }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, search: Filter variables, title: Env, emptyText: "{{ service.registry }} {{ service.version }} declares no env vars. Add one, or import a .env." }
+                  props: { label: Deploy now, size: sm }
+                  on:
+                    click:
+                      - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl }}", action: apply }, into: resp }
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    - type: if
+      props: { when: "{{ live.state == 'unknown' }}" }
+      children:
+        - { type: ui-alert, props: { variant: default, title: "Can't tell which values are live", description: "{{ live.reason }}" } }
+    - type: if
+      props: { when: "{{ live.state == 'never' }}" }
+      children:
+        - { type: ui-alert, props: { variant: default, title: "{{ service.name }} isn't deployed in {{ wl }} yet", description: "These values take effect on its first deploy." } }
+
+    - type: ui-tabs
+      props: { bind: tab }
+      children:
+        - type: ui-tab-panel
+          props: { value: values, label: Values }
+          children:
+            - type: ui-card
               children:
-                - type: ui-data-table-column
-                  props: { field: name, label: Variable }
+                - type: stack
+                  props: { gap: 14 }
                   children:
-                    - type: stack
-                      props: { gap: 2 }
+                    - type: element
+                      style: { display: flex, gap: 8, flex-wrap: wrap }
                       children:
-                        - { type: text, props: { value: "{{ row.name }}" }, style: { font-family: "ui-monospace, monospace", font-weight: 600, font-size: 13 } }
-                        - { type: text, props: { value: "{{ row.description != '' ? row.description : row.kindLabel }}" }, style: { font-size: 12, color: $color.muted } }
-                - type: ui-data-table-column
-                  props: { field: value, label: Value }
-                  children: [ { type: text, props: { value: "{{ row.value == '' ? '—' : row.value }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12, overflow-wrap: anywhere } } ]
-                - type: ui-data-table-column
-                  props: { field: source, label: From }
-                  children: [ { type: ui-badge, props: { text: "{{ row.source }}", variant: "{{ row.tone }}" } } ]
-                - type: ui-data-table-column
-                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                        - type: ui-button
+                          props: { label: Add variable }
+                          attrs: { command: show-modal, commandfor: env-set }
+                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: true }, { action: set_state, key: pick, value: "{{ null }}" }, { action: set_state, key: var, value: "" }, { action: set_state, key: value, value: "" }, { action: set_state, key: secret, value: false } ] }
+                        - type: ui-button
+                          props: { label: Import .env, variant: outline }
+                          attrs: { command: show-modal, commandfor: env-import }
+                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: preview, value: "{{ null }}" }, { action: set_state, key: text, value: "" } ] }
+                        - { type: ui-button, props: { label: Export .env, variant: outline, href: "/api/services/env/export?org={{ org }}&wl={{ wl }}&svc={{ service.name }}" } }
+                        - type: ui-button
+                          props: { label: Export with secrets…, variant: ghost }
+                          attrs: { command: show-modal, commandfor: env-export-secrets }
+                    - type: ui-data-table
+                      props: { rows: "{{ rows }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, search: Filter variables, title: Env, emptyText: "{{ service.registry }} {{ service.version }} declares no env vars. Add one, or import a .env." }
+                      children:
+                        - type: ui-data-table-column
+                          props: { field: name, label: Variable }
+                          children:
+                            - type: stack
+                              props: { gap: 2 }
+                              children:
+                                - { type: text, props: { value: "{{ row.name }}" }, style: { font-family: "ui-monospace, monospace", font-weight: 600, font-size: 13 } }
+                                - { type: text, props: { value: "{{ row.description != '' ? row.description : row.kindLabel }}" }, style: { font-size: 12, color: $color.muted } }
+                        - type: ui-data-table-column
+                          props: { field: value, label: Value }
+                          children: [ { type: text, props: { value: "{{ row.value == '' ? '—' : row.value }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12, overflow-wrap: anywhere } } ]
+                        - type: ui-data-table-column
+                          props: { field: source, label: From }
+                          children: [ { type: ui-badge, props: { text: "{{ row.source }}", variant: "{{ row.tone }}" } } ]
+                        - type: ui-data-table-column
+                          props: { id: live, label: Live, sortable: false }
+                          children:
+                            - type: if
+                              props: { when: "{{ row.live.label != '' }}" }
+                              children:
+                                - type: stack
+                                  props: { gap: 2 }
+                                  children:
+                                    - { type: ui-badge, props: { text: "{{ row.live.label }}", variant: "{{ row.live.tone }}" } }
+                                    - type: if
+                                      props: { when: "{{ row.live.detail != '' }}" }
+                                      children:
+                                        - { type: text, props: { value: "{{ row.live.detail }}" }, style: { font-family: "ui-monospace, monospace", font-size: 11.5, color: $color.muted, overflow-wrap: anywhere } }
+                        - type: ui-data-table-column
+                          props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                          children:
+                            - type: if
+                              props: { when: "{{ row.editable }}" }
+                              children:
+                                - type: ui-dropdown-menu
+                                  props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                                  children:
+                                    - type: ui-menu-item
+                                      props: { label: "Set {{ row.name }}…" }
+                                      attrs: { command: show-modal, commandfor: env-set }
+                                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
+                                    - type: ui-menu-item
+                                      props: { label: "History of {{ row.name }}" }
+                                      on: { click: [ { action: set_state, key: histVar, value: "{{ row.name }}" }, { action: set_state, key: tab, value: history } ] }
+                                    - type: if
+                                      props: { when: "{{ row.generate }}" }
+                                      children:
+                                        - type: ui-menu-item
+                                          props: { label: "Generate a new {{ row.name }}…" }
+                                          attrs: { command: show-modal, commandfor: env-confirm }
+                                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: generate } ] }
+                                    - type: if
+                                      props: { when: "{{ row.isSet }}" }
+                                      children:
+                                        - { type: ui-menu-separator }
+                                        - type: ui-menu-item
+                                          props: { label: "Unset {{ row.name }}…", variant: destructive }
+                                          attrs: { command: show-modal, commandfor: env-confirm }
+                                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: unset } ] }
+        # ── History: every change, who made it, and Restore to before it
+        - type: ui-tab-panel
+          props: { value: history, label: "History{{ history.length > 0 ? ' (' + history.length + ')' : '' }}" }
+          children:
+            - type: ui-card
+              children:
+                - type: stack
+                  props: { gap: 12 }
                   children:
                     - type: if
-                      props: { when: "{{ row.editable }}" }
+                      props: { when: "{{ histVar != '' }}" }
                       children:
-                        - type: ui-dropdown-menu
-                          props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                        - type: element
+                          style: { display: flex, gap: 8, align-items: center }
                           children:
-                            - type: ui-menu-item
-                              props: { label: "Set {{ row.name }}…" }
-                              attrs: { command: show-modal, commandfor: env-set }
-                              on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
-                            - type: if
-                              props: { when: "{{ row.generate }}" }
+                            - { type: text, props: { value: "Only {{ histVar }}" }, style: { font-family: "ui-monospace, monospace", font-size: 13 } }
+                            - type: ui-button
+                              props: { label: Show every variable, variant: ghost, size: sm }
+                              on: { click: [ { action: set_state, key: histVar, value: "" } ] }
+                    - type: ui-data-table
+                      props: { rows: "{{ histVar == '' ? history : filter(history, 'name', histVar) }}", rowKey: id, pageSize: 25, columnsMenu: false, search: Filter history, title: Changes, emptyText: "No changes recorded yet. Every change from here, the CLI or MCP shows here, with who made it." }
+                      children:
+                        - type: ui-data-table-column
+                          props: { field: id, label: "#", width: 64 }
+                          children: [ { type: text, props: { value: "{{ row.id }}" }, style: { color: $color.muted, font-size: 12 } } ]
+                        - type: ui-data-table-column
+                          props: { field: when, label: When }
+                          children:
+                            - type: stack
+                              props: { gap: 1 }
                               children:
-                                - type: ui-menu-item
-                                  props: { label: "Generate a new {{ row.name }}…" }
-                                  attrs: { command: show-modal, commandfor: env-confirm }
-                                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: generate } ] }
+                                - { type: text, props: { value: "{{ row.ago }}" }, attrs: { title: "{{ row.when }} UTC" } }
+                                - { type: text, props: { value: "{{ row.when }} UTC" }, style: { font-size: 11.5, color: $color.muted } }
+                        - { type: ui-data-table-column, props: { field: who, label: Who } }
+                        - type: ui-data-table-column
+                          props: { field: name, label: Variable }
+                          children: [ { type: text, props: { value: "{{ row.name }}" }, style: { font-family: "ui-monospace, monospace", font-weight: 600, font-size: 13 } } ]
+                        - type: ui-data-table-column
+                          props: { field: change, label: Change }
+                          children: [ { type: text, props: { value: "{{ row.change }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12, overflow-wrap: anywhere } } ]
+                        - type: ui-data-table-column
+                          props: { id: restore, label: "", sortable: false, hideable: false }
+                          children:
                             - type: if
-                              props: { when: "{{ row.isSet }}" }
+                              props: { when: "{{ row.restorable && !readOnly }}" }
                               children:
-                                - { type: ui-menu-separator }
-                                - type: ui-menu-item
-                                  props: { label: "Unset {{ row.name }}…", variant: destructive }
-                                  attrs: { command: show-modal, commandfor: env-confirm }
-                                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: unset } ] }
+                                - type: ui-button
+                                  props: { label: Restore to before this…, variant: ghost, size: sm }
+                                  attrs: { command: show-modal, commandfor: env-restore }
+                                  on:
+                                    click:
+                                      - { action: set_state, key: resp, value: "{{ null }}" }
+                                      - { action: set_state, key: restore, value: "{{ null }}" }
+                                      - { action: set_state, key: restoreTo, value: "{{ row.id }}" }
+                                      - { action: submit, endpoint: /api/services/env/restore/preview, body: { org: "{{ org }}", wl: "{{ wl }}", svc: "{{ service.name }}", to: "{{ row.id }}" }, into: restore }
 
     # ── Set a value, or add a variable
     - type: ui-dialog
@@ -118,7 +238,7 @@ root:
                   props: { label: Name, description: "Letters, digits and _, as the image reads it." }
                   children: [ { type: ui-input, props: { bind: var, placeholder: LOG_LEVEL }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
                 - type: ui-switch
-                  props: { label: "It's a secret (kept in the keychain, never shown again)", bind: secret }
+                  props: { label: "It's a secret (kept encrypted, never shown again)", bind: secret }
             - type: ui-field
               props: { label: Value, description: "{{ pick && !pick.secret && pick.default != '' ? 'The image\\'s default is ' + pick.default + '. Unset it to go back to that.' : (secret ? 'Leave the old one by cancelling: it isn\\'t shown.' : '') }}" }
               children: [ { type: ui-input, props: { bind: value, type: "{{ secret ? 'password' : 'text' }}", placeholder: "{{ secret ? '••••••••' : (pick && pick.default != '' ? pick.default : '') }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
@@ -229,9 +349,57 @@ root:
                       - { action: submit, endpoint: /api/services/env/import, body: { org: "{{ org }}", wl: "{{ wl }}", svc: "{{ service.name }}", text: "{{ text }}", secrets: "{{ secrets }}", apply: "{{ apply }}" }, into: resp }
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
 
+    # ── Restore to before a change: what it does, then do it
+    - type: ui-dialog
+      props: { id: env-restore, title: "Restore {{ service.name }} in {{ wl }} to before #{{ restoreTo }}?", description: "Undoes that change and every later one: plain values come back, and what wasn't set then is unset. Takes effect on the next deploy." }
+      children:
+        - type: stack
+          props: { gap: 14 }
+          children:
+            - type: if
+              props: { when: "{{ !restore }}" }
+              children: [ { type: text, props: { value: "Working out what changes…" }, attrs: { class: mut } } ]
+            - type: if
+              props: { when: "{{ restore && restore.rows }}" }
+              children:
+                - type: if
+                  props: { when: "{{ restore.rows.length == 0 }}" }
+                  children: [ { type: ui-alert, props: { title: Nothing to restore, description: "{{ service.name }}'s values are already as they were before #{{ restoreTo }}." } } ]
+                - type: if
+                  props: { when: "{{ restore.rows.length > 0 }}" }
+                  children:
+                    - type: ui-data-table
+                      props: { rows: "{{ restore.rows }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, title: "What changes ({{ restore.undoes }} change{{ restore.undoes == 1 ? '' : 's' }} undone)" }
+                      children:
+                        - type: ui-data-table-column
+                          props: { field: name, label: Variable }
+                          children: [ { type: text, props: { value: "{{ row.name }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12.5 } } ]
+                        - type: ui-data-table-column
+                          props: { field: value, label: Value }
+                          children: [ { type: text, props: { value: "{{ row.value == '' ? '—' : row.value }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12, overflow-wrap: anywhere } } ]
+                        - type: ui-data-table-column
+                          props: { field: status, label: "" }
+                          children: [ { type: ui-badge, props: { text: "{{ row.status }}", variant: "{{ row.tone }}" } } ]
+                - type: if
+                  props: { when: "{{ restore.reenter > 0 }}" }
+                  children: [ { type: ui-alert, props: { variant: warning, title: "Secrets aren't restored", description: "A secret's old value is never kept. Set the ones marked 'enter it again' yourself after restoring." } } ]
+                - { type: ui-switch, props: { label: "Deploy {{ wl }} after restoring", bind: apply } }
+            - type: if
+              props: { when: "{{ (restore && restore.error) || (resp && resp.error) }}" }
+              children: [ { type: ui-alert, props: { variant: destructive, title: Not restored, description: "{{ resp && resp.error ? resp.error : restore.error }}" } } ]
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: "{{ apply ? 'Restore and deploy' : 'Restore' }}", disabled: "{{ !(restore && restore.changes > 0) }}" }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/services/env/restore, body: { org: "{{ org }}", wl: "{{ wl }}", svc: "{{ service.name }}", to: "{{ restoreTo }}", apply: "{{ apply }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+
     # ── Export with the secrets in it: says what that means first
     - type: ui-dialog
-      props: { id: env-export-secrets, title: Export with the secrets in it?, description: "The file has {{ service.name }}'s secret values in clear text. Keep it out of git, chat and tickets, and delete it when you're done. The export is written to the console's log." }
+      props: { id: env-export-secrets, title: Export with the secrets in it?, description: "The file has {{ service.name }}'s secret values in clear text. Keep it out of git, chat and tickets, and delete it when you're done. The export is recorded in the env history, with who made it." }
       children:
         - type: ui-dialog-footer
           children:

@@ -18,6 +18,8 @@ mod docker_networks;
 mod doctor;
 mod drift;
 mod edge;
+mod env_compare;
+mod env_history;
 pub mod exec;
 mod hooks;
 mod hooks_sql;
@@ -59,6 +61,8 @@ pub use edge::{
     EdgeInstallAction, EdgeInstallReport, EdgeInstallRequest, EdgePlan, EdgeSite, EdgeStatus,
     EdgeUninstallAction, EdgeUninstallReport, EdgeUpgradeReport,
 };
+pub use env_compare::{CompareCell, CompareColumn, CompareRow, EnvCompare};
+pub use env_history::RestorePlan;
 pub use exec::{Exec, ExecOutput, SystemExec};
 pub use hooks::{HookOutcome, HookPlan, HookRequest, NewHookRequest};
 pub use init::{InitReport, OrgInit, init};
@@ -118,6 +122,8 @@ pub struct App {
     exec: Arc<dyn Exec>,
     /// Replaces every backend's driver; used by tests.
     resource_driver: Option<Arc<dyn resources::ResourceDriver>>,
+    /// Who is acting, recorded with env changes (`cli:alice`, `console:alice`).
+    actor: String,
 }
 
 impl App {
@@ -157,7 +163,21 @@ impl App {
             secrets,
             exec: Arc::new(SystemExec),
             resource_driver: None,
+            actor: "unknown".to_owned(),
         }
+    }
+
+    /// Records `actor` as who made the changes this app makes (env history).
+    pub fn with_actor(mut self, actor: impl Into<String>) -> Self {
+        let actor = actor.into();
+        if !actor.trim().is_empty() {
+            self.actor = actor;
+        }
+        self
+    }
+
+    pub fn actor(&self) -> &str {
+        &self.actor
     }
 
     /// Replaces how external commands (ssh, docker, kubectl) are run; used by tests.

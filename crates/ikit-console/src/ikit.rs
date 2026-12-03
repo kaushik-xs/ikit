@@ -26,9 +26,23 @@ pub fn home() -> Option<String> {
     std::env::var("IKIT_HOME").ok().filter(|h| !h.is_empty())
 }
 
+/// Who ikit records as acting (env history, runs): `console:<user>`, unless the console
+/// itself was started with `IKIT_ACTOR`.
+pub fn actor() -> String {
+    match std::env::var("IKIT_ACTOR") {
+        Ok(a) if !a.trim().is_empty() => a,
+        _ => {
+            let user = std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "unknown".into());
+            format!("console:{user}")
+        }
+    }
+}
+
 fn command(args: &[String], env: &[(String, String)]) -> Command {
     let mut cmd = Command::new(bin());
-    cmd.arg("--no-input").args(args);
+    cmd.arg("--no-input").args(args).env("IKIT_ACTOR", actor());
     for (k, v) in env {
         cmd.env(k, v);
     }

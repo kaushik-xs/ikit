@@ -1059,6 +1059,51 @@ pub fn resolve_picks(registry: &Json, picked: &[String]) -> Result<(Vec<Json>, V
     Ok((chosen, needs))
 }
 
+/// What the services picked still need before they can deploy in `env` on `target`:
+/// registry logins and where buckets and queues go (`setup::access_needs`), with the
+/// choices the Access step offers (the org's backends, the ~/.aws profiles).
+pub async fn workload_access(
+    org: &str,
+    env: &str,
+    target: &str,
+    targets: &Json,
+    registry: &Json,
+    chosen: &[Json],
+) -> Json {
+    let names: Vec<String> = chosen.iter().map(|c| st(&c["name"])).collect();
+    let services: Vec<Json> = arr(registry)
+        .into_iter()
+        .filter(|s| names.contains(&st(&s["name"])))
+        .collect();
+    let (l, b, p) = (
+        ["--org", org, "registry", "logins"],
+        ["--org", org, "res", "backend", "list"],
+        ["--org", org, "profile", "list"],
+    );
+    let (logins, backends, profiles) = tokio::join!(
+        json_or(&l, json!([])),
+        json_or(&b, json!({})),
+        json_or(&p, json!([]))
+    );
+    let local = arr(targets)
+        .iter()
+        .any(|t| t["name"] == target && t["connection"]["type"] == "local");
+    let mut a = crate::setup::access_needs(
+        &services,
+        env,
+        &logins,
+        &backends,
+        local,
+        crate::environment::docker_login,
+    );
+    if let Json::Object(m) = crate::environment::aws_choices(&profiles) {
+        for (k, v) in m {
+            a[k] = v;
+        }
+    }
+    a
+}
+
 /// Create workload: where (env, target, name), what (services by category) and, once
 /// services are picked (`picks`: env, target, services), the values they need. `name` is
 /// the name template typed in part one.
@@ -1110,6 +1155,7 @@ pub async fn workload_new(
         { "key": "{target}", "about": "the target it runs on", "value": Json::Null },
         { "key": "{nnnnn}", "about": "the env's next number", "value": Json::Null },
     ]);
+    let targets_json = targets.clone();
     let targets: Vec<Json> = arr(&targets)
         .iter()
         .map(|t| json!({ "value": t["name"], "label": format!("{} · {}", st(&t["name"]), connection(t)) }))
@@ -1139,6 +1185,7 @@ pub async fn workload_new(
             .map(String::from)
             .collect();
         let (chosen, needs) = resolve_picks(&registry, &names)?;
+        d["access"] = workload_access(&org, env, target, &targets_json, &registry, &chosen).await;
         d["depsAdded"] = json!(chosen.iter().filter(|c| c["added"] == true).count());
         d["chosen"] = json!(chosen);
         d["needs"] = json!(needs);
@@ -1597,7 +1644,11 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
         ["--org", org, "registry", "show", name],
         ["--org", org, "registry", "usage", name],
     );
-    let (entry, usage) = tokio::join!(ik(&a), json_or(&u, json!([])));
+    let (entry, usage, env_history) = tokio::join!(
+        ik(&a),
+        json_or(&u, json!([])),
+        crate::env::registry_history(org, name)
+    );
     let entry = entry?;
     let usage = arr(&usage);
     // Which environments set a value for each var: the services of every workload on it.
@@ -1699,6 +1750,7 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
         "newest": newest,
         "repo": repo,
         "envByVersion": env_by_version,
+        "envHistory": env_history,
         "inUse": usage.len(),
         "categoryOptions": category_options(),
         "crumbs": [

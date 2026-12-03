@@ -434,8 +434,12 @@ impl IkitServer {
     async fn app(&self) -> Result<App, String> {
         let secrets = ikit_app::org_secret_store(&self.paths, &self.org, &self.identity)
             .map_err(|e| e.to_string())?;
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "unknown".into());
         App::open(&self.paths, &self.org, secrets)
             .await
+            .map(|app| app.with_actor(format!("mcp:{user}")))
             .map_err(|e| e.to_string())
     }
 

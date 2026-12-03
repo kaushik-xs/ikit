@@ -59,6 +59,31 @@ pub enum RegistryCmd {
         #[arg(long, short)]
         file: Option<PathBuf>,
     },
+    /// What changed in a service's env: its versions' declarations (the image) and the
+    /// values environments set, newest first, with who and when. Secrets by name only.
+    #[command(name = "env-history")]
+    EnvHistory {
+        name: String,
+        /// Only this var's changes.
+        #[arg(long, value_name = "NAME")]
+        var: Option<String>,
+        /// Only the image's changes, no environment's.
+        #[arg(long)]
+        image_only: bool,
+        /// At most this many.
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// A service's env side by side in every environment running it: each var's value (set
+    /// there, or the image's default) per environment, the ones that differ marked. Secrets
+    /// show only whether they are set.
+    #[command(name = "env-compare")]
+    EnvCompare {
+        name: String,
+        /// Only the vars whose values differ.
+        #[arg(long)]
+        differences: bool,
+    },
     /// Show which workload services use a registry service.
     Usage {
         /// Leave out to list what uses every service.
@@ -1091,6 +1116,89 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             if !outdated.is_empty() {
                 std::process::exit(2);
             }
+        }
+        RegistryCmd::EnvHistory {
+            name,
+            var,
+            image_only,
+            limit,
+        } => {
+            app.registry_show(&name).await?;
+            let rows = app
+                .env_history(&ikit_core::env_history::EnvHistoryQuery {
+                    registry: Some(&name),
+                    image_only,
+                    name: var.as_deref(),
+                    limit,
+                    ..Default::default()
+                })
+                .await?;
+            if ctx.output == Output::Json {
+                return print_json(&rows);
+            }
+            if rows.is_empty() {
+                println!("No env changes recorded for {name}.");
+                return Ok(());
+            }
+            let mut t = table(&["ID", "When", "Who", "Where", "Var", "Change"]);
+            for r in &rows {
+                let place = match (&r.workload, &r.service) {
+                    (Some(w), Some(s)) => format!("{w}/{s}"),
+                    _ => format!("image {}", r.version),
+                };
+                t.add_row(vec![
+                    r.id.to_string(),
+                    r.at.format("%Y-%m-%d %H:%M").to_string(),
+                    r.actor.clone(),
+                    place,
+                    r.name.clone(),
+                    super::service::describe_change(r),
+                ]);
+            }
+            println!("{t}");
+        }
+        RegistryCmd::EnvCompare { name, differences } => {
+            let mut c = app.env_compare(&name).await?;
+            if differences {
+                c.rows.retain(|r| r.differs);
+            }
+            if ctx.output == Output::Json {
+                return print_json(&c);
+            }
+            if c.columns.is_empty() {
+                println!("No environment runs {name}.");
+                return Ok(());
+            }
+            let heads: Vec<String> = std::iter::once("Var".to_owned())
+                .chain(c.columns.iter().map(|col| {
+                    format!(
+                        "{} ({})\n{} {}",
+                        col.env, col.workload, col.service, col.version
+                    )
+                }))
+                .chain(std::iter::once(String::new()))
+                .collect();
+            let refs: Vec<&str> = heads.iter().map(String::as_str).collect();
+            let mut t = table(&refs);
+            for r in &c.rows {
+                let mut row = vec![r.name.clone()];
+                row.extend(r.cells.iter().map(|cell| match (cell.source, &cell.value) {
+                    ("set", Some(v)) => v.clone(),
+                    ("default", Some(v)) => format!("{v} (default)"),
+                    ("from", Some(v)) => format!("from {v}"),
+                    ("secret-set", _) => "set (secret)".to_owned(),
+                    ("generated", _) => "generated at deploy".to_owned(),
+                    ("undeclared", _) => "not declared".to_owned(),
+                    _ => "—".to_owned(),
+                }));
+                row.push(if r.differs {
+                    "differs".into()
+                } else {
+                    String::new()
+                });
+                t.add_row(row);
+            }
+            println!("{t}");
         }
         RegistryCmd::Usage { name } => {
             let usage = match &name {

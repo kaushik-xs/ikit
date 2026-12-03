@@ -5,6 +5,17 @@ use std::time::Duration;
 use clap::{ArgAction, Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
+/// `0.3.0 (39dd536, built 2026-12-03 14:02 UTC)`: the release and the build, so two
+/// binaries from different commits are told apart.
+const BUILD: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("IKIT_BUILD_COMMIT"),
+    ", built ",
+    env!("IKIT_BUILD_DATE"),
+    ")"
+);
+
 mod access;
 mod cmd;
 mod output;
@@ -16,7 +27,7 @@ use output::Output;
 #[derive(Debug, Parser)]
 #[command(
     name = "ikit",
-    version,
+    version = BUILD,
     about = "Create, update, destroy and manage infrastructure components"
 )]
 struct Cli {
@@ -190,6 +201,9 @@ enum Command {
         #[arg(long)]
         all_orgs: bool,
     },
+    /// This build of ikit: its release, the git commit it was built from and when
+    /// (`-o json` for tools such as ikit-console, which warns when it runs another build).
+    Version,
     /// Answer a question from what ikit knows, e.g. `ikit ask what is broken`. No AI is
     /// involved and nothing leaves this machine.
     Ask {
@@ -208,7 +222,9 @@ enum Command {
 impl Ctx {
     pub async fn app(&self) -> anyhow::Result<ikit_app::App> {
         let org = ikit_app::resolve_org(&self.paths, self.org.as_deref())?;
-        Ok(ikit_app::App::open(&self.paths, &org, self.secrets(&org)?).await?)
+        Ok(ikit_app::App::open(&self.paths, &org, self.secrets(&org)?)
+            .await?
+            .with_actor(cmd::deploy::actor()))
     }
 
     /// The secret store `org` uses: its encrypted file.
@@ -250,6 +266,19 @@ pub struct Ctx {
     pub identity: ikit_app::IdentityOptions,
     /// Global flags given on the command line that must reach the ikit commands this one runs.
     pub forward: Vec<String>,
+}
+
+fn version(ctx: &Ctx) -> anyhow::Result<()> {
+    if ctx.output == Output::Json {
+        return output::print_json(&serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "commit": env!("IKIT_BUILD_COMMIT"),
+            "built": env!("IKIT_BUILD_DATE"),
+            "builtUnix": env!("IKIT_BUILD_UNIX").parse::<u64>().unwrap_or(0),
+        }));
+    }
+    println!("ikit {BUILD}");
+    Ok(())
 }
 
 #[tokio::main]
@@ -400,6 +429,7 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
             timestamps,
         } => cmd::deploy::logs(ctx, &services, follow, tail, since, timestamps).await,
         Command::Doctor { all_orgs } => cmd::doctor::run(ctx, all_orgs).await,
+        Command::Version => version(ctx),
         Command::Ask { question } => cmd::doctor::ask(ctx, &question.join(" ")).await,
         Command::Env(c) => cmd::env::run(ctx, c).await,
     }

@@ -17,11 +17,38 @@ pub enum Change {
     Remove {
         service: String,
     },
-    /// `details` are human-readable lines; secret values never appear in them.
+    /// `details` are human-readable lines; secret values never appear in them. `env` is
+    /// the env part again, one entry per variable, for tools.
     Update {
         service: String,
         details: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        env: Vec<EnvChange>,
     },
+}
+
+/// How one env var of a service differs from what was last applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EnvChange {
+    pub name: String,
+    pub change: EnvChangeKind,
+    /// From the secrets file: `from` and `to` are never given.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+    /// The applied value (plain vars only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The value the next apply sets (plain vars only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnvChangeKind {
+    Added,
+    Removed,
+    Changed,
 }
 
 impl Change {
@@ -89,14 +116,38 @@ fn compact(v: Option<&Value>) -> String {
     }
 }
 
-/// Lines describing how `old` became `new` for one service. Secret env (`old_secret`,
-/// `new_secret`) is compared but only reported by key.
-fn service_details(
-    old: &Value,
-    new: &Value,
-    old_secret: &Value,
-    new_secret: &Value,
-) -> Vec<String> {
+/// How a service's env differs, plain vars then secret ones (by name only).
+fn env_changes(old: &Value, new: &Value, old_secret: &Value, new_secret: &Value) -> Vec<EnvChange> {
+    let mut out = Vec::new();
+    for (secret, a, b) in [(false, old, new), (true, old_secret, new_secret)] {
+        let (a, b) = (
+            string_map(a.get("environment")),
+            string_map(b.get("environment")),
+        );
+        let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+        for k in keys {
+            let change = match (a.get(k), b.get(k)) {
+                (None, Some(_)) => EnvChangeKind::Added,
+                (Some(_), None) => EnvChangeKind::Removed,
+                (Some(x), Some(y)) if x != y => EnvChangeKind::Changed,
+                _ => continue,
+            };
+            let shown = |v: Option<&String>| if secret { None } else { v.cloned() };
+            out.push(EnvChange {
+                name: k.clone(),
+                change,
+                secret,
+                from: shown(a.get(k)),
+                to: shown(b.get(k)),
+            });
+        }
+    }
+    out
+}
+
+/// Lines describing how `old` became `new` for one service, its env given as `env`
+/// ([`env_changes`]): secret env only by key.
+fn service_details(old: &Value, new: &Value, env: &[EnvChange]) -> Vec<String> {
     let mut out = Vec::new();
     if old.get("image") != new.get("image") {
         out.push(format!(
@@ -106,32 +157,30 @@ fn service_details(
         ));
     }
 
-    let (old_env, new_env) = (
-        string_map(old.get("environment")),
-        string_map(new.get("environment")),
-    );
-    let keys: BTreeSet<&String> = old_env.keys().chain(new_env.keys()).collect();
-    for k in keys {
-        match (old_env.get(k), new_env.get(k)) {
-            (None, Some(v)) => out.push(format!("env +{k}={v}")),
-            (Some(_), None) => out.push(format!("env -{k}")),
-            (Some(a), Some(b)) if a != b => out.push(format!("env {k}: {a} → {b}")),
-            _ => {}
+    for e in env {
+        match (&e.change, e.secret) {
+            (_, true) => {}
+            (EnvChangeKind::Added, _) => out.push(format!(
+                "env +{}={}",
+                e.name,
+                e.to.as_deref().unwrap_or_default()
+            )),
+            (EnvChangeKind::Removed, _) => out.push(format!("env -{}", e.name)),
+            (EnvChangeKind::Changed, _) => out.push(format!(
+                "env {}: {} → {}",
+                e.name,
+                e.from.as_deref().unwrap_or_default(),
+                e.to.as_deref().unwrap_or_default()
+            )),
         }
     }
-
-    let (old_sec, new_sec) = (
-        string_map(old_secret.get("environment")),
-        string_map(new_secret.get("environment")),
-    );
-    let keys: BTreeSet<&String> = old_sec.keys().chain(new_sec.keys()).collect();
-    let changed: Vec<&str> = keys
-        .into_iter()
-        .filter(|k| old_sec.get(*k) != new_sec.get(*k))
-        .map(String::as_str)
+    let secrets: Vec<&str> = env
+        .iter()
+        .filter(|e| e.secret)
+        .map(|e| e.name.as_str())
         .collect();
-    if !changed.is_empty() {
-        out.push(format!("secret env changed: {}", changed.join(", ")));
+    if !secrets.is_empty() {
+        out.push(format!("secret env changed: {}", secrets.join(", ")));
     }
 
     for field in [
@@ -185,16 +234,18 @@ pub fn diff(
                     .to_owned(),
             }),
             Some(prev) => {
-                let details = service_details(
+                let env = env_changes(
                     prev,
                     svc,
                     old_sec.get(name).unwrap_or(&Value::Null),
                     new_sec.get(name).unwrap_or(&Value::Null),
                 );
+                let details = service_details(prev, svc, &env);
                 if !details.is_empty() {
                     changes.push(Change::Update {
                         service: name.clone(),
                         details,
+                        env,
                     });
                 }
             }
@@ -268,6 +319,29 @@ mod tests {
             "{api:?}"
         );
         assert!(api.iter().any(|d| d.starts_with("ports ")), "{api:?}");
+
+        // The same, per variable: plain ones with both values, secret ones by name only.
+        let env = |svc: &str| match plan.changes.iter().find(|c| c.service() == svc) {
+            Some(Change::Update { env, .. }) => env.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(env("orders-api").contains(&EnvChange {
+            name: "LOG_LEVEL".into(),
+            change: EnvChangeKind::Changed,
+            secret: false,
+            from: Some("debug".into()),
+            to: Some("warn".into()),
+        }));
+        assert_eq!(
+            env("postgres"),
+            vec![EnvChange {
+                name: "POSTGRES_PASSWORD".into(),
+                change: EnvChangeKind::Changed,
+                secret: true,
+                from: None,
+                to: None,
+            }]
+        );
     }
 
     #[test]

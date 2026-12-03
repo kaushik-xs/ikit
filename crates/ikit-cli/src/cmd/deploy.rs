@@ -7,8 +7,14 @@ use ikit_provider::edge::EdgeChange;
 use crate::output::{Output, print_json, table};
 use crate::{Ctx, warn};
 
-/// Who is acting, recorded on runs and locks.
+/// Who is acting, recorded on runs, locks and env changes: `IKIT_ACTOR` when a tool
+/// running ikit says who it acts for (ikit-console: `console:<user>`), else `cli:<user>`.
 pub fn actor() -> String {
+    if let Ok(a) = std::env::var("IKIT_ACTOR")
+        && !a.trim().is_empty()
+    {
+        return a.trim().chars().take(128).collect();
+    }
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "unknown".into());
@@ -306,7 +312,9 @@ pub fn print_plan(p: &DeployPlan) {
         match c {
             Change::Add { service, image } => println!("  + {service:<20} {image}"),
             Change::Remove { service } => println!("  - {service}"),
-            Change::Update { service, details } => {
+            Change::Update {
+                service, details, ..
+            } => {
                 println!("  ~ {service}");
                 for d in details {
                     println!("      {d}");

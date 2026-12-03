@@ -525,6 +525,21 @@ root:
         - type: text
           props:
             value: ● {{ sys.text }}
+      # This console's build and the ikit it runs (src/version.rs); amber when they differ.
+      - type: if
+        props:
+          when: '{{ buildInfo }}'
+        children:
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: '{{ buildInfo.mismatch ? ''warn k-build'' : ''mut k-build'' }}'
+            title: '{{ buildInfo.title }}'
+          children:
+          - type: text
+            props:
+              value: '{{ buildInfo.mismatch ? ''⚠ '' : '''' }}{{ buildInfo.text }}'
     - type: if
       props:
         when: '{{ runningJobs > 0 }}'

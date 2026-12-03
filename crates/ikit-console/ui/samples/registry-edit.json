@@ -242,5 +242,43 @@
         "setIn": "No environment sets it"
       }
     ]
-  }
+  },
+  "envHistory": [
+    {
+      "id": 12,
+      "batch": "a1",
+      "when": "2026-12-03 14:10",
+      "ago": "5 min ago",
+      "who": "console:sri",
+      "where": "wl-acme-dev-001 · authrs",
+      "name": "LOG_LEVEL",
+      "change": "debug → warn",
+      "secret": false,
+      "restorable": true
+    },
+    {
+      "id": 11,
+      "batch": "a0",
+      "when": "2026-12-03 13:58",
+      "ago": "17 min ago",
+      "who": "cli:kaushik",
+      "where": "wl-acme-dev-001 · authrs",
+      "name": "SMTP_PASS",
+      "change": "secret set",
+      "secret": true,
+      "restorable": true
+    },
+    {
+      "id": 9,
+      "batch": "9f",
+      "when": "2026-12-02 10:02",
+      "ago": "yesterday",
+      "who": "cli:kaushik",
+      "where": "Image 1.4.2",
+      "name": "FRONTEND_URL",
+      "change": "declaration changed (optional → required)",
+      "secret": false,
+      "restorable": false
+    }
+  ]
 }

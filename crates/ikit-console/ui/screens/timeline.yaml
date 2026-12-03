@@ -12,7 +12,7 @@ root:
     - type: element
       style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
       children:
-        - { type: include, props: { name: head-text, with: { title: Timeline, text: "Deploys with what each changed, backups, restores, scripts, hooks and console jobs: when, by whom, and how it went." } } }
+        - { type: include, props: { name: head-text, with: { title: Timeline, text: "Deploys with what each changed, env changes, backups, restores, scripts, hooks and console jobs: when, by whom, and how it went." } } }
         - type: ui-field
           props: { label: Environment, orientation: horizontal }
           children:

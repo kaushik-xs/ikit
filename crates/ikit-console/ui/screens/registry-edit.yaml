@@ -249,6 +249,7 @@ root:
                       attrs: { command: show-modal, commandfor: env-import }
                       on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: envPreview, value: "{{ null }}" }, { action: set_state, key: envText, value: "" } ] }
                     - { type: ui-button, props: { label: Export .env, variant: outline, href: "/api/registry/env/export?org={{ org }}&name={{ service.name }}&version={{ envVersion }}" } }
+                    - { type: ui-button, props: { label: Compare environments, variant: outline, href: "/registry/env-compare?org={{ org }}&name={{ service.name }}", disabled: "{{ inUse == 0 }}" }, attrs: { title: "{{ inUse == 0 ? 'No environment runs ' + service.name + ' yet' : 'Each variable side by side in every environment running ' + service.name }}" } }
             - type: ui-data-table
               props: { rows: "{{ envByVersion[envVersion] }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, search: Filter variables, title: Env, emptyText: "{{ service.name }} {{ envVersion }} declares no env vars." }
               children:
@@ -284,6 +285,29 @@ root:
                           props: { label: "Remove {{ row.name }}…", variant: destructive }
                           attrs: { command: show-modal, commandfor: env-remove }
                           on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: envVar, value: "{{ row.name }}" } ] }
+
+    # ── Env history: the image's changes and every environment's, newest first, with who
+    # made them (`ikit registry env-history`). Restoring is per environment, on its Env page.
+    - type: ui-card
+      attrs: { id: env-history }
+      props: { title: Env history, description: "Every change to {{ service.name }}'s env: the image's variables and each environment's values. Secrets show only that they changed. To undo an environment's change, open its Env page." }
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ envHistory }}", rowKey: id, pageSize: 10, columnsMenu: false, search: Filter history, emptyText: "No changes recorded yet." }
+          children:
+            - type: ui-data-table-column
+              props: { field: when, label: When }
+              children: [ { type: text, props: { value: "{{ row.ago }}" }, attrs: { title: "{{ row.when }} UTC" } } ]
+            - { type: ui-data-table-column, props: { field: who, label: Who } }
+            - type: ui-data-table-column
+              props: { field: where, label: Where }
+              children: [ { type: text, props: { value: "{{ row.where }}" }, style: { font-size: 12.5 } } ]
+            - type: ui-data-table-column
+              props: { field: name, label: Variable }
+              children: [ { type: text, props: { value: "{{ row.name }}" }, style: { font-family: "ui-monospace, monospace", font-weight: 600, font-size: 13 } } ]
+            - type: ui-data-table-column
+              props: { field: change, label: Change }
+              children: [ { type: text, props: { value: "{{ row.change }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12, overflow-wrap: anywhere } } ]
 
     # ── Change a version
     - type: ui-card

@@ -113,6 +113,8 @@ pub struct VersionUpdate {
 /// A version's new definition, checked and ready to write.
 struct PlannedVersion {
     def: VersionDef,
+    /// The env it declared before, for the history.
+    old_env: Vec<ikit_core::registry::EnvVar>,
     affected: Vec<String>,
     workloads: BTreeSet<String>,
 }
@@ -409,6 +411,7 @@ impl App {
         }
         Ok(PlannedVersion {
             def,
+            old_env: stored.spec.env.clone(),
             affected,
             workloads,
         })
@@ -421,12 +424,41 @@ impl App {
         planned: Vec<(Version, PlannedVersion)>,
     ) -> Result<Vec<VersionUpdate>> {
         let mut workloads = BTreeSet::new();
+        let mut entries = Vec::new();
         for (version, p) in &planned {
-            if !self.store.registry().update_version(name, &p.def).await? {
-                return Err(AppError::NotFound(format!("{name}@{version}")));
-            }
             workloads.extend(p.workloads.iter().cloned());
+            entries.extend(
+                ikit_core::env_history::image_changes(&p.old_env, &p.def.env)
+                    .into_iter()
+                    .map(|d| ikit_core::env_history::EnvChangeEntry {
+                        workload: None,
+                        service: None,
+                        registry: name.to_owned(),
+                        version: version.to_string(),
+                        name: d.name,
+                        change: d.change,
+                        secret: d.secret,
+                        old_value: d.old_value,
+                        new_value: d.new_value,
+                        detail: d.detail,
+                    }),
+            );
         }
+        // Every version at once, with its history: a failure writes none.
+        let defs: Vec<VersionDef> = planned.iter().map(|(_, p)| p.def.clone()).collect();
+        let batch = crate::env_history::batch_id();
+        self.store
+            .registry()
+            .update_versions(
+                name,
+                &defs,
+                (!entries.is_empty()).then_some(ikit_state::EnvHistoryWrite {
+                    batch: &batch,
+                    actor: self.actor(),
+                    entries: &entries,
+                }),
+            )
+            .await?;
         for wl in &workloads {
             self.write_spec(wl).await?;
         }

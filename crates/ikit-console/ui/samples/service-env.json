@@ -22,7 +22,12 @@
       "generate": false,
       "default": "info",
       "description": "trace, debug, info, warn or error",
-      "choices": null
+      "choices": null,
+      "live": {
+        "label": "Waiting for deploy",
+        "tone": "warning",
+        "detail": "debug → warn"
+      }
     },
     {
       "name": "PORT",
@@ -37,7 +42,12 @@
       "generate": false,
       "default": "8080",
       "description": "",
-      "choices": null
+      "choices": null,
+      "live": {
+        "label": "Waiting for deploy",
+        "tone": "warning",
+        "detail": "changed"
+      }
     },
     {
       "name": "FRONTEND_URL",
@@ -52,13 +62,18 @@
       "generate": false,
       "default": "",
       "description": "",
-      "choices": null
+      "choices": null,
+      "live": {
+        "label": "Live",
+        "tone": "success",
+        "detail": ""
+      }
     },
     {
       "name": "SMTP_PASS",
       "value": "••••••",
       "full": "",
-      "source": "In the keychain",
+      "source": "Set here (secret)",
       "tone": "success",
       "isSet": true,
       "secret": true,
@@ -67,7 +82,12 @@
       "generate": false,
       "default": "",
       "description": "",
-      "choices": null
+      "choices": null,
+      "live": {
+        "label": "Live",
+        "tone": "success",
+        "detail": ""
+      }
     },
     {
       "name": "JWT_SECRET",
@@ -82,7 +102,12 @@
       "generate": true,
       "default": "",
       "description": "",
-      "choices": null
+      "choices": null,
+      "live": {
+        "label": "Live",
+        "tone": "success",
+        "detail": ""
+      }
     },
     {
       "name": "DATABASE_URL",
@@ -97,7 +122,12 @@
       "generate": false,
       "default": "",
       "description": "",
-      "choices": null
+      "choices": null,
+      "live": {
+        "label": "Live",
+        "tone": "success",
+        "detail": ""
+      }
     }
   ],
   "crumbs": [
@@ -111,6 +141,37 @@
     },
     {
       "label": "authrs env"
+    }
+  ],
+  "live": {
+    "state": "live",
+    "reason": null,
+    "pending": 2
+  },
+  "history": [
+    {
+      "id": 12,
+      "batch": "a1",
+      "when": "2026-12-03 14:10",
+      "ago": "5 min ago",
+      "who": "console:sri",
+      "where": "wl-acme-dev-001 · authrs",
+      "name": "LOG_LEVEL",
+      "change": "debug → warn",
+      "secret": false,
+      "restorable": true
+    },
+    {
+      "id": 11,
+      "batch": "a0",
+      "when": "2026-12-03 13:58",
+      "ago": "17 min ago",
+      "who": "cli:kaushik",
+      "where": "wl-acme-dev-001 · authrs",
+      "name": "SMTP_PASS",
+      "change": "secret set",
+      "secret": true,
+      "restorable": true
     }
   ]
 }

@@ -46,6 +46,7 @@ impl Command {
             | Command::Identity(_)
             | Command::Env(_)
             | Command::Ask { .. }
+            | Command::Version
             | Command::Doctor { all_orgs: true } => Access::None,
             Command::Doctor { all_orgs: false } => Read,
             Command::Org(c) => match c {
@@ -88,6 +89,8 @@ impl Command {
                 | RegistryCmd::Show { .. }
                 | RegistryCmd::Export { .. }
                 | RegistryCmd::Usage { .. }
+                | RegistryCmd::EnvHistory { .. }
+                | RegistryCmd::EnvCompare { .. }
                 | RegistryCmd::Outdated { .. }
                 | RegistryCmd::Search { .. }
                 | RegistryCmd::Tags { .. }
@@ -144,9 +147,13 @@ impl Command {
             Command::Service(c) => match c {
                 ServiceCmd::List
                 | ServiceCmd::Show { .. }
-                | ServiceCmd::Env { .. }
-                | ServiceCmd::Secret(_) => Read,
-                ServiceCmd::Add { .. }
+                | ServiceCmd::Env { secrets: false, .. }
+                | ServiceCmd::EnvHistory { .. }
+                | ServiceCmd::EnvRestore { dry_run: true, .. } => Read,
+                // Showing a secret is recorded in the env history.
+                ServiceCmd::Env { secrets: true, .. } | ServiceCmd::Secret(_) => Write,
+                ServiceCmd::EnvRestore { .. }
+                | ServiceCmd::Add { .. }
                 | ServiceCmd::Edit { .. }
                 | ServiceCmd::Upgrade { .. }
                 | ServiceCmd::Deploy { .. }

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ikit_core::env_history::{EnvChangeEntry, EnvChangeRecord, EnvHistoryQuery};
 use ikit_core::registry::{
     ImportMode, ImportReport, RegistryLogin, ServiceDef, Source, Usage, VersionDef,
 };
@@ -82,6 +83,14 @@ pub trait RegistryRepo: Send + Sync {
     /// Replaces an existing version's image, digest, spec, notes and deprecation.
     /// Returns whether the version exists.
     async fn update_version(&self, service: &str, def: &VersionDef) -> Result<bool>;
+    /// Replaces several versions of a service at once, recording `history` with them: all
+    /// or nothing. Fails with [`StateError::NotFound`] naming a version that doesn't exist.
+    async fn update_versions(
+        &self,
+        service: &str,
+        defs: &[VersionDef],
+        history: Option<EnvHistoryWrite<'_>>,
+    ) -> Result<()>;
     /// Fails with [`StateError::InUse`] while a workload uses the service.
     async fn delete_service(&self, name: &str) -> Result<bool>;
     /// Fails with [`StateError::InUse`] while a workload uses the version.
@@ -155,6 +164,10 @@ pub trait WorkloadRepo: Send + Sync {
         name: &str,
         update: ServiceUpdate<'_>,
     ) -> Result<bool>;
+    /// Records env changes that come with no other write (e.g. an export of the secrets).
+    async fn record_env(&self, history: EnvHistoryWrite<'_>) -> Result<()>;
+    /// Env changes, newest first.
+    async fn env_history(&self, q: &EnvHistoryQuery<'_>) -> Result<Vec<EnvChangeRecord>>;
     /// Moves a service to another group (created if needed) and drops groups left empty.
     /// Returns false if the workload has no service by that name.
     async fn move_service(&self, workload_id: i64, name: &str, group: Category) -> Result<bool>;
@@ -551,6 +564,16 @@ pub struct ServiceUpdate<'a> {
     pub env: &'a BTreeMap<String, String>,
     pub secret_env: &'a [String],
     pub publish: &'a [PublishedPort],
+    /// Env changes this update makes, recorded in the same transaction.
+    pub history: Option<EnvHistoryWrite<'a>>,
+}
+
+/// Env changes to record: one action's (`batch`), by `actor`.
+#[derive(Debug, Clone, Copy)]
+pub struct EnvHistoryWrite<'a> {
+    pub batch: &'a str,
+    pub actor: &'a str,
+    pub entries: &'a [EnvChangeEntry],
 }
 
 #[derive(Debug, thiserror::Error)]

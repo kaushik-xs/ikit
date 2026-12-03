@@ -23,8 +23,10 @@ mod pages;
 mod render;
 mod runbooks;
 mod scripts;
+mod setup;
 mod stacks;
 mod timeline;
+mod version;
 mod watch;
 
 use anyhow::{Result, bail};
@@ -286,6 +288,7 @@ async fn page(app: &App, screen: &str, nav: &str, title: &str, data: Result<Json
     app.watch.looked();
     if let Json::Object(d) = &mut data {
         d.insert("sys".into(), app.watch.status());
+        d.insert("buildInfo".into(), version::current().await);
         d.insert(
             "today".into(),
             json!(
@@ -1009,11 +1012,20 @@ async fn org_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
     } else {
         envs.replace(' ', "")
     };
+    // Optional: a GHCR login for the org's private images.
+    let (ghcr_user, ghcr_token) = (s(&b, "ghcrUser"), s(&b, "ghcrToken"));
+    if ghcr_token.is_empty() && !ghcr_user.is_empty() {
+        return bad("enter the GitHub token too, or leave the user empty");
+    }
+    let mut steps = vec!["Create org", "Select it"];
+    if !ghcr_token.is_empty() {
+        steps.push("Registry login");
+    }
     let id = app.jobs.start(
         request_key(&("org", &b)),
         &format!("Create org {name}"),
         "org",
-        &["Create org", "Select it"],
+        &steps,
         move |ctx| async move {
             ctx.step("Create org");
             let mut a = vec!["org", "create", name.as_str(), "--envs", envs.as_str()];
@@ -1033,6 +1045,10 @@ async fn org_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
             ctx.ikit(&a).await?;
             ctx.step("Select it");
             ctx.ikit(&["org", "use", &name]).await?;
+            if !ghcr_token.is_empty() {
+                ctx.step("Registry login");
+                setup::registry_login(&ctx, &name, "ghcr.io", &ghcr_user, &ghcr_token).await?;
+            }
             ctx.link("Targets", format!("/targets?org={name}"));
             Ok(())
         },
@@ -1921,7 +1937,52 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         })
         .filter(|(_, v): &(&str, Vec<String>)| !v.is_empty())
         .collect();
-    let mut steps: Vec<String> = vec!["Create workload".into()];
+    // What deploying them still needs, worked out again here (not taken from the form):
+    // registry logins and where the env's buckets and queues go.
+    let targets = ikit::json(&["--org", &org, "target", "list"])
+        .await
+        .unwrap_or(json!([]));
+    let access = pages::workload_access(&org, &env, &target, &targets, &registry, &chosen).await;
+    let mut logins: Vec<(String, String, String)> = Vec::new();
+    if b["public"] != true {
+        let wanted = pages::arr(&access["registries"]);
+        if wanted.len() > 3 {
+            return bad(
+                "more than three registries need a login: add them with `ikit registry login` first",
+            );
+        }
+        for (i, r) in wanted.iter().enumerate() {
+            let host = pages::st(&r["host"]);
+            let token = b["logins"][i]["token"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if token.is_empty() {
+                return bad(format!(
+                    "enter the {host} token under Access, or say the images are public"
+                ));
+            }
+            let user = pages::st(&b["logins"][i]["user"]);
+            logins.push((host, user, token));
+        }
+    }
+    let apis: Vec<String> = pages::arr(&access["apis"]).iter().map(pages::st).collect();
+    let backends: setup::Backends =
+        serde_json::from_value(b["backends"].clone()).unwrap_or_default();
+    if !apis.is_empty()
+        && let Some(p) = backends.problem(&apis)
+    {
+        return bad(format!("{p} under Access"));
+    }
+    let mut steps: Vec<String> = Vec::new();
+    if !logins.is_empty() {
+        steps.push("Registry login".into());
+    }
+    if !apis.is_empty() {
+        steps.push("Buckets and queues".into());
+    }
+    steps.push("Create workload".into());
     steps.extend(groups.iter().map(|(g, _)| format!("Add {g} services")));
     if deploy {
         steps.extend(["Plan".into(), "Apply".into(), "Status".into()]);
@@ -1938,6 +1999,16 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 if *secret {
                     ctx.secret(v);
                 }
+            }
+            if !logins.is_empty() {
+                ctx.step("Registry login");
+                for (host, user, token) in &logins {
+                    setup::registry_login(&ctx, &org, host, user, token).await?;
+                }
+            }
+            if !apis.is_empty() {
+                ctx.step("Buckets and queues");
+                setup::backends(&ctx, &org, &env, &apis, &backends).await?;
             }
             ctx.step("Create workload");
             let mut create = vec![
@@ -3301,6 +3372,10 @@ async fn css() -> impl IntoResponse {
     )
 }
 
+async fn version_api() -> AxJson<Json> {
+    AxJson(version::current().await)
+}
+
 async fn favicon() -> impl IntoResponse {
     (
         [
@@ -3309,6 +3384,39 @@ async fn favicon() -> impl IntoResponse {
         ],
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#051827"/><path d="m16 7 9 5-9 5-9-5zM7 17l9 5 9-5" fill="none" stroke="#1ea0ff" stroke-width="2.5" stroke-linecap="round"/></svg>"##,
     )
+}
+
+/// The console's typeface from ui/fonts: Product Sans, where someone put its files there
+/// (a personal-use licence, so git-ignored and never in a release; console.css falls back
+/// to the fonts after it). Served from here so pages load nothing from elsewhere. Only
+/// plain `name.woff2` / `name.ttf` names.
+async fn font(AxPath(file): AxPath<String>) -> Response {
+    let kind = match file.rsplit_once('.') {
+        Some((name, ext))
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
+        {
+            match ext {
+                "woff2" => "font/woff2",
+                "ttf" => "font/ttf",
+                _ => return StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match render::Files::from_env().read_bytes(&format!("fonts/{file}")) {
+        Some(bytes) => (
+            [
+                (header::CONTENT_TYPE, kind),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn irender_asset(State(app): State<Shared>, AxPath(file): AxPath<String>) -> Response {
@@ -3356,6 +3464,12 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/services/env/preview", post(env::service_env_preview))
         .route("/api/services/env/import", post(env::service_env_import))
         .route("/api/services/env/export", get(env::service_env_export))
+        .route(
+            "/api/services/env/restore/preview",
+            post(env::service_env_restore_preview),
+        )
+        .route("/api/services/env/restore", post(env::service_env_restore))
+        .route("/registry/env-compare", get(env::env_compare_page))
         .route("/api/registry/pin", post(registry_version_pin))
         .route("/services/new", get(service_new))
         .route("/services/edit", get(service_edit_page))
@@ -3414,7 +3528,9 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/launch", get(launch_page))
         .route("/jobs", get(jobs_page))
         .route("/jobs/{id}", get(job_page))
+        .route("/api/version", get(version_api))
         .route("/favicon.svg", get(favicon))
+        .route("/fonts/{file}", get(font))
         .route("/irender/{file}", get(irender_asset))
         .route("/api/jobs/{id}", get(job_api))
         .route("/api/secret", get(secret_reveal))

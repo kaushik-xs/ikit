@@ -1,7 +1,8 @@
 //! Timeline (`/timeline`): what happened to an environment, newest first, and who did it.
 //! From the workload's runs (deploys with what each changed, destroys, backups, restores,
 //! scripts and hooks, from any machine, with the actor ikit recorded), the script history
-//! (which script, its exit) and this console's jobs on it.
+//! (which script, its exit), env changes (`svc env-history`, one event per action) and
+//! this console's jobs on it.
 
 use crate::ikit::json_or;
 use crate::jobs::Jobs;
@@ -71,11 +72,16 @@ pub async fn page(jobs: &Jobs, wanted_org: Option<&str>, wanted_wl: Option<&str>
     let mut events: Vec<Json> = Vec::new();
     for (org, wl) in &picked {
         let base = ["--org", org.as_str(), "--wl", wl.as_str()];
-        let (a, b) = (
+        let (a, b, c) = (
             [&base[..], &["wl", "runs", "--limit", "100"]].concat(),
             [&base[..], &["script", "history", "--limit", "100"]].concat(),
+            [&base[..], &["svc", "env-history", "--limit", "200"]].concat(),
         );
-        let (runs, scripts) = tokio::join!(json_or(&a, json!([])), json_or(&b, json!([])));
+        let (runs, scripts, env_changes) = tokio::join!(
+            json_or(&a, json!([])),
+            json_or(&b, json!([])),
+            json_or(&c, json!([]))
+        );
         let by_run: HashMap<i64, &Json> = scripts
             .as_array()
             .into_iter()
@@ -139,6 +145,42 @@ pub async fn page(jobs: &Jobs, wanted_org: Option<&str>, wanted_wl: Option<&str>
                 "href": format!("/workloads/{wl}?org={org}"),
             }));
         }
+        // Env changes, one event per action (an import of several vars is one).
+        let mut batches: Vec<(String, Vec<&Json>)> = Vec::new();
+        for r in env_changes.as_array().into_iter().flatten() {
+            let b = st(&r["batch"]);
+            match batches.iter_mut().find(|(k, _)| *k == b) {
+                Some((_, list)) => list.push(r),
+                None => batches.push((b, vec![r])),
+            }
+        }
+        for (batch, list) in batches {
+            let first = list[0];
+            let svc = st(&first["service"]);
+            let names: Vec<String> = list.iter().map(|r| st(&r["name"])).collect();
+            let exported = list.iter().all(|r| r["change"] == "exported");
+            let title = if exported {
+                format!("Secrets of {svc} exported: {}", names.join(", "))
+            } else {
+                format!("Env of {svc}: {}", names.join(", "))
+            };
+            events.push(json!({
+                "key": format!("e:{org}/{wl}/{batch}"),
+                "at": st(&first["at"]),
+                "when": ago(&st(&first["at"])),
+                "org": org, "wl": wl, "short": short,
+                "kind": "Env",
+                "title": title,
+                "result": "Ok",
+                "actor": st(&first["actor"]),
+                "detail": list
+                    .iter()
+                    .map(|r| format!("{}: {}", st(&r["name"]), crate::env::change_text(r)))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                "href": format!("/services/env?org={org}&wl={wl}&svc={svc}"),
+            }));
+        }
         for j in jobs.list() {
             let t = j.target.clone().unwrap_or(Json::Null);
             if t["org"] != org.as_str() || t["wl"] != wl.as_str() {
@@ -152,7 +194,7 @@ pub async fn page(jobs: &Jobs, wanted_org: Option<&str>, wanted_wl: Option<&str>
                 "kind": "Console",
                 "title": j.title,
                 "result": j.status.label(),
-                "actor": "this console",
+                "actor": crate::ikit::actor(),
                 "detail": j.error.clone().unwrap_or_default(),
                 "href": format!("/jobs/{}", j.id),
             }));

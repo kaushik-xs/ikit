@@ -707,20 +707,8 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
         );
     }
     if !req.ghcr_token.is_empty() {
-        let user = if req.ghcr_user.trim().is_empty() {
-            "token"
-        } else {
-            req.ghcr_user.trim()
-        };
-        ctx.ikit_env(
-            &[
-                &org_args[..],
-                &["registry", "login", "ghcr.io", "--username", user],
-            ]
-            .concat(),
-            &secret_env(&[("IKIT_REGISTRY_PASSWORD", &req.ghcr_token)]),
-        )
-        .await?;
+        crate::setup::registry_login(&ctx, &org, "ghcr.io", &req.ghcr_user, &req.ghcr_token)
+            .await?;
     }
 
     // ── Resource backends
@@ -747,95 +735,19 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
             ctx.info(format!("env `{env}` keeps its bound backends"));
         }
         kind => {
-            let profiles = ctx.ikit_json(&["--org", &org, "profile", "list"]).await?;
-            let name = req.profile_name.trim();
-            let have = profiles
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|p| p["kind"] == "aws" && p["name"] == name);
-            let region = if req.region.trim().is_empty() {
-                "us-east-1"
-            } else {
-                req.region.trim()
+            let b = crate::setup::Backends {
+                mode: kind.to_string(),
+                profile_name: req.profile_name.clone(),
+                aws_profile: req.aws_profile.clone(),
+                region: req.region.clone(),
+                s3_endpoint: req.s3_endpoint.clone(),
+                sqs_endpoint: req.sqs_endpoint.clone(),
+                access_key: req.access_key.clone(),
+                secret_key: req.secret_key.clone(),
+                ..Default::default()
             };
-            let region_set = format!("region={region}");
-            if have {
-                ctx.info(format!("aws profile `{name}` exists; using it"));
-            } else if kind == "aws" {
-                let mut a = vec![
-                    "--org",
-                    org.as_str(),
-                    "profile",
-                    "add",
-                    "aws",
-                    name,
-                    "--set",
-                    region_set.as_str(),
-                ];
-                let p;
-                if !req.aws_profile.trim().is_empty() {
-                    p = format!("aws_profile={}", req.aws_profile.trim());
-                    a.extend(["--set", p.as_str()]);
-                }
-                ctx.ikit(&a).await?;
-            } else {
-                let k = format!("access_key_id={}", req.access_key.trim());
-                ctx.ikit_env(
-                    &[
-                        "--org",
-                        &org,
-                        "profile",
-                        "add",
-                        "aws",
-                        name,
-                        "--set",
-                        &region_set,
-                        "--set",
-                        &k,
-                    ],
-                    &secret_env(&[("IKIT_SECRET_SECRET_ACCESS_KEY", &req.secret_key)]),
-                )
-                .await?;
-            }
-            let backends = ctx
-                .ikit_json(&["--org", &org, "res", "backend", "list"])
-                .await?;
-            let (s3, sqs) = (format!("{name}-s3"), format!("{name}-sqs"));
-            for (b, api, endpoint) in [
-                (&s3, "s3", req.s3_endpoint.trim()),
-                (&sqs, "sqs", req.sqs_endpoint.trim()),
-            ] {
-                if backends["backends"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|x| x["name"] == b.as_str())
-                {
-                    ctx.info(format!("backend `{b}` exists"));
-                    continue;
-                }
-                let mut a = vec![
-                    "--org",
-                    org.as_str(),
-                    "res",
-                    "backend",
-                    "add",
-                    b.as_str(),
-                    "--api",
-                    api,
-                    "--profile",
-                    name,
-                ];
-                if kind == "endpoint" {
-                    a.extend(["--endpoint", endpoint]);
-                } else {
-                    a.extend(["--region", region]);
-                }
-                ctx.ikit(&a).await?;
-            }
-            ctx.ikit(&["--org", &org, "res", "backend", "bind", &env, &s3, &sqs])
-                .await?;
+            let apis = ["s3".to_string(), "sqs".to_string()];
+            crate::setup::backends(&ctx, &org, &env, &apis, &b).await?;
         }
     }
 

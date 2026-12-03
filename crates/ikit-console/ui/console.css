@@ -2,8 +2,14 @@
 /* The console's look (signed off from the mock): navy, blue for actions, green / amber / red
    for state only. Dark only. */
 :root{color-scheme:dark}
+/* Product Sans, served from ui/fonts (git-ignored: a personal-use licence, so it stays on
+   this machine and never goes into a release); without its files the fonts after it apply. */
+@font-face{font-family:"Product Sans";src:local("Product Sans"),url(/fonts/product-sans-regular.ttf) format("truetype");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Product Sans";src:local("Product Sans Italic"),url(/fonts/product-sans-italic.ttf) format("truetype");font-weight:400;font-style:italic;font-display:swap}
+@font-face{font-family:"Product Sans";src:local("Product Sans Bold"),url(/fonts/product-sans-bold.ttf) format("truetype");font-weight:700;font-style:normal;font-display:swap}
+@font-face{font-family:"Product Sans";src:local("Product Sans Bold Italic"),url(/fonts/product-sans-bold-italic.ttf) format("truetype");font-weight:700;font-style:italic;font-display:swap}
 html,body{background:#020a13;margin:0}
-body,.ik{background:#020a13;color:#e8f1fa;font:14px/1.45 "Noto Sans",Inter,system-ui,sans-serif}
+body,.ik{background:#020a13;color:#e8f1fa;font:14px/1.45 "Product Sans","Noto Sans",Inter,system-ui,sans-serif}
 .ik *{box-sizing:border-box}
 .ik a{color:inherit;text-decoration:none}
 .ik .ok{color:#22e06a}.ik .warn{color:#f5a524}.ik .bad{color:#ff5563}.ik .mut,.ik .lab{color:#8aa0b5}.ik .lab{font-size:12px}.ik .blue{color:var(--k-accent-2)}
@@ -15,6 +21,8 @@ body,.ik{background:#020a13;color:#e8f1fa;font:14px/1.45 "Noto Sans",Inter,syste
 .k-search{flex:1;max-width:440px;cursor:pointer;text-align:left;min-width:60px}.k-search:hover,.k-org:hover{border-color:#2a5f8d}
 .k-search span:first-of-type{flex:1;white-space:nowrap;overflow:hidden}
 .k-when{margin-left:auto;text-align:right;font-size:12px;color:#8aa0b5;white-space:nowrap}
+.k-when .k-build{font-size:11px;cursor:help}.k-when .k-build.warn{color:#f5a524}
+.k-cmp{border-collapse:collapse;width:100%;font-size:13px}.k-cmp th,.k-cmp td{border-bottom:1px solid #0f2a40;padding:9px 12px;text-align:left;vertical-align:top}.k-cmp th{font-weight:600;white-space:nowrap}.k-cmp th .env{font-size:13px;color:#e8f1fa}.k-cmp th .mut{font-size:11.5px;font-weight:400}.k-cmp td.set,.k-cmp td.default,.k-cmp td.none{font-family:ui-monospace,monospace;font-size:12px;overflow-wrap:anywhere}.k-cmp td.default,.k-cmp td.none{color:#8aa0b5}.k-cmp td .var{font-family:ui-monospace,monospace;font-weight:600;margin-bottom:4px}.k-cmp tr.differs td:first-child{box-shadow:inset 3px 0 #f5a524}
 .k-btn{background:var(--k-accent-strong);color:var(--k-on-accent);border:0;border-radius:8px;padding:9px 16px;font:600 14px/1.45 inherit;font-family:inherit;display:inline-flex;gap:8px;align-items:center;justify-content:center;cursor:pointer;white-space:nowrap}
 .ik a.k-btn{color:var(--k-on-accent)}.k-btn:hover{background:var(--color-primary-hover)}.k-btn.o{background:#0a1f31;border:1px solid #1b4262;color:#cfe3f5}.k-btn.o:hover{border-color:var(--k-accent-2)}.k-btn[disabled]{background:#0c2d4a;color:#6f8ba5;cursor:not-allowed}.k-btn.big{font-size:16px;padding:13px 28px}
 .k-wrap{display:grid;grid-template-columns:200px minmax(0,1fr);min-height:calc(100vh - 64px)}
