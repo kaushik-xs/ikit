@@ -333,7 +333,7 @@ pub async fn ghcr_rows(org: &str) -> Json {
     let report = match ik(&["--org", org, "registry", "ghcr"]).await {
         Ok(r) => r,
         Err(e) => {
-            return json!({ "shown": true, "packages": [], "problems": [format!("{e}")], "username": "" });
+            return json!({ "shown": true, "packages": [], "problems": [format!("{e}")], "username": "", "added": [] });
         }
     };
     let packages: Vec<Json> = arr(&report["packages"])
@@ -362,6 +362,7 @@ pub async fn ghcr_rows(org: &str) -> Json {
         "shown": !username.is_empty() || !problems.is_empty() || !packages.is_empty(),
         "username": username,
         "owners": arr(&report["owners"]).iter().map(st).collect::<Vec<_>>().join(", "),
+        "added": arr(&report["added_owners"]).iter().map(st).collect::<Vec<_>>(),
         "packages": packages,
         "problems": problems,
     })

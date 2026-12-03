@@ -460,7 +460,23 @@ List stored registry logins
 
 ### `ikit registry ghcr`
 
-List the container packages on GHCR that the ghcr.io login can see, private ones included: its user's, and those of every owner of a GHCR image in the registry. Needs a classic token with read:packages (`ikit registry login ghcr.io`)
+List the container packages on GHCR that the ghcr.io login can see, private ones included: its user's, those of every owner of a GHCR image in the registry, and those of the owners added with `ghcr add-owner`. Needs a classic token with read:packages (`ikit registry login ghcr.io`)
+
+#### `ikit registry ghcr owners`
+
+List the added owners
+
+#### `ikit registry ghcr add-owner`
+
+Also list a GitHub user's or org's packages, with the org's one ghcr.io login (its private ones show when the token can see them)
+
+- `<OWNER>`
+
+#### `ikit registry ghcr rm-owner`
+
+Stop listing an added owner's packages
+
+- `<OWNER>`
 
 ### `ikit registry logout`
 

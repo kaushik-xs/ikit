@@ -99,6 +99,12 @@ pub trait RegistryRepo: Send + Sync {
     /// Adds or replaces the login for `host`.
     async fn set_login(&self, host: &str, username: &str) -> Result<RegistryLogin>;
     async fn delete_login(&self, host: &str) -> Result<bool>;
+    /// GitHub users and orgs whose GHCR packages are listed besides the login's own, sorted.
+    async fn ghcr_owners(&self) -> Result<Vec<String>>;
+    /// Returns whether `owner` was new.
+    async fn add_ghcr_owner(&self, owner: &str) -> Result<bool>;
+    /// Returns whether `owner` was there.
+    async fn remove_ghcr_owner(&self, owner: &str) -> Result<bool>;
 }
 
 #[async_trait]

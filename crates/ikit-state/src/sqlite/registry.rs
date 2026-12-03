@@ -538,6 +538,32 @@ impl RegistryRepo for SqliteRegistry {
             .await?;
         Ok(result.rows_affected() > 0)
     }
+    async fn ghcr_owners(&self) -> Result<Vec<String>> {
+        Ok(
+            sqlx::query_scalar!(r#"SELECT owner AS "owner!" FROM ghcr_owners ORDER BY owner"#)
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    async fn add_ghcr_owner(&self, owner: &str) -> Result<bool> {
+        let now = Utc::now();
+        let result = sqlx::query!(
+            "INSERT INTO ghcr_owners (owner, added_at) VALUES (?, ?) ON CONFLICT (owner) DO NOTHING",
+            owner,
+            now,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn remove_ghcr_owner(&self, owner: &str) -> Result<bool> {
+        let result = sqlx::query!("DELETE FROM ghcr_owners WHERE owner = ?", owner)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
 }
 
 #[cfg(test)]
@@ -723,5 +749,18 @@ mod tests {
         assert_eq!(entry.service.tags, ["sql"]);
         assert_eq!(entry.versions[0].image, "postgres:16.4-alpine");
         assert_eq!(entry.versions[0].digest.as_deref(), Some("sha256:abc"));
+    }
+
+    #[tokio::test]
+    async fn ghcr_owners_add_and_remove() {
+        let (_dir, store) = store().await;
+        let repo = store.registry();
+        assert!(repo.add_ghcr_owner("regere-ai").await.unwrap());
+        assert!(repo.add_ghcr_owner("acme").await.unwrap());
+        assert!(!repo.add_ghcr_owner("acme").await.unwrap());
+        assert_eq!(repo.ghcr_owners().await.unwrap(), ["acme", "regere-ai"]);
+        assert!(repo.remove_ghcr_owner("acme").await.unwrap());
+        assert!(!repo.remove_ghcr_owner("acme").await.unwrap());
+        assert_eq!(repo.ghcr_owners().await.unwrap(), ["regere-ai"]);
     }
 }

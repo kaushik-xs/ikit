@@ -1,6 +1,9 @@
 //! The container packages on GHCR (ghcr.io) that the org's `ghcr.io` login can see, private
 //! ones included. GHCR has no OCI catalog (`/v2/_catalog`), so they come from the GitHub
 //! REST API, which needs a classic token with `read:packages`.
+//!
+//! The owners listed are the login's user, the owners of the registry's GHCR images, and any
+//! GitHub user or org added with [`App::ghcr_add_owner`], all with the one `ghcr.io` login.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -43,8 +46,11 @@ pub struct GhcrPackage {
 pub struct GhcrReport {
     /// The `ghcr.io` login's username, when the org has one.
     pub username: Option<String>,
-    /// The owners looked at: the login's user and the owners of the registry's GHCR images.
+    /// The owners looked at: the login's user, the owners of the registry's GHCR images, and
+    /// the added ones.
     pub owners: Vec<String>,
+    /// The owners added with `ikit registry ghcr add-owner`, which can be removed.
+    pub added_owners: Vec<String>,
     /// Sorted by owner, then name.
     pub packages: Vec<GhcrPackage>,
     /// What couldn't be listed and why (a missing login, a token without `read:packages`, …).
@@ -99,6 +105,25 @@ fn refusal(owner: &str, status: StatusCode, headers: &HeaderMap) -> String {
     }
 }
 
+/// A GitHub user or org name, lowercased: letters, digits and single hyphens, not at either
+/// end, at most 39 characters.
+fn github_owner(owner: &str) -> Result<String> {
+    let o = owner.trim().to_lowercase();
+    let ok = !o.is_empty()
+        && o.len() <= 39
+        && !o.starts_with('-')
+        && !o.ends_with('-')
+        && !o.contains("--")
+        && o.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if ok {
+        Ok(o)
+    } else {
+        Err(AppError::Invalid(format!(
+            "`{owner}` isn't a GitHub user or org name (e.g. regere-ai)"
+        )))
+    }
+}
+
 /// The GHCR owners of the registry's images, lowercased: `ghcr.io/acme/api:1` gives `acme`.
 fn catalog_owners<'a>(images: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
     images
@@ -111,8 +136,29 @@ fn catalog_owners<'a>(images: impl IntoIterator<Item = &'a str>) -> BTreeSet<Str
 }
 
 impl App {
-    /// Container packages on GHCR, private ones included, for the login's user and every
-    /// owner of a GHCR image in the registry. Problems (no login, a token GitHub refuses, an
+    /// The GitHub users and orgs added to the GHCR listing, sorted.
+    pub async fn ghcr_owners(&self) -> Result<Vec<String>> {
+        Ok(self.store.registry().ghcr_owners().await?)
+    }
+
+    /// Lists `owner`'s GHCR packages too, with the org's `ghcr.io` login. Returns the name as
+    /// stored (lowercase) and whether it was new.
+    pub async fn ghcr_add_owner(&self, owner: &str) -> Result<(String, bool)> {
+        let o = github_owner(owner)?;
+        let added = self.store.registry().add_ghcr_owner(&o).await?;
+        Ok((o, added))
+    }
+
+    pub async fn ghcr_remove_owner(&self, owner: &str) -> Result<String> {
+        let o = owner.trim().to_lowercase();
+        if !self.store.registry().remove_ghcr_owner(&o).await? {
+            return Err(AppError::NotFound(format!("GHCR owner {o}")));
+        }
+        Ok(o)
+    }
+
+    /// Container packages on GHCR, private ones included, for the login's user, every owner
+    /// of a GHCR image in the registry, and the added owners. Problems (no login, a token GitHub refuses, an
     /// owner it can't list) go in the report rather than failing it.
     pub async fn ghcr_packages(&self) -> Result<GhcrReport> {
         // Registry image (lowercase, no tag) → the service using it.
@@ -128,13 +174,18 @@ impl App {
             }
         }
         let mut owners = catalog_owners(in_catalog.keys().map(String::as_str));
+        let added_owners = self.ghcr_owners().await?;
+        owners.extend(added_owners.iter().cloned());
 
         let login = self
             .registry_logins()
             .await?
             .into_iter()
             .find(|l| l.host == GHCR);
-        let mut report = GhcrReport::default();
+        let mut report = GhcrReport {
+            added_owners,
+            ..GhcrReport::default()
+        };
         let Some(login) = login else {
             if !owners.is_empty() {
                 report.problems.push(
@@ -277,6 +328,41 @@ mod tests {
             owners.into_iter().collect::<Vec<_>>(),
             vec!["acme".to_owned(), "regere-ai".to_owned()]
         );
+    }
+
+    #[test]
+    fn owner_names_are_checked() {
+        assert_eq!(github_owner(" Regere-AI ").unwrap(), "regere-ai");
+        for bad in [
+            "",
+            "-acme",
+            "acme-",
+            "a--b",
+            "acme/api",
+            "a b",
+            &"x".repeat(40),
+        ] {
+            assert!(github_owner(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn added_owners_are_listed() {
+        let (_dir, app, _secrets) = crate::testing::app().await;
+        assert_eq!(
+            app.ghcr_add_owner("Acme").await.unwrap(),
+            ("acme".into(), true)
+        );
+        assert!(!app.ghcr_add_owner("acme").await.unwrap().1);
+        assert!(app.ghcr_add_owner("not/valid").await.is_err());
+        // No ghcr.io login: nothing is fetched, but the owner is reported with what's missing.
+        let report = app.ghcr_packages().await.unwrap();
+        assert_eq!(report.owners, ["acme"]);
+        assert_eq!(report.added_owners, ["acme"]);
+        assert!(report.problems[0].contains("No ghcr.io login"));
+        app.ghcr_remove_owner("ACME").await.unwrap();
+        assert!(app.ghcr_remove_owner("acme").await.is_err());
+        assert!(app.ghcr_owners().await.unwrap().is_empty());
     }
 
     #[test]

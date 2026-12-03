@@ -3,12 +3,13 @@
 #       pinned, versions, tags }], registryFile, scriptsDir (defaults from deploy/regere),
 #       ghcrExpected (the org has a ghcr.io login or image: show the GHCR card).
 # Loaded after the page from /api/registry/ghcr (`ikit registry ghcr`): gh { shown, username,
-#       owners, problems, packages [{ image, owner, name, visibility, updated, inCatalog,
+#       owners, added (owners added by hand), problems, packages [{ image, owner, name, visibility, updated, inCatalog,
 #       service, github, add }] }.
 version: 1
 state:
   pickOrg: "{{ org }}"
   gh: null
+  newOwner: ''
   ghStatus: ''
 root:
   type: stack
@@ -110,6 +111,35 @@ root:
                       props: { when: "{{ !gh.username }}" }
                       children:
                         - { type: ui-button, props: { label: Log in to ghcr.io, variant: outline, href: "/manage/logins?org={{ org }}" } }
+                    # More GitHub users and orgs to list, with the same ghcr.io login.
+                    - type: element
+                      style: { display: flex, align-items: center, gap: 8, flex-wrap: wrap }
+                      children:
+                        - { type: text, props: { value: "Also listing:" }, attrs: { class: mut } }
+                        - type: if
+                          props: { when: "{{ gh.added.length == 0 }}" }
+                          children: [ { type: text, props: { value: "no other owners" }, attrs: { class: mut } } ]
+                        - type: list
+                          props: { items: "{{ gh.added }}", as: o }
+                          children:
+                            - type: element
+                              style: { display: inline-flex, align-items: center, gap: 2 }
+                              children:
+                                - { type: ui-badge, props: { text: "{{ o }}", variant: secondary } }
+                                - type: ui-button
+                                  props: { label: "×", size: sm, variant: ghost }
+                                  attrs: { title: "Stop listing {{ o }}", aria-label: "Stop listing {{ o }}" }
+                                  on:
+                                    click:
+                                      - { action: submit, endpoint: /api/registry/ghcr/owner, body: { org: "{{ org }}", owner: "{{ o }}", remove: true }, into: resp }
+                                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                        - { type: ui-input, props: { bind: newOwner, placeholder: "GitHub user or org" }, style: { width: 200 } }
+                        - type: ui-button
+                          props: { label: Add owner, size: sm, variant: outline, disabled: "{{ newOwner == '' }}" }
+                          on:
+                            click:
+                              - { action: submit, endpoint: /api/registry/ghcr/owner, body: { org: "{{ org }}", owner: "{{ newOwner }}" }, into: resp }
+                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                     - type: if
                       props: { when: "{{ gh.username && gh.packages.length == 0 && gh.problems.length == 0 }}" }
                       children:

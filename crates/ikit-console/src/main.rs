@@ -2357,6 +2357,46 @@ async fn registry_ghcr_api(Query(q): Query<HashMap<String, String>>) -> Response
     AxJson(pages::ghcr_rows(&org).await).into_response()
 }
 
+/// Adds a GitHub user or org to the GHCR card, or removes one (`ikit registry ghcr
+/// add-owner` / `rm-owner`), then links back to Services.
+async fn registry_ghcr_owner(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, owner) = (s(&b, "org"), s(&b, "owner").trim().to_lowercase());
+    let remove = b["remove"] == true || b["remove"] == "true";
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    let owner_ok = !owner.is_empty()
+        && owner.len() <= 39
+        && !owner.starts_with('-')
+        && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !owner_ok {
+        return bad("give a GitHub user or org name, e.g. regere-ai");
+    }
+    let (verb, title) = if remove {
+        ("rm-owner", format!("Stop listing {owner} on ghcr.io"))
+    } else {
+        ("add-owner", format!("List {owner}'s packages on ghcr.io"))
+    };
+    let args: Vec<String> = ["--org", &org, "registry", "ghcr", verb, "--", &owner]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    let id = app.jobs.start(
+        request_key(&("registry-ghcr-owner", &b)),
+        &title,
+        "registry",
+        &["Save"],
+        move |ctx| async move {
+            ctx.step("Save");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            ctx.link("Back to Services", format!("/registry?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
 /// The version tags of an image (`ikit registry tags`), as options whose value is
 /// `<version> <image>`.
 async fn catalog_tags_api(Query(q): Query<HashMap<String, String>>) -> Response {
@@ -3057,6 +3097,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/catalog", get(catalog_api))
         .route("/api/catalog/tags", get(catalog_tags_api))
         .route("/api/registry/ghcr", get(registry_ghcr_api))
+        .route("/api/registry/ghcr/owner", post(registry_ghcr_owner))
         .route("/api/registry/edit", post(registry_update))
         .route("/api/registry/versions", post(registry_version_add))
         .route("/api/registry/sync", post(registry_sync_add))

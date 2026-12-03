@@ -11,7 +11,7 @@ use crate::cmd::mcp::{McpCmd, TokenCmd};
 use crate::cmd::net::{DockerCmd, NetCmd, ZtCmd};
 use crate::cmd::org::{OrgCmd, SecretsCmd};
 use crate::cmd::profile::ProfileCmd;
-use crate::cmd::registry::RegistryCmd;
+use crate::cmd::registry::{GhcrCmd, RegistryCmd};
 use crate::cmd::resource::{BackendCmd, KeysCmd, ResourceCmd};
 use crate::cmd::route::RouteCmd;
 use crate::cmd::script::ScriptCmd;
@@ -86,7 +86,9 @@ impl Command {
                 | RegistryCmd::Search { .. }
                 | RegistryCmd::Tags { .. }
                 | RegistryCmd::Logins
-                | RegistryCmd::Ghcr => Read,
+                | RegistryCmd::Ghcr {
+                    cmd: None | Some(GhcrCmd::Owners),
+                } => Read,
                 RegistryCmd::Add(_)
                 | RegistryCmd::Set(_)
                 | RegistryCmd::Version(_)
@@ -95,7 +97,10 @@ impl Command {
                 | RegistryCmd::Sync { .. }
                 | RegistryCmd::Icons
                 | RegistryCmd::Login { .. }
-                | RegistryCmd::Logout { .. } => Write,
+                | RegistryCmd::Logout { .. }
+                | RegistryCmd::Ghcr {
+                    cmd: Some(GhcrCmd::AddOwner { .. } | GhcrCmd::RmOwner { .. }),
+                } => Write,
             },
             Command::Target(c) => match c {
                 TargetCmd::List | TargetCmd::Show { .. } | TargetCmd::Ports { .. } => Read,

@@ -113,9 +113,13 @@ pub enum RegistryCmd {
     /// List stored registry logins.
     Logins,
     /// List the container packages on GHCR that the ghcr.io login can see, private ones
-    /// included: its user's, and those of every owner of a GHCR image in the registry.
-    /// Needs a classic token with read:packages (`ikit registry login ghcr.io`).
-    Ghcr,
+    /// included: its user's, those of every owner of a GHCR image in the registry, and those
+    /// of the owners added with `ghcr add-owner`. Needs a classic token with read:packages
+    /// (`ikit registry login ghcr.io`).
+    Ghcr {
+        #[command(subcommand)]
+        cmd: Option<GhcrCmd>,
+    },
     /// Remove a registry login and its stored password.
     Logout { host: String },
 }
@@ -316,6 +320,18 @@ impl SpecArgs {
             ..Default::default()
         })
     }
+}
+
+/// The GitHub users and orgs `ikit registry ghcr` lists besides the login's own user.
+#[derive(Debug, Subcommand)]
+pub enum GhcrCmd {
+    /// List the added owners.
+    Owners,
+    /// Also list a GitHub user's or org's packages, with the org's one ghcr.io login (its
+    /// private ones show when the token can see them).
+    AddOwner { owner: String },
+    /// Stop listing an added owner's packages.
+    RmOwner { owner: String },
 }
 
 // Parsed once per run, so variant size does not matter.
@@ -785,7 +801,46 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             }
             println!("{t}");
         }
-        RegistryCmd::Ghcr => {
+        RegistryCmd::Ghcr {
+            cmd: Some(GhcrCmd::Owners),
+        } => {
+            let owners = app.ghcr_owners().await?;
+            if ctx.output == Output::Json {
+                return print_json(&owners);
+            }
+            if owners.is_empty() {
+                println!(
+                    "No added GHCR owners. Add one with `ikit registry ghcr add-owner <owner>`."
+                );
+            }
+            for o in &owners {
+                println!("{o}");
+            }
+        }
+        RegistryCmd::Ghcr {
+            cmd: Some(GhcrCmd::AddOwner { owner }),
+        } => {
+            let (owner, added) = app.ghcr_add_owner(&owner).await?;
+            if ctx.output == Output::Json {
+                return print_json(&serde_json::json!({ "owner": owner, "added": added }));
+            }
+            if added {
+                println!("`ikit registry ghcr` now lists {owner}'s packages too.");
+            } else {
+                println!("{owner} is already listed.");
+            }
+        }
+        RegistryCmd::Ghcr {
+            cmd: Some(GhcrCmd::RmOwner { owner }),
+        } => {
+            let owner = app.ghcr_remove_owner(&owner).await?;
+            if ctx.output == Output::Table {
+                println!(
+                    "Stopped listing {owner}'s packages (still shown if a registry image or the login is theirs)."
+                );
+            }
+        }
+        RegistryCmd::Ghcr { cmd: None } => {
             let report = app.ghcr_packages().await?;
             if ctx.output == Output::Json {
                 return print_json(&report);

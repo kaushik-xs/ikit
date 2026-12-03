@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT owner AS \"owner!\" FROM ghcr_owners ORDER BY owner",
+  "describe": {
+    "columns": [
+      {
+        "name": "owner!",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4251ad8037c06a05946a93049788373a08cfd24f7b516de56e4e060d80c30bac"
+}
