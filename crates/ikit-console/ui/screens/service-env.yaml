@@ -115,11 +115,16 @@ root:
                             - type: stack
                               props: { gap: 2 }
                               children:
-                                - { type: text, props: { value: "{{ row.name }}" }, style: { font-family: "ui-monospace, monospace", font-weight: 600, font-size: 13 } }
+                                # The name opens Set (the ⋯ menu has the rest).
+                                - type: element
+                                  props: { tag: button }
+                                  attrs: { type: button, class: k-varlink, command: "{{ row.editable ? 'show-modal' : '' }}", commandfor: "{{ row.editable ? 'env-set' : '' }}", title: "{{ row.editable ? 'Set ' + row.name : row.name + ' is filled at deploy' }}" }
+                                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
+                                  children: [ { type: text, props: { value: "{{ row.name }}" } } ]
                                 - { type: text, props: { value: "{{ row.description != '' ? row.description : row.kindLabel }}" }, style: { font-size: 12, color: $color.muted } }
                         - type: ui-data-table-column
                           props: { field: value, label: Value }
-                          children: [ { type: text, props: { value: "{{ row.value == '' ? '—' : row.value }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12, overflow-wrap: anywhere } } ]
+                          children: [ { type: text, props: { value: "{{ row.value == '' ? '—' : row.value }}" }, attrs: { title: "{{ row.full }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12, overflow-wrap: anywhere, max-width: 360px, display: inline-block } } ]
                         - type: ui-data-table-column
                           props: { field: source, label: From }
                           children: [ { type: ui-badge, props: { text: "{{ row.source }}", variant: "{{ row.tone }}" } } ]

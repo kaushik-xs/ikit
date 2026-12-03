@@ -132,7 +132,9 @@ fn text_download(name: &str, body: String) -> Response {
 /// What kind of var it is, in words, and whether only its description can change.
 fn kind_of(e: &Json) -> (&'static str, String, bool) {
     if let Some(from) = e["from"].as_str() {
-        return ("from", format!("Filled at deploy from {from}"), true);
+        // The source itself can be long (a template): it's shown, shortened, as the value.
+        let _ = from;
+        return ("from", "Filled at deploy".into(), true);
     }
     if !e["generate"].is_null() {
         return ("generated", "Generated secret".into(), true);
@@ -654,7 +656,7 @@ pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<
         let secret = e["secret"] == true;
         let default = e["default"].as_str().unwrap_or("");
         let (value, source, tone, is_set) = if let Some(from) = e["from"].as_str() {
-            (from.to_string(), "Filled at deploy", "outline", false)
+            (short(from), "Filled at deploy", "outline", false)
         } else if secret {
             if x.secret_set(&n) {
                 (mask("x"), "Set here (secret)", "success", true)
@@ -694,7 +696,11 @@ pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<
             "name": n,
             "value": value,
             "live": live,
-            "full": if secret { String::new() } else { x.set_value(&n).unwrap_or(default).to_string() },
+            "full": match e["from"].as_str() {
+                Some(from) => from.to_string(),
+                None if secret => String::new(),
+                None => x.set_value(&n).unwrap_or(default).to_string(),
+            },
             "source": source,
             "tone": tone,
             "isSet": is_set,

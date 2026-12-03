@@ -167,7 +167,16 @@ root:
               children:
                 - type: ui-data-table-column
                   props: { field: state, label: State, width: 170 }
-                  children: [ { type: ui-status-badge, props: { status: "{{ row.state }}", tones: { Running: success, "Running (healthy)": success, "Running (unhealthy)": danger, "Not deployed": neutral, Restarting: danger, Exited: danger } } } ]
+                  children:
+                    - type: stack
+                      props: { gap: 4 }
+                      children:
+                        - { type: ui-status-badge, props: { status: "{{ row.state }}", tones: { Running: success, "Running (healthy)": success, "Running (unhealthy)": danger, "Not deployed": neutral, Restarting: danger, Exited: danger } } }
+                        # Something's wrong: its log is one click away.
+                        - type: if
+                          props: { when: "{{ row.state == 'Restarting' || row.state == 'Exited' || row.state == 'Running (unhealthy)' }}" }
+                          children:
+                            - { type: text, props: { tag: a, value: "See logs →" }, attrs: { href: "/logs/{{ wl.name }}/{{ row.name }}?org={{ org }}", class: k-loglink } }
                 - { type: ui-data-table-column, props: { field: name, label: Service } }
                 - { type: ui-data-table-column, props: { field: group, label: Group, hidden: true } }
                 - { type: ui-data-table-column, props: { field: uptime, label: Uptime } }
@@ -181,6 +190,7 @@ root:
                     - type: ui-dropdown-menu
                       props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
                       children:
+                        - { type: ui-menu-item, props: { label: "Logs of {{ row.name }}", href: "/logs/{{ wl.name }}/{{ row.name }}?org={{ org }}" } }
                         - { type: ui-menu-item, props: { label: "Edit {{ row.name }}…", href: "/services/edit?org={{ org }}&wl={{ wl.name }}&name={{ row.name }}" } }
                         - { type: ui-menu-item, props: { label: "Env of {{ row.name }}…", href: "/services/env?org={{ org }}&wl={{ wl.name }}&svc={{ row.name }}" } }
                         - { type: ui-menu-separator }
