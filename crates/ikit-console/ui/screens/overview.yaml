@@ -180,9 +180,9 @@ root:
           children:
           - type: ui-button
             props:
-              label: Launch a stack (guided)
+              label: Launch a stack
               icon: space:rocket
-              href: /new
+              href: /stacks
               size: lg
           - type: ui-button
             props:
@@ -1020,7 +1020,7 @@ root:
             props:
               tag: a
             attrs:
-              href: /new
+              href: /stacks
               class: lab
               style: display:block;margin-top:8px
             children:

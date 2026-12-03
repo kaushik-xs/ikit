@@ -212,6 +212,7 @@ impl Recipe {
     }
 
     /// Services that only `role` runs: what an existing workload of that role is known by.
+    /// Data services (postgres, redis, ...) run in most workloads, so they never tell one apart.
     pub fn distinctive(&self, role: &str) -> BTreeSet<&str> {
         let others: BTreeSet<&str> = self
             .workloads
@@ -222,8 +223,9 @@ impl Recipe {
         self.workloads
             .iter()
             .filter(|w| w.role == role)
-            .flat_map(|w| Self::services(w).map(|(_, s)| s))
-            .filter(|s| !others.contains(s))
+            .flat_map(Self::services)
+            .filter(|(c, s)| *c != Category::Data && !others.contains(s))
+            .map(|(_, s)| s)
             .collect()
     }
 
@@ -356,6 +358,34 @@ workloads:
   routes: [{service: web, host: '{{ui}}'}]
 checks: [{name: UI, url: '{{scheme}}://{{ui}}/', expect: [200]}]
 ";
+
+    /// Every predefined stack in the repo's `deploy/` folder parses.
+    #[test]
+    fn repo_stacks_parse() {
+        let deploy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
+        let mut seen = 0;
+        for dir in std::fs::read_dir(&deploy).unwrap().flatten() {
+            let file = dir.path().join("recipe.yaml");
+            if let Ok(yaml) = std::fs::read_to_string(&file) {
+                Recipe::parse(&yaml).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+                seen += 1;
+            }
+        }
+        assert!(seen >= 2, "expected deploy/regere and deploy/regere-app");
+    }
+
+    /// A one-role stack is not mistaken for any workload that runs postgres.
+    #[test]
+    fn data_services_tell_no_workload_apart() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../deploy/regere-app/recipe.yaml");
+        let r = Recipe::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let known = r.distinctive("app");
+        assert!(known.contains("launchpad") && known.contains("dwigital-shell"));
+        assert!(
+            !known.contains("postgres") && !known.contains("redis") && !known.contains("rabbitmq")
+        );
+    }
 
     #[test]
     fn parses_and_tells_roles_apart() {

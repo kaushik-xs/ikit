@@ -1,0 +1,286 @@
+# One stack's form (src/stacks.rs page): a server per role, then the recipe's questions.
+# Check runs `ikit up --dry-run` (POST /api/stacks/check); Launch starts `ikit up --yes`
+# as a job. Empty fields keep what ikit already has or works out.
+# Data: org, orgOptions, envsByOrg, firstEnv, targetsByOrg, stack { id, name, description,
+# roles, dir }, fields [{ name, kind, label, help, placeholder }], count, tooMany, crumbs.
+# The fields are bound to in0…in11.
+version: 1
+state:
+  sOrg: "{{ org }}"
+  sEnv: "{{ firstEnv }}"
+  checking: false
+  sending: false
+  chk: null
+  resp: null
+  in0: ''
+  in1: ''
+  in2: ''
+  in3: ''
+  in4: ''
+  in5: ''
+  in6: ''
+  in7: ''
+  in8: ''
+  in9: ''
+  in10: ''
+  in11: ''
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - { type: include, props: { name: head-text, with: { title: "{{ 'Launch ' + stack.name }}", text: "{{ stack.description }}" } } }
+    - type: if
+      props: { when: "{{ loadError }}" }
+      children:
+        - { type: ui-alert, props: { variant: destructive, title: Can't open this stack, description: "{{ loadError }}" } }
+    - type: if
+      props: { when: "{{ tooMany }}" }
+      children:
+        - { type: ui-alert, props: { title: "{{ 'This stack asks ' + count + ' things' }}", description: "{{ 'The page shows the first 12. Answer the rest with ikit up ' + stack.dir + ' --set NAME=VALUE.' }}" } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 340px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-card
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: element
+                  style: { display: grid, gap: 16, grid-template-columns: "1fr 1fr" }
+                  children:
+                    - type: ui-field
+                      props: { label: Org }
+                      children: [ { type: ui-select, props: { options: "{{ orgOptions }}", bind: sOrg }, attrs: { aria-label: Org }, on: { change: { action: navigate, url: "/stacks/{{ stack.id }}?org={{ sOrg }}" } } } ]
+                    - type: ui-field
+                      props: { label: Environment, description: "{{ envsByOrg[sOrg] && envsByOrg[sOrg].length > 0 ? '' : 'This org has none yet.' }}" }
+                      children: [ { type: ui-select, props: { options: "{{ envsByOrg[sOrg] ? envsByOrg[sOrg] : [] }}", bind: sEnv }, attrs: { aria-label: Environment } } ]
+                - type: if
+                  props: { when: "{{ count > 0 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[0].label }}", description: "{{ fields[0].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[0].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in0 } } ]
+                        - type: if
+                          props: { when: "{{ fields[0].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in0, type: "{{ fields[0].kind == 'secret' ? 'password' : (fields[0].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[0].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 1 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[1].label }}", description: "{{ fields[1].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[1].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in1 } } ]
+                        - type: if
+                          props: { when: "{{ fields[1].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in1, type: "{{ fields[1].kind == 'secret' ? 'password' : (fields[1].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[1].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 2 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[2].label }}", description: "{{ fields[2].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[2].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in2 } } ]
+                        - type: if
+                          props: { when: "{{ fields[2].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in2, type: "{{ fields[2].kind == 'secret' ? 'password' : (fields[2].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[2].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 3 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[3].label }}", description: "{{ fields[3].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[3].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in3 } } ]
+                        - type: if
+                          props: { when: "{{ fields[3].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in3, type: "{{ fields[3].kind == 'secret' ? 'password' : (fields[3].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[3].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 4 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[4].label }}", description: "{{ fields[4].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[4].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in4 } } ]
+                        - type: if
+                          props: { when: "{{ fields[4].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in4, type: "{{ fields[4].kind == 'secret' ? 'password' : (fields[4].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[4].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 5 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[5].label }}", description: "{{ fields[5].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[5].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in5 } } ]
+                        - type: if
+                          props: { when: "{{ fields[5].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in5, type: "{{ fields[5].kind == 'secret' ? 'password' : (fields[5].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[5].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 6 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[6].label }}", description: "{{ fields[6].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[6].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in6 } } ]
+                        - type: if
+                          props: { when: "{{ fields[6].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in6, type: "{{ fields[6].kind == 'secret' ? 'password' : (fields[6].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[6].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 7 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[7].label }}", description: "{{ fields[7].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[7].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in7 } } ]
+                        - type: if
+                          props: { when: "{{ fields[7].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in7, type: "{{ fields[7].kind == 'secret' ? 'password' : (fields[7].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[7].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 8 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[8].label }}", description: "{{ fields[8].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[8].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in8 } } ]
+                        - type: if
+                          props: { when: "{{ fields[8].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in8, type: "{{ fields[8].kind == 'secret' ? 'password' : (fields[8].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[8].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 9 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[9].label }}", description: "{{ fields[9].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[9].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in9 } } ]
+                        - type: if
+                          props: { when: "{{ fields[9].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in9, type: "{{ fields[9].kind == 'secret' ? 'password' : (fields[9].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[9].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 10 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[10].label }}", description: "{{ fields[10].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[10].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in10 } } ]
+                        - type: if
+                          props: { when: "{{ fields[10].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in10, type: "{{ fields[10].kind == 'secret' ? 'password' : (fields[10].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[10].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                - type: if
+                  props: { when: "{{ count > 11 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ fields[11].label }}", description: "{{ fields[11].help }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ fields[11].kind == 'target' }}" }
+                          children: [ { type: ui-select, props: { options: "{{ targetsByOrg[sOrg] ? targetsByOrg[sOrg] : [] }}", bind: in11 } } ]
+                        - type: if
+                          props: { when: "{{ fields[11].kind != 'target' }}" }
+                          children: [ { type: ui-input, props: { bind: in11, type: "{{ fields[11].kind == 'secret' ? 'password' : (fields[11].kind == 'email' ? 'email' : 'text') }}", placeholder: "{{ fields[11].placeholder }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+        - type: stack
+          props: { gap: 16 }
+          children:
+            - type: ui-card
+              props: { title: Summary }
+              children:
+                - type: ui-description-list
+                  props: { divided: true }
+                  children:
+                    - { type: ui-description-item, props: { label: Stack, value: "{{ stack.name }}" } }
+                    - { type: ui-description-item, props: { label: Workloads, value: "{{ stack.roles }}" } }
+                    - { type: ui-description-item, props: { label: Org, value: "{{ sOrg }}" } }
+                    - { type: ui-description-item, props: { label: Environment, value: "{{ sEnv == '' ? '—' : sEnv }}" } }
+                - type: element
+                  style: { display: flex, gap: 10, margin-top: 16 }
+                  children:
+                    - type: ui-button
+                      props: { label: "{{ checking ? 'Checking…' : 'Check' }}", variant: outline, disabled: "{{ checking || sOrg == '' || sEnv == '' }}" }
+                      style: { flex: 1 }
+                      on:
+                        click:
+                          - { action: set_state, key: checking, value: true }
+                          - { action: submit, endpoint: /api/stacks/check, body: { stack: "{{ stack.id }}", org: "{{ sOrg }}", env: "{{ sEnv }}", values: ["{{ in0 }}", "{{ in1 }}", "{{ in2 }}", "{{ in3 }}", "{{ in4 }}", "{{ in5 }}", "{{ in6 }}", "{{ in7 }}", "{{ in8 }}", "{{ in9 }}", "{{ in10 }}", "{{ in11 }}"] }, into: chk }
+                          - { action: set_state, key: checking, value: false }
+                    - type: ui-button
+                      props: { label: "{{ sending ? 'Starting…' : 'Launch' }}", disabled: "{{ sending || checking || !chk || !chk.ok }}" }
+                      style: { flex: 1 }
+                      on:
+                        click:
+                          - { action: set_state, key: sending, value: true }
+                          - { action: submit, endpoint: /api/stacks/launch, body: { stack: "{{ stack.id }}", org: "{{ sOrg }}", env: "{{ sEnv }}", values: ["{{ in0 }}", "{{ in1 }}", "{{ in2 }}", "{{ in3 }}", "{{ in4 }}", "{{ in5 }}", "{{ in6 }}", "{{ in7 }}", "{{ in8 }}", "{{ in9 }}", "{{ in10 }}", "{{ in11 }}"] }, into: resp }
+                          - { action: set_state, key: sending, value: false }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                - { type: text, props: { value: "Check first: it shows what would change and what is still missing, without changing anything.", tag: small }, style: { display: block, margin-top: 10, color: $color.muted } }
+            - type: if
+              props: { when: "{{ resp && resp.error }}" }
+              children:
+                - { type: ui-alert, props: { variant: destructive, title: Not started, description: "{{ resp.error }}" } }
+            - type: if
+              props: { when: "{{ chk && chk.error }}" }
+              children:
+                - { type: ui-alert, props: { variant: destructive, title: Check failed, description: "{{ chk.error }}" } }
+            - type: if
+              props: { when: "{{ chk && chk.missing && chk.missing.length > 0 }}" }
+              children:
+                - type: ui-card
+                  props: { title: Still needed }
+                  children:
+                    - type: stack
+                      props: { gap: 10 }
+                      children:
+                        - type: list
+                          props: { items: "{{ chk.missing }}", as: m }
+                          children:
+                            - type: stack
+                              props: { gap: 2 }
+                              children:
+                                - { type: text, props: { value: "{{ m.prompt }}", tag: b } }
+                                - { type: text, props: { value: "{{ m.hint }}", tag: small }, style: { color: $color.muted } }
+            - type: if
+              props: { when: "{{ chk && chk.hosts }}" }
+              children:
+                - type: ui-card
+                  props: { title: "{{ chk.ok ? 'Ready to launch' : 'Left to you first' }}" }
+                  children:
+                    - type: stack
+                      props: { gap: 8 }
+                      children:
+                        - type: list
+                          props: { items: "{{ chk.hosts }}", as: h }
+                          children:
+                            - { type: text, props: { value: "{{ h.role + ' on ' + h.target + ' (' + h.address + ')' }}", tag: small } }
+                        - type: list
+                          props: { items: "{{ chk.todo }}", as: t }
+                          children:
+                            - { type: text, props: { value: "{{ '! ' + t }}", tag: small }, style: { color: $color.destructive } }
+                        - type: list
+                          props: { items: "{{ chk.warnings }}", as: w }
+                          children:
+                            - { type: text, props: { value: "{{ '⚠ ' + w }}", tag: small }, style: { color: $color.muted } }
+                        - { type: text, props: { value: "{{ chk.changes.length == 0 ? 'Nothing to change.' : chk.changes.length + ' changes:' }}", tag: small }, style: { font-weight: 600 } }
+                        - type: list
+                          props: { items: "{{ chk.changes }}", as: c }
+                          children:
+                            - { type: text, props: { value: "{{ '+ ' + c }}", tag: small }, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12 } }

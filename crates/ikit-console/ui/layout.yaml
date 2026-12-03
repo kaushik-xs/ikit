@@ -559,8 +559,8 @@ root:
           href: /environments/new
       - type: ui-menu-item
         props:
-          label: Launch a stack (guided)
-          href: /new
+          label: Launch a stack
+          href: /stacks
       - type: ui-menu-item
         props:
           label: Set a secret or value
@@ -1419,7 +1419,7 @@ root:
       - type: ui-command-item
         props:
           label: Launch a stack
-          href: /new
+          href: /stacks
           icon: space:rocket
           keywords: create launch deploy guided new environment
       - type: ui-command-item

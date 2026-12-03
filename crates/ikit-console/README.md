@@ -26,6 +26,7 @@ finish; a second Ctrl-C stops at once.
 | `IKIT_BIN` | `ikit` | The ikit binary |
 | `IKIT_HOME` | ikit's default (`~/.ikit`) | Passed to every ikit call: point it at a throwaway home to try things |
 | `IKIT_DEPLOY_DIR` | `deploy/regere` here or in a folder above | Where Launch and Import find `registry.yaml` and `scripts/` |
+| `IKIT_STACKS_DIR` | the folder that holds `IKIT_DEPLOY_DIR` (`deploy/`) | Where Launch a stack finds its stacks: each folder with a `recipe.yaml` |
 | `IKIT_CONSOLE_JOBS` | `~/.ikit-console/jobs.json` | Job history (the last 200; owner-only) |
 | `IKIT_CONSOLE_UI` | built in | Read the screens from this folder instead (e.g. `crates/ikit-console/ui`) and see edits on reload |
 | `IKIT_CONSOLE_TOKEN` | kept in `~/.ikit-console/token` | The sign-in token (16+ characters); made on first start |
@@ -34,6 +35,21 @@ finish; a second Ctrl-C stops at once.
 
 `cargo run -p ikit-console -- check` renders every screen with `ui/samples/*.json` and exits non-zero on a
 problem.
+
+## Stacks
+
+**Launch a stack** (`/stacks`) lists every folder with a `recipe.yaml` in the stacks folder
+(`deploy/` in this repo: `regere`, `regere-app`). To add a stack, add a folder there with a
+`recipe.yaml` (see `crates/ikit-core/src/recipe.rs` for the format, and `deploy/regere-app` for
+a small one); it shows up on the next page load.
+
+- `regere` opens its guided page (`/new`), which also attaches servers and sets up local
+  buckets and tunnels.
+- Any other stack gets a form built from its recipe: a server per role, then its `asks`
+  (at most 12 fields). **Check** runs `ikit up --dry-run`, which lists what is still missing
+  (a registry login, an AWS profile, ...) or what would change. **Launch** runs
+  `ikit up --yes` as a job. Answers go in `--set`, secrets in `IKIT_SECRET_<NAME>`; empty
+  fields keep what ikit already has. The env must exist (Environments, New environment).
 
 ## What's in it
 
@@ -159,6 +175,7 @@ log, as are the gateway key and the VAPID private key.
 ```
 src/main.rs     routes, the request guard, actions (each starts a job)
 src/launch.rs   Launch environment: validation and the job
+src/stacks.rs   Launch a stack: the stacks folder, a form from each recipe, ikit up as a job
 src/jobs.rs     jobs: steps, log, masking, history file
 src/ikit.rs     running ikit
 src/watch.rs    the background snapshot: containers, problems, map, trend, Ask

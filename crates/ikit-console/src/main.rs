@@ -22,6 +22,7 @@ mod pages;
 mod render;
 mod runbooks;
 mod scripts;
+mod stacks;
 mod timeline;
 mod watch;
 
@@ -479,6 +480,46 @@ async fn ask_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response
             .ask(&s(&b, "q").chars().take(300).collect::<String>(), &app.jobs),
     )
     .into_response()
+}
+
+async fn stacks_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = stacks::index(q.get("org").map(String::as_str)).await;
+    page(&app, "stacks", "workloads", "Launch a stack", d).await
+}
+
+async fn stack_page(
+    State(app): State<Shared>,
+    AxPath(id): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = stacks::page(&id, q.get("org").map(String::as_str)).await;
+    page(&app, "stack", "workloads", "Launch a stack", d).await
+}
+
+/// A dry run of `ikit up` for the form's answers: what is missing, or what it would change.
+async fn stack_check(AxJson(a): AxJson<stacks::Answers>) -> Response {
+    let Some(stack) = stacks::get(&a.stack) else {
+        return bad(format!("no stack `{}`", a.stack));
+    };
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        AxJson(stacks::check(&stack, &a).await),
+    )
+        .into_response()
+}
+
+async fn stack_launch(State(app): State<Shared>, AxJson(a): AxJson<stacks::Answers>) -> Response {
+    let Some(stack) = stacks::get(&a.stack) else {
+        return bad(format!("no stack `{}`", a.stack));
+    };
+    if !name_ok(&a.org) || !name_ok(&a.env) {
+        return bad("pick an org and an environment");
+    }
+    let key = request_key(&("stack", &a));
+    started(stacks::start(&app.jobs, key, stack, a))
 }
 
 async fn new_page(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
@@ -3318,6 +3359,10 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/workloads/values", post(workload_values))
         .route("/api/secrets", post(secret_set))
         .route("/new", get(new_page))
+        .route("/stacks", get(stacks_page))
+        .route("/stacks/{id}", get(stack_page))
+        .route("/api/stacks/check", post(stack_check))
+        .route("/api/stacks/launch", post(stack_launch))
         .route("/connect/{wl}", get(connect_page))
         .route("/logs/{wl}/{svc}", get(logs_page))
         .route("/api/overview", get(overview_api))

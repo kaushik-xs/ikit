@@ -21,7 +21,7 @@ root:
         - type: element
           style: { display: flex, gap: 10, margin-left: auto, flex-wrap: wrap }
           children:
-            - { type: ui-button, props: { label: Launch a stack, variant: outline, icon: "space:rocket", href: /new } }
+            - { type: ui-button, props: { label: Launch a stack, variant: outline, icon: "space:rocket", href: /stacks } }
             - { type: ui-button, props: { label: Create a workload, icon: add, href: "{{ '/workloads/new?org=' + org }}" } }
     - type: if
       props: { when: "{{ envFilter != '' }}" }
@@ -43,7 +43,7 @@ root:
                   style: { display: flex, gap: 10, flex-wrap: wrap, justify-content: center }
                   children:
                     - { type: ui-button, props: { label: Create a workload, href: "{{ '/workloads/new?org=' + org }}" } }
-                    - { type: ui-button, props: { label: Launch a stack, variant: outline, href: /new } }
+                    - { type: ui-button, props: { label: Launch a stack, variant: outline, href: /stacks } }
         - type: if
           props: { when: "{{ workloads.length > 0 }}" }
           children:
