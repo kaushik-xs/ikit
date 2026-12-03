@@ -992,24 +992,61 @@ pub fn resolve_picks(registry: &Json, picked: &[String]) -> Result<(Vec<Json>, V
     Ok((chosen, needs))
 }
 
-/// Create workload: where (env, target), what (services by category) and, once services
-/// are picked (`picks`: env, target, services), the values they need.
-pub async fn workload_new(wanted: Option<&str>, picks: Option<(&str, &str, &str)>) -> Result<Json> {
+/// Create workload: where (env, target, name), what (services by category) and, once
+/// services are picked (`picks`: env, target, services), the values they need. `name` is
+/// the name template typed in part one.
+pub async fn workload_new(
+    wanted: Option<&str>,
+    picks: Option<(&str, &str, &str)>,
+    name: Option<&str>,
+) -> Result<Json> {
     let orgs = orgs_list().await?;
     let org = pick_org(&orgs, wanted).ok_or_else(|| anyhow!("no org yet: create one first"))?;
-    let (t, r) = (
+    let (t, r, w) = (
         ["--org", org.as_str(), "target", "list"],
         ["--org", org.as_str(), "registry", "list"],
+        ["--org", org.as_str(), "wl", "list"],
     );
-    let (targets, registry) = tokio::join!(json_or(&t, json!([])), json_or(&r, json!([])));
-    let envs: Vec<Json> = orgs
-        .iter()
-        .find(|o| o["name"] == org.as_str())
+    let (targets, registry, wls) = tokio::join!(
+        json_or(&t, json!([])),
+        json_or(&r, json!([])),
+        json_or(&w, json!([]))
+    );
+    let this = orgs.iter().find(|o| o["name"] == org.as_str());
+    let prefix = this.map(|o| st(&o["prefix"])).unwrap_or_default();
+    let envs: Vec<Json> = this
         .map(|o| arr(&o["envs"]))
         .unwrap_or_default()
         .iter()
         .map(|e| json!({ "value": e, "label": e }))
         .collect();
+    // The env's next number for the preview, as {nnnnn} and as the generated name's <nnn>:
+    // one past the env's highest. Numbers of removed workloads aren't reused, so the real
+    // one can be higher.
+    let next_nnn: serde_json::Map<String, Json> = envs
+        .iter()
+        .map(|e| {
+            let env = st(&e["value"]);
+            let top = arr(&wls)
+                .iter()
+                .filter(|w| w["env"] == env.as_str())
+                .filter_map(|w| w["seq"].as_u64())
+                .max()
+                .unwrap_or(0);
+            (
+                env,
+                json!({ "nnn": format!("{:03}", top + 1), "nnnnn": format!("{:05}", top + 1) }),
+            )
+        })
+        .collect();
+    // What `ikit wl create --name` fills in (ikit_core::workload::NAME_PLACEHOLDERS).
+    let name_vars = json!([
+        { "key": "{org}", "about": "the org's name", "value": org },
+        { "key": "{prefix}", "about": "the org's workload prefix", "value": prefix },
+        { "key": "{env}", "about": "the environment", "value": Json::Null },
+        { "key": "{target}", "about": "the target it runs on", "value": Json::Null },
+        { "key": "{nnnnn}", "about": "the env's next number", "value": Json::Null },
+    ]);
     let targets: Vec<Json> = arr(&targets)
         .iter()
         .map(|t| json!({ "value": t["name"], "label": format!("{} · {}", st(&t["name"]), connection(t)) }))
@@ -1026,6 +1063,10 @@ pub async fn workload_new(wanted: Option<&str>, picks: Option<(&str, &str, &str)
         "chosen": Json::Null,
         "firstEnv": envs.first().map(|e| e["value"].clone()).unwrap_or(Json::Null),
         "firstTarget": targets.first().map(|e| e["value"].clone()).unwrap_or(Json::Null),
+        "prefix": prefix,
+        "nextNnn": next_nnn,
+        "nameVars": name_vars,
+        "firstName": name.unwrap_or(""),
     });
     if let Some((env, target, csv)) = picks {
         let names: Vec<String> = csv

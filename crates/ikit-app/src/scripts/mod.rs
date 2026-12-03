@@ -1035,7 +1035,7 @@ echo "creating in $PGCONTAINER"
         let file: RegistryFile = serde_yaml_ng::from_str(APPS).unwrap();
         app.registry_import(&file, ImportMode::Merge).await.unwrap();
         app.target_attach("vm", ssh("10.0.0.5")).await.unwrap();
-        let wl = app.workload_create("dev", "vm").await.unwrap().name;
+        let wl = app.workload_create("dev", "vm", None).await.unwrap().name;
         app.services_add(
             &wl,
             vec![
@@ -1310,7 +1310,11 @@ echo "creating in $PGCONTAINER"
     async fn local_runs_read_two_workloads() {
         let (dir, app, rec) = setup().await;
         app.target_attach("prod-vm", ssh("10.0.0.9")).await.unwrap();
-        let prod = app.workload_create("prod", "prod-vm").await.unwrap().name;
+        let prod = app
+            .workload_create("prod", "prod-vm", None)
+            .await
+            .unwrap()
+            .name;
         add(
             &app,
             &dir,
@@ -1596,7 +1600,11 @@ echo "creating in $PGCONTAINER"
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        let wl = app.workload_create("dev", "laptop").await.unwrap().name;
+        let wl = app
+            .workload_create("dev", "laptop", None)
+            .await
+            .unwrap()
+            .name;
         app.services_add(
             &wl,
             vec![svc(

@@ -219,6 +219,10 @@ pub struct WorkloadCreateArgs {
     pub env: String,
     /// Target to run on (see target_list).
     pub target: String,
+    /// Its name; may use {org}, {prefix}, {env}, {target} and {nnnnn} (the env's next
+    /// number, 00001…). Leave out for <prefix>-<env>-<nnn>.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -782,7 +786,7 @@ impl IkitServer {
 #[tool_router(router = mutate_router)]
 impl IkitServer {
     #[tool(
-        description = "Create a workload (named <prefix>-<env>-<nnn>) on a target. Needs `mutate` for the env in the org's mcp.yaml. Does not deploy."
+        description = "Create a workload on a target, named <prefix>-<env>-<nnn> unless `name` is given (a template with {org}, {prefix}, {env}, {target}, {nnnnn}). Needs `mutate` for the env in the org's mcp.yaml. Does not deploy."
     )]
     async fn workload_create(
         &self,
@@ -793,7 +797,7 @@ impl IkitServer {
         let app = self.app().await?;
         app.mcp_check_mutate(&args.env).map_err(err)?;
         json(
-            &app.workload_create(&args.env, &args.target)
+            &app.workload_create(&args.env, &args.target, args.name.as_deref())
                 .await
                 .map_err(err)?,
         )
@@ -1695,6 +1699,7 @@ mod tests {
         let create = || WorkloadCreateArgs {
             env: "dev".into(),
             target: "laptop".into(),
+            name: None,
         };
         let e = server
             .workload_create(Parameters(create()), Extensions::default())
@@ -1854,6 +1859,7 @@ mod tests {
         let prod = WorkloadCreateArgs {
             env: "prod".into(),
             target: "laptop".into(),
+            name: None,
         };
         assert!(
             server
@@ -1901,8 +1907,8 @@ mod tests {
         app.target_attach("edge", ikit_core::Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
-        app.workload_create("dev", "edge").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        app.workload_create("dev", "edge", None).await.unwrap();
         let (one, two) = ("wl-acme-dev-001", "wl-acme-dev-002");
         let none = Extensions::default;
         let redis = |workload: &str| ServiceAddArgs {
@@ -1987,6 +1993,7 @@ mod tests {
         let create = WorkloadCreateArgs {
             env: "dev".into(),
             target: "laptop".into(),
+            name: None,
         };
         let e = server
             .workload_create(Parameters(create), none())
@@ -2055,7 +2062,7 @@ mod tests {
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
 
         let apply = |id: &str| DeployApplyArgs {
             workload: "wl-acme-dev-001".into(),

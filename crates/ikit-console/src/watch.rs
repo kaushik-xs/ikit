@@ -93,14 +93,31 @@ pub struct Workload {
     pub runs: Vec<Json>,
 }
 
+/// The number of a workload named `…-<env>-<nnn>` in `env` (generated names, and named
+/// ones that end that way); other names have none to show.
+pub(crate) fn wl_number<'a>(name: &'a str, env: &str) -> Option<&'a str> {
+    let parts: Vec<&str> = name.rsplitn(3, '-').collect();
+    (parts.len() == 3
+        && parts[1] == env
+        && parts[0].len() >= 3
+        && parts[0].chars().all(|c| c.is_ascii_digit()))
+    .then_some(parts[0])
+}
+
 impl Workload {
+    /// `<env>-<nnn>`, or the whole name if it doesn't end that way.
     pub fn short(&self) -> String {
-        let parts: Vec<&str> = self.name.rsplitn(3, '-').collect();
-        if parts.len() == 3 {
-            format!("{}-{}", parts[1], parts[0])
-        } else {
-            self.name.clone()
+        match wl_number(&self.name, &self.env) {
+            Some(n) => format!("{}-{n}", self.env),
+            None => self.name.clone(),
         }
+    }
+
+    /// `<nnn>`, or the whole name if it doesn't end in its env and a number.
+    pub fn number(&self) -> String {
+        wl_number(&self.name, &self.env)
+            .unwrap_or(&self.name)
+            .to_string()
     }
     pub fn href(&self) -> String {
         format!("/workloads/{}?org={}", self.name, self.org)
@@ -1092,7 +1109,7 @@ fn events(wls: &[Workload], jobs: &Jobs) -> Vec<Json> {
 fn environments(wls: &[Workload], reachable: &dyn Fn(&Workload) -> bool) -> Vec<Json> {
     let mut used = Vec::new();
     let mut out = Vec::new();
-    let num = |w: &Workload| w.name.rsplit('-').next().unwrap_or("").to_string();
+    let num = Workload::number;
     let rank = |d: &str| match d {
         "b" => 3,
         "a" => 2,
@@ -1202,7 +1219,7 @@ fn topology(wls: &[Workload], reachable: &dyn Fn(&Workload) -> bool) -> Json {
             .push_str(&format!("M440 {y}H487V116H520"));
         let sub = match p {
             Some(p) if p.env == w.env => {
-                format!("{text} · uses {}", p.name.rsplit('-').next().unwrap_or(""))
+                format!("{text} · uses {}", p.number())
             }
             Some(p) => format!("{text} · uses {}", p.short()),
             None if dot.is_empty() => "no platform".into(),

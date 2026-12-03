@@ -1537,7 +1537,7 @@ mod tests {
             .await
             .unwrap();
         app.target_attach("box", Connection::Local).await.unwrap();
-        let wl = app.workload_create("dev", "box").await.unwrap();
+        let wl = app.workload_create("dev", "box", None).await.unwrap();
         let req = crate::ServiceRequest {
             name: Some("web".into()),
             registry: "nginx".into(),

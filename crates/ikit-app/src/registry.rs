@@ -431,7 +431,7 @@ mod tests {
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let req = crate::ServiceRequest {
             name: None,
             registry: "postgres".into(),

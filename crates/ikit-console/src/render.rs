@@ -334,4 +334,19 @@ mod tests {
             assert_eq!(org_theme(bad), None, "{bad}");
         }
     }
+
+    #[test]
+    fn create_workload_previews_the_name_and_lists_its_variables() {
+        let ui = Ui::load().unwrap();
+        let mut data: Json =
+            serde_json::from_str(&ui.files.read("samples/workload-new.json").unwrap()).unwrap();
+        data["chosen"] = Json::Null;
+        let html = ui.html("workload-new", "workloads", "x", data).unwrap();
+        // firstName `api-{env}-{nnnnn}` with env dev, whose next number is 3.
+        assert!(html.contains("api-dev-00003"), "no preview");
+        assert!(html.contains("it can be higher"), "no hint for {{nnnnn}}");
+        for var in ["{org}", "{prefix}", "{env}", "{target}", "{nnnnn}"] {
+            assert!(html.contains(var), "{var} not listed");
+        }
+    }
 }

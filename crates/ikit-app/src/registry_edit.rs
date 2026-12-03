@@ -456,7 +456,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let env = BTreeMap::from([
             ("POSTGRES_PASSWORD".to_owned(), "pw".to_owned()),
             ("POSTGRES_DB".to_owned(), "orders".to_owned()),

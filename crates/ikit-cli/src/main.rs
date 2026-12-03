@@ -84,7 +84,7 @@ enum Command {
     /// Manage targets: the VMs and Kubernetes clusters workloads run on.
     #[command(subcommand)]
     Target(cmd::target::TargetCmd),
-    /// Manage workloads (<prefix>-<env>-<nnn>, e.g. wl-acme-dev-001).
+    /// Manage workloads (named <prefix>-<env>-<nnn>, e.g. wl-acme-dev-001, unless given a name).
     #[command(subcommand, name = "wl", alias = "workload")]
     Workload(cmd::workload::WorkloadCmd),
     /// Manage a workload's service groups (app, platform, data).

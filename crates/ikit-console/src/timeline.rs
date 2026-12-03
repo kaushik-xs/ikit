@@ -48,6 +48,17 @@ pub async fn page(jobs: &Jobs, wanted_org: Option<&str>, wanted_wl: Option<&str>
         .flatten()
         .map(|r| (st(&r["org"]), st(&r["workload"]["name"])))
         .collect();
+    let env_of: HashMap<(String, String), String> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            (
+                (st(&r["org"]), st(&r["workload"]["name"])),
+                st(&r["workload"]["env"]),
+            )
+        })
+        .collect();
     let picked: Vec<(String, String)> = match (wanted_org, wanted_wl) {
         (Some(o), Some(w)) if !w.is_empty() => wls
             .iter()
@@ -72,11 +83,13 @@ pub async fn page(jobs: &Jobs, wanted_org: Option<&str>, wanted_wl: Option<&str>
             .filter_map(|s| Some((s["run_id"].as_i64()?, s)))
             .collect();
         let short = {
-            let p: Vec<&str> = wl.rsplitn(3, '-').collect();
-            if p.len() == 3 {
-                format!("{}-{}", p[1], p[0])
-            } else {
-                wl.clone()
+            let env = env_of
+                .get(&(org.clone(), wl.clone()))
+                .map(String::as_str)
+                .unwrap_or("");
+            match crate::watch::wl_number(wl, env) {
+                Some(n) => format!("{env}-{n}"),
+                None => wl.clone(),
             }
         };
         for r in runs.as_array().into_iter().flatten() {

@@ -78,6 +78,91 @@ impl FromStr for WorkloadName {
     }
 }
 
+/// The placeholders a workload name template may use, with what each stands for.
+pub const NAME_PLACEHOLDERS: [(&str, &str); 5] = [
+    ("org", "the org's name"),
+    ("prefix", "the org's workload prefix"),
+    ("env", "the environment"),
+    ("target", "the target it runs on"),
+    ("nnnnn", "the env's next number, five digits (00001)"),
+];
+
+/// What a workload name template's placeholders stand for, but the number.
+#[derive(Debug, Clone, Copy)]
+pub struct NameVars<'a> {
+    pub org: &'a str,
+    pub prefix: &'a str,
+    pub env: &'a str,
+    pub target: &'a str,
+}
+
+impl NameVars<'_> {
+    /// The name a workload gets when none is given: `<prefix>-<env>-<nnn>` ([`WorkloadName`]).
+    pub fn generated(&self, seq: u32) -> String {
+        WorkloadName::new(self.prefix, self.env, seq).to_string()
+    }
+
+    /// `template` with its placeholders filled in, `seq` as `{nnnnn}`. Text outside `{…}` is
+    /// kept as is. Checks the template only; see [`NameVars::render`] for the name.
+    pub fn fill(&self, template: &str, seq: u32) -> Result<String, String> {
+        let mut out = String::new();
+        let mut rest = template;
+        while let Some(open) = rest.find(['{', '}']) {
+            if rest[open..].starts_with('}') {
+                return Err(format!("unmatched `}}` in workload name `{template}`"));
+            }
+            out.push_str(&rest[..open]);
+            let Some(len) = rest[open + 1..].find('}') else {
+                return Err(format!("unclosed `{{` in workload name `{template}`"));
+            };
+            let key = &rest[open + 1..open + 1 + len];
+            match key {
+                "org" => out.push_str(self.org),
+                "prefix" => out.push_str(self.prefix),
+                "env" => out.push_str(self.env),
+                "target" => out.push_str(self.target),
+                "nnnnn" => out.push_str(&format!("{seq:05}")),
+                _ => {
+                    let known: Vec<String> = NAME_PLACEHOLDERS
+                        .iter()
+                        .map(|(k, _)| format!("{{{k}}}"))
+                        .collect();
+                    return Err(format!(
+                        "unknown placeholder `{{{key}}}` in workload name `{template}` (use {})",
+                        known.join(", ")
+                    ));
+                }
+            }
+            rest = &rest[open + 1 + len + 1..];
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+
+    /// The workload name `template` gives for number `seq`. It must be a slug, and may only
+    /// have the form of this org's generated names (`<prefix>-<env>-<nnn>`) with this
+    /// workload's env and number, so it never takes another workload's generated name.
+    pub fn render(&self, template: &str, seq: u32) -> Result<String, String> {
+        let name = self.fill(template, seq)?;
+        if !crate::is_slug(&name) {
+            return Err(format!(
+                "workload name `{name}` is not valid: {}",
+                crate::SLUG_RULE
+            ));
+        }
+        if name
+            .parse::<WorkloadName>()
+            .is_ok_and(|n| n.prefix == self.prefix && (n.env != self.env || n.seq != seq))
+        {
+            return Err(format!(
+                "workload name `{name}` has the form of the org's generated names ({}-<env>-<nnn>); pick another, or leave the number to {{nnnnn}}",
+                self.prefix
+            ));
+        }
+        Ok(name)
+    }
+}
+
 /// Environment names are short lowercase words (no `-`, so workload names stay unambiguous).
 pub fn is_env(env: &str) -> bool {
     (1..=16).contains(&env.len())
@@ -365,6 +450,43 @@ mod tests {
         assert_eq!(r.with_host(30000).to_string(), "127.0.0.1:30000:5432");
         for bad in ["0", "a", "::80", ":80", "8080:", "1:2:3:4"] {
             assert!(bad.parse::<PortRequest>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn name_templates_fill_in_placeholders() {
+        let v = NameVars {
+            org: "acme",
+            prefix: "wl-acme",
+            env: "dev",
+            target: "laptop",
+        };
+        assert_eq!(v.generated(7), "wl-acme-dev-007");
+        assert_eq!(v.render("api-{env}", 7).unwrap(), "api-dev");
+        assert_eq!(
+            v.render("{org}-{target}-{nnnnn}", 12).unwrap(),
+            "acme-laptop-00012"
+        );
+        assert_eq!(v.render("billing", 1).unwrap(), "billing");
+        assert_eq!(v.render("api-{env}-{nnnnn}", 4).unwrap(), "api-dev-00004");
+        // The org's generated form, but with this workload's env and number.
+        assert_eq!(
+            v.render("{prefix}-{env}-{nnnnn}", 3).unwrap(),
+            "wl-acme-dev-00003"
+        );
+        for bad in [
+            "{nope}",
+            "{nnn}",
+            "api-{env",
+            "api}",
+            "API",
+            "",
+            "{env}-",
+            "wl-acme-dev-009",
+            "wl-acme-dev-00009",
+            "wl-acme-prod-{nnnnn}",
+        ] {
+            assert!(v.render(bad, 3).is_err(), "{bad}");
         }
     }
 

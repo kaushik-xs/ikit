@@ -57,17 +57,39 @@ pub fn secrets_path(org: &OrgPaths, scope: &str) -> PathBuf {
 }
 
 /// The environment whose workload a secret key belongs to: `org/<org>/workload/<wl>/…` and
-/// `org/<org>/hook/<wl>/…`.
-fn key_env(key: &str) -> Option<String> {
+/// `org/<org>/hook/<wl>/…`. Named workloads say it in their spec (`workloads/<wl>.yaml`,
+/// written when they are created); generated names carry it.
+fn key_env(org: &OrgPaths, key: &str) -> Option<String> {
+    let wl = key_workload(key)?;
+    spec_env(org, wl).or_else(|| {
+        wl.parse::<ikit_core::workload::WorkloadName>()
+            .ok()
+            .map(|n| n.env)
+    })
+}
+
+/// The workload a secret key belongs to: `org/<org>/workload/<wl>/…`, `org/<org>/hook/<wl>/…`.
+fn key_workload(key: &str) -> Option<&str> {
     let mut parts = key.split('/');
     let (Some("org"), Some(_), Some("workload" | "hook"), Some(wl)) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return None;
     };
-    wl.parse::<ikit_core::workload::WorkloadName>()
-        .ok()
-        .map(|n| n.env)
+    Some(wl)
+}
+
+/// The `env` in a workload's spec file, if it has one.
+fn spec_env(org: &OrgPaths, wl: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Spec {
+        env: String,
+    }
+    if !ikit_core::is_slug(wl) {
+        return None;
+    }
+    let text = std::fs::read_to_string(org.workload_spec(wl)).ok()?;
+    serde_yaml_ng::from_str::<Spec>(&text).ok().map(|s| s.env)
 }
 
 /// Whether the org keeps its secrets in the encrypted file rather than the keychain.
@@ -471,7 +493,7 @@ impl AgeFileStore {
 
     /// The file a key belongs in: its workload's environment file when there is one.
     fn scope_for(&self, key: &str) -> String {
-        match key_env(key) {
+        match key_env(&self.org, key) {
             Some(env) if self.has_scope(&env) => env,
             _ => ORG_SCOPE.to_owned(),
         }
@@ -695,7 +717,7 @@ impl AgeFileStore {
         let mut org = self.with_secrets(ORG_SCOPE, |s| s.clone())?;
         let moved_keys: Vec<String> = org
             .keys()
-            .filter(|k| key_env(k).as_deref() == Some(env))
+            .filter(|k| key_env(&self.org, k).as_deref() == Some(env))
             .cloned()
             .collect();
         let moved: Secrets = moved_keys
@@ -750,6 +772,19 @@ impl AgeFileStore {
     }
 
     fn update(&self, key: &str, value: Option<&str>) -> Result<(), SecretError> {
+        // A workload's secret whose env can't be told would land in the org file, readable
+        // by everyone on it, when its env may have a file of its own: refuse instead.
+        if value.is_some()
+            && let Some(wl) = key_workload(key)
+            && key_env(&self.org, key).is_none()
+            && all_recipients(&self.org).keys().any(|s| s != ORG_SCOPE)
+        {
+            return Err(err(format!(
+                "can't tell which environment workload `{wl}` is in: its spec {} is missing \
+                 (ikit writes it again when the workload changes)",
+                self.org.workload_spec(wl).display()
+            )));
+        }
         let scope = self.scope_for(key);
         let recipients = self.recipients(&scope)?;
         let mut updated = self.with_secrets(&scope, |s| s.clone())?;

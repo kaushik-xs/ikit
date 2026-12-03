@@ -485,7 +485,7 @@ mod tests {
             .unwrap();
         let wl = store
             .workloads()
-            .create("wl-acme", "dev", target.id)
+            .create("dev", target.id, &|n| format!("wl-acme-dev-{n:03}"))
             .await
             .unwrap();
         (dir, store, wl.id)

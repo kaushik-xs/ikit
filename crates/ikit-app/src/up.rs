@@ -714,7 +714,7 @@ impl App {
             }
             let target = &hosts[&w.role].target;
             if run.change(format!("create the {} workload on {target}", w.role)) {
-                let wl = self.workload_create(&a.env, target).await?;
+                let wl = self.workload_create(&a.env, target, None).await?;
                 a.saved.workloads.insert(w.role.clone(), wl.name);
                 self.up_save(a)?;
             }

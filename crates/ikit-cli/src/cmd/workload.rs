@@ -8,7 +8,7 @@ use crate::{Ctx, warn};
 
 #[derive(Debug, Subcommand)]
 pub enum WorkloadCmd {
-    /// Create wl-<env>-<nnn> on a target and select it.
+    /// Create a workload on a target and select it.
     Create {
         /// Environment from config.yaml (dev, qa, stg, prod by default).
         #[arg(long)]
@@ -16,6 +16,10 @@ pub enum WorkloadCmd {
         /// Target to run on (see `ikit target list`).
         #[arg(long)]
         target: Option<String>,
+        /// Its name, with any of {org}, {prefix}, {env}, {target} and {nnnnn} (the env's next
+        /// number, 00001…), e.g. `api-{env}` [default: <prefix>-<env>-<nnn>].
+        #[arg(long)]
+        name: Option<String>,
     },
     /// List workloads; * marks the selected one.
     #[command(alias = "ls")]
@@ -74,7 +78,7 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
     }
     let app = ctx.app().await?;
     match cmd {
-        WorkloadCmd::Create { env, target } => {
+        WorkloadCmd::Create { env, target, name } => {
             let env = match env {
                 Some(env) => env,
                 None if ctx.interactive => {
@@ -103,7 +107,7 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
                 }
             };
             let target_status = app.target_show(&target).await?.status;
-            let workload = app.workload_create(&env, &target).await?;
+            let workload = app.workload_create(&env, &target, name.as_deref()).await?;
             if ctx.output == Output::Json {
                 return print_json(&workload);
             }
@@ -255,8 +259,8 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Selects `name`, in the org given by `--org`, else the org whose prefix matches, else the
-/// active org. Makes that org active too.
+/// Selects `name`, in the org given by `--org`, else the one org with a workload of that
+/// name or whose prefix matches it, else the active org. Makes that org active too.
 async fn use_workload(ctx: &Ctx, name: &str) -> anyhow::Result<()> {
     let org = match &ctx.org {
         Some(org) => org.clone(),

@@ -938,7 +938,16 @@ async fn undo(ctx: &Ctx, name: &str, yes: bool) -> anyhow::Result<()> {
 
 /// One line per environment.
 fn rows(all: &[WorkloadHealth], journals: &[Journal]) -> Vec<Value> {
-    let num = |w: &WorkloadHealth| w.workload.name.rsplit('-').next().unwrap_or("").to_owned();
+    // The number of `…-<env>-<nnn>`; a name that doesn't end that way is shown whole.
+    let num = |w: &WorkloadHealth| {
+        let (name, env) = (&w.workload.name, &w.workload.env);
+        match name.rsplitn(3, '-').collect::<Vec<_>>()[..] {
+            [n, e, _] if e == env && n.len() >= 3 && n.chars().all(|c| c.is_ascii_digit()) => {
+                n.to_owned()
+            }
+            _ => name.clone(),
+        }
+    };
     let mut used = Vec::new();
     let mut out = Vec::new();
     let launch = |names: &[&str]| {

@@ -132,8 +132,14 @@ pub trait TargetRepo: Send + Sync {
 
 #[async_trait]
 pub trait WorkloadRepo: Send + Sync {
-    /// Allocates the next number for `env` and creates `{prefix}-{env}-{nnn}`, atomically.
-    async fn create(&self, prefix: &str, env: &str, target_id: i64) -> Result<Workload>;
+    /// Allocates the next number for `env` and creates the workload `name(number)`,
+    /// atomically: if the name is taken, the number is not used up.
+    async fn create(
+        &self,
+        env: &str,
+        target_id: i64,
+        name: &(dyn Fn(u32) -> String + Send + Sync),
+    ) -> Result<Workload>;
     async fn get(&self, name: &str) -> Result<Option<Workload>>;
     async fn list(&self, env: Option<&str>) -> Result<Vec<Workload>>;
     /// Deletes the workload with its groups and services.

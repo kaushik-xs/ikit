@@ -254,7 +254,7 @@ mod tests {
                 .unwrap();
             let wl = store
                 .workloads()
-                .create("wl", "dev", target.id)
+                .create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
                 .await
                 .unwrap();
             let pg = store.registry().get("postgres").await.unwrap().unwrap();
@@ -341,7 +341,10 @@ mod tests {
             Some("wl-dev-001")
         );
         assert_eq!(
-            app.workload_create("dev", "laptop").await.unwrap().name,
+            app.workload_create("dev", "laptop", None)
+                .await
+                .unwrap()
+                .name,
             "wl-dev-002"
         );
 

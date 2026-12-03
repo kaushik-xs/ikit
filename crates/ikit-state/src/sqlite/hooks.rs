@@ -220,7 +220,7 @@ mod tests {
             .unwrap();
         let wl = store
             .workloads()
-            .create("wl", "dev", target.id)
+            .create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
             .await
             .unwrap();
         let action = HookAction::Sql(SqlAction {

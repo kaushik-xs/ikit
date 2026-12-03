@@ -357,8 +357,17 @@ pub async fn org_remove(paths: &Paths, name: &str, secrets: &dyn SecretStore) ->
     ctx.save(paths)
 }
 
-/// The org whose prefix matches `workload`'s, if any.
+/// The one org with a workload named `workload`, else the org whose prefix matches the
+/// name's, if any.
 pub fn find_org_for_workload(paths: &Paths, workload: &str) -> Result<Option<String>> {
+    if ikit_core::is_slug(workload) {
+        let mut having = org_names(paths)?
+            .into_iter()
+            .filter(|o| paths.org(o).workload_spec(workload).exists());
+        if let (Some(org), None) = (having.next(), having.next()) {
+            return Ok(Some(org));
+        }
+    }
     let Ok(parsed) = workload.parse::<WorkloadName>() else {
         return Ok(None);
     };
@@ -387,6 +396,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn named_workloads_are_found_by_their_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let secrets = Arc::new(MemorySecretStore::default());
+        let mut apps = Vec::new();
+        for org in ["acme", "globex"] {
+            org_create(&paths, new_org(org)).await.unwrap();
+            crate::testing::no_port_probe(&paths, org);
+            let app = App::open(&paths, org, secrets.clone()).await.unwrap();
+            app.target_attach("vm", Connection::Local).await.unwrap();
+            apps.push(app);
+        }
+        apps[1]
+            .workload_create("dev", "vm", Some("api-{env}"))
+            .await
+            .unwrap();
+        assert_eq!(
+            find_org_for_workload(&paths, "api-dev").unwrap().as_deref(),
+            Some("globex")
+        );
+        // A name two orgs use is found in neither.
+        for app in &apps {
+            app.workload_create("dev", "vm", Some("shared"))
+                .await
+                .unwrap();
+        }
+        assert_eq!(find_org_for_workload(&paths, "shared").unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn orgs_are_isolated_and_named_by_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path());
@@ -408,7 +447,7 @@ mod tests {
         for (org, target) in [("acme", "vm"), ("globex", "vm")] {
             let app = App::open(&paths, org, secrets.clone()).await.unwrap();
             app.target_attach(target, Connection::Local).await.unwrap();
-            app.workload_create("dev", target).await.unwrap();
+            app.workload_create("dev", target, None).await.unwrap();
         }
         let acme_app = App::open(&paths, "acme", secrets.clone()).await.unwrap();
         let globex_app = App::open(&paths, "globex", secrets.clone()).await.unwrap();
@@ -421,7 +460,7 @@ mod tests {
             "gx-dev-001"
         );
         assert!(
-            globex_app.workload_create("qa", "vm").await.is_err(),
+            globex_app.workload_create("qa", "vm", None).await.is_err(),
             "globex has no qa env"
         );
 
@@ -488,7 +527,7 @@ mod tests {
         };
         app.profile_add(profile).await.unwrap();
         app.target_attach("vm", Connection::Local).await.unwrap();
-        app.workload_create("dev", "vm").await.unwrap();
+        app.workload_create("dev", "vm", None).await.unwrap();
 
         assert!(matches!(
             org_remove(&paths, "acme", secrets.as_ref()).await,

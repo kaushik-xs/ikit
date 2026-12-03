@@ -256,6 +256,19 @@ fn name_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
+/// A workload name as typed: empty (the generated name), or slug characters and the
+/// `{…}` placeholders `ikit wl create --name` fills in. ikit checks the rest.
+fn wl_name_ok(s: &str) -> bool {
+    s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-{}".contains(c))
+}
+
+/// A workload name for a query string: its only characters a URL needs escaped are braces.
+fn wl_name_query(s: &str) -> String {
+    s.replace('{', "%7B").replace('}', "%7D")
+}
+
 fn s(v: &Json, k: &str) -> String {
     match &v[k] {
         Json::String(x) => x.trim().to_string(),
@@ -1704,14 +1717,15 @@ async fn workload_new(
         }
         _ => None,
     };
-    let d = pages::workload_new(q.get("org").map(String::as_str), picks).await;
+    let name = q.get("name").map(String::as_str).filter(|n| wl_name_ok(n));
+    let d = pages::workload_new(q.get("org").map(String::as_str), picks, name).await;
     page(&app, "workload-new", "workloads", "Create a workload", d).await
 }
 
 /// Part one of Create workload: checks the picks and answers with the address of part two,
 /// which asks for the values they need.
 async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
-    let (org, env, target) = (s(&b, "org"), s(&b, "env"), s(&b, "target"));
+    let (org, env, target, name) = (s(&b, "org"), s(&b, "env"), s(&b, "target"), s(&b, "name"));
     let names: Vec<String> = b["services"]
         .as_array()
         .map(|a| {
@@ -1722,6 +1736,11 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
         .unwrap_or_default();
     if !name_ok(&org) || !name_ok(&env) || !name_ok(&target) {
         return bad("pick an environment and a target");
+    }
+    if !wl_name_ok(&name) {
+        return bad(
+            "a workload name is lowercase letters, digits and `-`, with {org}, {prefix}, {env}, {target} or {nnnnn}",
+        );
     }
     if names.is_empty() || !names.iter().all(|n| name_ok(n)) {
         return bad("pick at least one service");
@@ -1737,7 +1756,11 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
             pages::MAX_NEEDS
         )),
         Ok(_) => AxJson(json!({
-            "url": format!("/workloads/new?org={org}&env={env}&target={target}&services={}", names.join(","))
+            "url": format!(
+                "/workloads/new?org={org}&env={env}&target={target}&services={}&name={}",
+                names.join(","),
+                wl_name_query(&name)
+            )
         }))
         .into_response(),
         Err(e) => bad(e),
@@ -1747,11 +1770,12 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
 /// Creates a workload, adds the picked services group by group (data, platform, app) with
 /// the values asked for, then deploys it if asked.
 async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
-    let (org, env, target, csv) = (
+    let (org, env, target, csv, name) = (
         s(&b, "org"),
         s(&b, "env"),
         s(&b, "target"),
         s(&b, "services"),
+        s(&b, "name"),
     );
     let deploy = b["deploy"] == true;
     let names: Vec<String> = csv
@@ -1767,6 +1791,11 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         || !names.iter().all(|n| name_ok(n))
     {
         return bad("pick an environment, a target and at least one service");
+    }
+    if !wl_name_ok(&name) {
+        return bad(
+            "a workload name is lowercase letters, digits and `-`, with {org}, {prefix}, {env}, {target} or {nnnnn}",
+        );
     }
     let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
         Ok(r) => r,
@@ -1819,11 +1848,13 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 }
             }
             ctx.step("Create workload");
-            let made = ctx
-                .ikit_json(&[
-                    "--org", &org, "wl", "create", "--env", &env, "--target", &target,
-                ])
-                .await?;
+            let mut create = vec![
+                "--org", &org, "wl", "create", "--env", &env, "--target", &target,
+            ];
+            if !name.is_empty() {
+                create.extend(["--name", &name]);
+            }
+            let made = ctx.ikit_json(&create).await?;
             let wl = made["name"]
                 .as_str()
                 .map(String::from)
@@ -2411,7 +2442,10 @@ async fn catalog_tags_api(Query(q): Query<HashMap<String, String>>) -> Response 
     // (pages send `first` for it).
     if let Some(o) = options.first().cloned() {
         let v = pages::st(&o["version"]);
-        options.insert(0, json!({ "value": "", "label": format!("{v}   (newest)"), "version": v }));
+        options.insert(
+            0,
+            json!({ "value": "", "label": format!("{v}   (newest)"), "version": v }),
+        );
     }
     // `image`: what was asked, so a page can tell this answer from one for an earlier image.
     AxJson(json!({ "image": image, "options": options, "first": first, "count": count, "newer": newer }))

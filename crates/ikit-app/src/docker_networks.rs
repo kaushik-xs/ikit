@@ -168,7 +168,7 @@ mod tests {
             .await
             .unwrap();
         let wl = "wl-acme-dev-001";
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let redis = ServiceRequest {
             name: None,
             registry: "redis".into(),

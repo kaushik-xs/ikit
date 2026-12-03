@@ -1520,7 +1520,8 @@ pub async fn view(job: &Job, can_retry: bool) -> Json {
     let short = |i: usize| {
         pair.get(i)
             .map(|(_, w)| w.rsplitn(3, '-').collect::<Vec<_>>())
-            .filter(|p| p.len() == 3)
+            // Only names that end in `<env>-<nnn>`; the env isn't known here.
+            .filter(|p| p.len() == 3 && p[0].len() >= 3 && p[0].chars().all(|c| c.is_ascii_digit()))
             .map(|p| format!("{}-{}", p[1], p[0]))
     };
     let words = |s: &str, i: usize| match (s, counts.get(i)) {

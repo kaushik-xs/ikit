@@ -966,7 +966,11 @@ for line in sys.stdin:
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
-        let wl = app.workload_create("dev", "laptop").await.unwrap().name;
+        let wl = app
+            .workload_create("dev", "laptop", None)
+            .await
+            .unwrap()
+            .name;
         let add = |name: &str, arguments: serde_json::Value| NewHookRequest {
             name: name.into(),
             phase: HookPhase::PostApply,

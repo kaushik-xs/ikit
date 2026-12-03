@@ -1328,7 +1328,7 @@ mod tests {
         app.target_attach("box", ikit_core::Connection::Local)
             .await
             .unwrap();
-        let wl = app.workload_create("dev", "box").await.unwrap();
+        let wl = app.workload_create("dev", "box", None).await.unwrap();
         let dead = format!("cli:me (pid {})", i32::MAX);
         let mine = format!("cli:me (pid {})", std::process::id());
         app.lock(&wl, &dead).await.unwrap();
@@ -1533,7 +1533,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "redis".into(),
@@ -1697,7 +1697,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("prod", "laptop").await.unwrap();
+        app.workload_create("prod", "laptop", None).await.unwrap();
         let err = app
             .deploy_check_pull("wl-acme-prod-001", &[])
             .await
@@ -1890,7 +1890,7 @@ mod tests {
         )
         .await
         .unwrap();
-        app.workload_create("dev", "kind").await.unwrap();
+        app.workload_create("dev", "kind", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "redis".into(),
@@ -1923,7 +1923,7 @@ mod tests {
             zerotier: None,
         };
         app.target_attach("edge", conn).await.unwrap();
-        app.workload_create("dev", "edge").await.unwrap();
+        app.workload_create("dev", "edge", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "redis".into(),
@@ -2143,7 +2143,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let req = crate::NewHookRequest {
             name: "slack".into(),
             phase: HookPhase::PostApply,
@@ -2187,7 +2187,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "postgres".into(),
@@ -2938,7 +2938,7 @@ services:
         };
         let (a, b, c) = ("wl-acme-dev-001", "wl-acme-dev-002", "wl-acme-dev-003");
         for (wl, target) in [(a, "box"), (b, "box"), (c, "edge")] {
-            app.workload_create("dev", target).await.unwrap();
+            app.workload_create("dev", target, None).await.unwrap();
             app.services_add(wl, vec![nginx()]).await.unwrap();
             app.service_publish(wl, "nginx", vec!["8080:80".parse().unwrap()], &[])
                 .await
@@ -2996,7 +2996,7 @@ services:
         let app = app.with_exec(Arc::new(FakeDocker::default()));
         app.target_attach("box", Connection::Local).await.unwrap();
         let wl = "wl-acme-dev-001";
-        app.workload_create("dev", "box").await.unwrap();
+        app.workload_create("dev", "box", None).await.unwrap();
         let nginx = ServiceRequest {
             name: None,
             registry: "nginx".into(),
@@ -3050,8 +3050,8 @@ services:
             env: BTreeMap::new(),
         };
         let (a, b) = ("wl-acme-dev-001", "wl-acme-dev-002");
-        app.workload_create("dev", "box").await.unwrap();
-        app.workload_create("dev", "box").await.unwrap();
+        app.workload_create("dev", "box", None).await.unwrap();
+        app.workload_create("dev", "box", None).await.unwrap();
         app.services_add(a, vec![svc("nginx")]).await.unwrap();
         app.services_add(b, vec![svc("traefik")]).await.unwrap();
         std::fs::write(
@@ -3135,7 +3135,7 @@ services:
         let app = app.with_exec(docker.clone());
         app.target_attach("box", Connection::Local).await.unwrap();
         let wl = "wl-acme-dev-001";
-        app.workload_create("dev", "box").await.unwrap();
+        app.workload_create("dev", "box", None).await.unwrap();
         let traefik = ServiceRequest {
             name: None,
             registry: "traefik".into(),
@@ -3230,7 +3230,7 @@ services:
         let app = app.with_exec(docker.clone());
         app.target_attach("box", Connection::Local).await.unwrap();
         let wl = "wl-acme-dev-001";
-        app.workload_create("dev", "box").await.unwrap();
+        app.workload_create("dev", "box", None).await.unwrap();
         let nginx = ServiceRequest {
             name: None,
             registry: "nginx".into(),
@@ -3287,7 +3287,7 @@ services:
         let app = app.with_exec(docker.clone());
         app.target_attach("box", Connection::Local).await.unwrap();
         let wl = "wl-acme-dev-001";
-        app.workload_create("dev", "box").await.unwrap();
+        app.workload_create("dev", "box", None).await.unwrap();
         let nginx = ServiceRequest {
             name: None,
             registry: "nginx".into(),
@@ -3363,7 +3363,7 @@ services:
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("prod", "laptop").await.unwrap();
+        app.workload_create("prod", "laptop", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "redis".into(),

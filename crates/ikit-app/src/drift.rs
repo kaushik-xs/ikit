@@ -268,7 +268,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         for svc in ["redis", "nginx"] {
             let req = ServiceRequest {
                 name: None,

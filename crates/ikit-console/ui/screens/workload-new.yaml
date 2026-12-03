@@ -6,16 +6,21 @@
 #     depend on; Create posts to /api/workloads.
 # Values go in fixed state keys v0…v15 (state keys are top-level only); `needs[i]` says
 # which service and variable slot i is for, and the server reads them in the same order.
-# Data: org, orgOptions, envOptions, targetOptions, firstEnv, firstTarget, services
-# [{ name, label, category, description, version, needs }], and in part 2 chosen
-# [{ name, label, category, added }], needs [{ service, key, secret, description }],
-# env, target, servicesCsv, depsAdded.
+# The name is a template `ikit wl create --name` fills in: nameVars [{ key, about, value }]
+# lists its placeholders, and the preview fills them from the picks, prefix and nextNnn
+# ({ env: { nnn: "004", nnnnn: "00004" } }, one past the env's highest number: removed workloads' numbers aren't
+# reused, so the real one can be higher). Empty means the generated name.
+# Data: org, orgOptions, envOptions, targetOptions, firstEnv, firstTarget, firstName,
+# prefix, nextNnn, nameVars, services [{ name, label, category, description, version,
+# needs }], and in part 2 chosen [{ name, label, category, added }], needs [{ service, key,
+# secret, description }], env, target, servicesCsv, depsAdded.
 version: 1
 state:
   step: where
   furthest: null
   env: '{{ firstEnv }}'
   target: '{{ firstTarget }}'
+  name: '{{ firstName }}'
   picked: []
   step2: values
   furthest2: null
@@ -37,6 +42,12 @@ state:
   v14: ''
   v15: ''
 fragments:
+  # The name the template gives, as far as the page can tell.
+  name-preview:
+    type: text
+    props:
+      tag: "{{ tag }}"
+      value: "{{ trim(name) == '' ? prefix + '-' + env + '-' + nextNnn[env].nnn : replace(replace(replace(replace(replace(trim(name), '{org}', org), '{prefix}', prefix), '{env}', env), '{target}', target), '{nnnnn}', nextNnn[env].nnnnn) }}"
   # A service to pick: a card that toggles it in `picked`.
   pick-card:
     type: element
@@ -114,7 +125,7 @@ root:
               props: { bind: step, bindFurthest: furthest, finishLabel: "Continue to values", label: Create a workload }
               on:
                 finish:
-                  - { action: submit, endpoint: /api/workloads/values, body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", services: "{{ picked }}" }, into: resp }
+                  - { action: submit, endpoint: /api/workloads/values, body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ picked }}" }, into: resp }
                   - { action: navigate, url: "{{ resp.url ? resp.url : '#notice' }}" }
               children:
                 - type: ui-step
@@ -124,11 +135,47 @@ root:
                       style: { display: grid, gap: 16, grid-template-columns: "1fr 1fr", padding-top: 16, "@media (max-width: 700px)": { grid-template-columns: "1fr" } }
                       children:
                         - type: ui-field
-                          props: { label: Environment, description: "Named <prefix>-<env>-<nnn>. The org's environments are in its settings." }
+                          props: { label: Environment, description: "The org's environments are in its settings." }
                           children: [ { type: ui-select, props: { options: "{{ envOptions }}", bind: env } } ]
                         - type: ui-field
                           props: { label: Target, description: The machine it runs on }
                           children: [ { type: ui-select, props: { options: "{{ targetOptions }}", bind: target } } ]
+                        - type: ui-field
+                          props: { label: Name, description: "Type it, or build it from the variables below; click one to add it. Leave it empty for the generated <prefix>-<env>-<nnn>." }
+                          style: { grid-column: 1 / -1 }
+                          children:
+                            - type: stack
+                              props: { gap: 10 }
+                              children:
+                                - { type: ui-input, props: { bind: name, placeholder: "Generated: <prefix>-<env>-<nnn>" } }
+                                - type: element
+                                  attrs: { class: k-chips }
+                                  children:
+                                    - type: list
+                                      props: { items: "{{ nameVars }}", as: v }
+                                      style: { display: contents }
+                                      children:
+                                        - type: element
+                                          props: { tag: button }
+                                          attrs:
+                                            type: button
+                                            class: k-chip
+                                            title: "{{ v.about }}: {{ v.key == '{env}' ? env : (v.key == '{target}' ? target : (v.key == '{nnnnn}' ? nextNnn[env].nnnnn : v.value)) }}"
+                                          on:
+                                            click:
+                                              - { action: set_state, key: name, value: "{{ name + v.key }}" }
+                                          children:
+                                            - { type: text, props: { value: "{{ v.key }}", tag: b } }
+                                            - { type: text, props: { value: "{{ ' ' + v.about + ' · ' + (v.key == '{env}' ? env : (v.key == '{target}' ? target : (v.key == '{nnnnn}' ? nextNnn[env].nnnnn : v.value))) }}" } }
+                                - type: element
+                                  style: { display: flex, gap: 8, align-items: baseline, flex-wrap: wrap }
+                                  children:
+                                    - { type: text, props: { value: "It will be called" }, attrs: { class: mut } }
+                                    - { type: include, props: { name: name-preview, with: { tag: b } } }
+                                    - type: if
+                                      props: { when: "{{ trim(name) == '' || replace(name, '{nnnnn}', '') != name }}" }
+                                      children:
+                                        - { type: text, props: { value: "(the number is the env's next; it can be higher)" }, attrs: { class: mut } }
                 - type: ui-step
                   props: { value: what, label: What, description: "{{ picked.length == 0 ? 'Services' : picked.length + ' picked' }}", valid: "{{ picked.length > 0 }}" }
                   children:
@@ -162,7 +209,7 @@ root:
                     finish:
                       - action: submit
                         endpoint: /api/workloads
-                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}" }
+                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}" }
                         into: resp
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                   children:
@@ -209,6 +256,8 @@ root:
                               props: { divided: true }
                               children:
                                 - { type: ui-description-item, props: { label: Org, value: "{{ org }}" } }
+                                - { type: ui-description-item, props: { label: Name, value: "{{ trim(name) == '' ? prefix + '-' + env + '-' + nextNnn[env].nnn : replace(replace(replace(replace(replace(trim(name), '{org}', org), '{prefix}', prefix), '{env}', env), '{target}', target), '{nnnnn}', nextNnn[env].nnnnn) }}" } }
+                                - { type: ui-description-item, props: { label: Name template, value: "{{ trim(name) == '' ? '(generated)' : trim(name) }}" } }
                                 - { type: ui-description-item, props: { label: Environment, value: "{{ env }}" } }
                                 - { type: ui-description-item, props: { label: Target, value: "{{ target }}" } }
                                 - { type: ui-description-item, props: { label: Services, value: "{{ chosen.length + ' (' + depsAdded + ' added as dependencies)' }}" } }
@@ -230,5 +279,5 @@ root:
                             - { type: text, props: { value: "{{ p.label }}" }, attrs: { class: t } }
                             - { type: text, props: { value: "{{ p.added ? 'dependency' : p.category }}" }, attrs: { class: "r mut" } }
                 - type: ui-button
-                  props: { label: Change, variant: outline, href: "{{ '/workloads/new?org=' + org }}" }
+                  props: { label: Change, variant: outline, href: "{{ '/workloads/new?org=' + org + '&name=' + replace(replace(trim(name), '{', '%7B'), '}', '%7D') }}" }
                   style: { margin-top: 12, width: 100% }

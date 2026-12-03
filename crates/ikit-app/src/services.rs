@@ -961,7 +961,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let mut api = VersionDef::new(
             Version::new(1, 4, 2),
             "ghcr.io/acme/orders-api:1.4.2".into(),

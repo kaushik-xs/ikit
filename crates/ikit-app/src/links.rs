@@ -169,9 +169,9 @@ mod tests {
             .unwrap();
         app.target_attach("other", Connection::Local).await.unwrap();
         let (a, p, far) = ("wl-acme-dev-001", "wl-acme-dev-002", "wl-acme-dev-003");
-        app.workload_create("dev", "laptop").await.unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
-        app.workload_create("dev", "other").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        app.workload_create("dev", "other", None).await.unwrap();
         app.services_add(a, vec![redis(Category::App)])
             .await
             .unwrap();

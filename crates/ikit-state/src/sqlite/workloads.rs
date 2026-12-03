@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ikit_core::workload::WorkloadName;
 use ikit_core::{
     Category, PublishedPort, Run, RunResult, ServiceInstance, Workload, WorkloadStatus,
 };
@@ -137,7 +136,12 @@ async fn touch(conn: &mut SqliteConnection, workload_id: i64) -> Result<()> {
 
 #[async_trait]
 impl WorkloadRepo for SqliteWorkloads {
-    async fn create(&self, prefix: &str, env: &str, target_id: i64) -> Result<Workload> {
+    async fn create(
+        &self,
+        env: &str,
+        target_id: i64,
+        name: &(dyn Fn(u32) -> String + Send + Sync),
+    ) -> Result<Workload> {
         let mut tx = self.pool.begin().await?;
         let seq = sqlx::query_scalar!(
             r#"INSERT INTO env_counters (env, next_seq) VALUES (?, 2)
@@ -149,7 +153,7 @@ impl WorkloadRepo for SqliteWorkloads {
         .await?;
         let seq_u32 = u32::try_from(seq)
             .map_err(|e| StateError::Corrupt(format!("env counter {env}: {e}")))?;
-        let name = WorkloadName::new(prefix, env, seq_u32).to_string();
+        let name = name(seq_u32);
         let now = Utc::now();
         sqlx::query!(
             "INSERT INTO workloads (name, env, seq, target_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -523,9 +527,15 @@ mod tests {
         let repo = store.workloads();
 
         let names: Vec<String> = [
-            repo.create("wl", "dev", target.id).await.unwrap(),
-            repo.create("wl", "dev", target.id).await.unwrap(),
-            repo.create("wl", "prod", target.id).await.unwrap(),
+            repo.create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
+                .await
+                .unwrap(),
+            repo.create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
+                .await
+                .unwrap(),
+            repo.create("prod", target.id, &|n| format!("wl-prod-{n:03}"))
+                .await
+                .unwrap(),
         ]
         .into_iter()
         .map(|w| w.name)
@@ -535,14 +545,36 @@ mod tests {
         // Numbers are never reused, even after a delete.
         assert!(repo.delete("wl-dev-002").await.unwrap());
         assert_eq!(
-            repo.create("wl", "dev", target.id).await.unwrap().name,
+            repo.create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
+                .await
+                .unwrap()
+                .name,
             "wl-dev-003"
         );
         assert_eq!(repo.list(Some("dev")).await.unwrap().len(), 2);
         assert!(matches!(
-            repo.create("wl", "dev", 9999).await,
+            repo.create("dev", 9999, &|n| format!("wl-dev-{n:03}"))
+                .await,
             Err(StateError::NotFound(_))
         ));
+
+        // A chosen name still takes a number; a taken one doesn't use it up.
+        let api = repo
+            .create("dev", target.id, &|_| "api".into())
+            .await
+            .unwrap();
+        assert_eq!((api.name.as_str(), api.seq), ("api", 4));
+        assert!(matches!(
+            repo.create("dev", target.id, &|_| "api".into()).await,
+            Err(StateError::Conflict(_))
+        ));
+        assert_eq!(
+            repo.create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
+                .await
+                .unwrap()
+                .name,
+            "wl-dev-005"
+        );
     }
 
     #[tokio::test]
@@ -578,7 +610,7 @@ mod tests {
             .unwrap();
         let wl = store
             .workloads()
-            .create("wl", "dev", target.id)
+            .create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
             .await
             .unwrap();
 
@@ -685,7 +717,7 @@ mod tests {
             .unwrap();
         let wl = store
             .workloads()
-            .create("wl", "dev", target.id)
+            .create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
             .await
             .unwrap();
         let repo = store.workloads();

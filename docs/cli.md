@@ -611,14 +611,15 @@ Remove an attached target from ikit (the host or cluster is not touched)
 
 ## `ikit wl`
 
-Manage workloads (<prefix>-<env>-<nnn>, e.g. wl-acme-dev-001)
+Manage workloads (named <prefix>-<env>-<nnn>, e.g. wl-acme-dev-001, unless given a name)
 
 ### `ikit wl create`
 
-Create wl-<env>-<nnn> on a target and select it
+Create a workload on a target and select it
 
 - `--env` Environment from config.yaml (dev, qa, stg, prod by default)
 - `--target` Target to run on (see `ikit target list`)
+- `--name` Its name, with any of {org}, {prefix}, {env}, {target} and {nnnnn} (the env's next number, 00001…), e.g. `api-{env}` [default: <prefix>-<env>-<nnn>]
 
 ### `ikit wl list`
 
