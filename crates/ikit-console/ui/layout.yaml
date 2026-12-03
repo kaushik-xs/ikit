@@ -3,7 +3,8 @@
 # console.css; icons in icons.json (`I`).
 # Forms navigate to `#notice` when the server refuses: navigating to '' would reload the page
 # and lose everything typed.
-# Data on every page: nav, title, sys, today, I, org, loadError, search, runningJobs, envCount.
+# Data on every page: nav, title, sys, today, I, org, loadError, search, runningJobs, envCount
+# (the number of workloads, shown beside Workloads).
 # The sidebar is grouped by what people do (Home; Build; Run; Settings); every create
 # action is in the top bar's + Create menu and in the search palette.
 version: 1
@@ -550,12 +551,16 @@ root:
           text: Quick actions
       - type: ui-menu-item
         props:
-          label: New environment (guided)
-          href: /new
-      - type: ui-menu-item
-        props:
           label: Create a workload
           href: /workloads/new
+      - type: ui-menu-item
+        props:
+          label: New environment
+          href: /environments/new
+      - type: ui-menu-item
+        props:
+          label: Launch a stack (guided)
+          href: /new
       - type: ui-menu-item
         props:
           label: Set a secret or value
@@ -815,12 +820,12 @@ root:
         props:
           tag: a
         attrs:
-          href: /workloads
+          href: /environments
           title: Environments
-          data-tip: '{{ noOrg ? ''Environments needs an org: create one first (Orgs, or + Create)'' : ''Environments: every workload, its services, secrets and settings'' }}'
-          aria-current: '{{ nav == ''workloads'' ? ''page'' : ''false'' }}'
+          data-tip: '{{ noOrg ? ''Environments needs an org: create one first (Orgs, or + Create)'' : ''Environments: the stages of each org (dev, qa, prod…) and what runs in each'' }}'
+          aria-current: '{{ nav == ''environments'' ? ''page'' : ''false'' }}'
           aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
-          class: '{{ nav == ''workloads'' ? ''on'' : noOrg ? ''off'' : '''' }}'
+          class: '{{ nav == ''environments'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -844,6 +849,39 @@ root:
         - type: text
           props:
             value: Environments
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /workloads
+          title: Workloads
+          data-tip: '{{ noOrg ? ''Workloads needs an org: create one first (Orgs, or + Create)'' : ''Workloads: what runs on your targets, its services, secrets and settings'' }}'
+          aria-current: '{{ nav == ''workloads'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''workloads'' ? ''on'' : noOrg ? ''off'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''box''] }}'
+        - type: text
+          props:
+            value: Workloads
         - type: text
           props:
             value: '{{ envCount }}'
@@ -1322,7 +1360,7 @@ root:
     children:
     - type: ui-command-group
       props:
-        heading: Environments
+        heading: Workloads
       children:
       - type: list
         props:
@@ -1380,13 +1418,25 @@ root:
           keywords: overview dashboard getting started
       - type: ui-command-item
         props:
-          label: New environment
+          label: Launch a stack
           href: /new
           icon: space:rocket
-          keywords: create launch deploy
+          keywords: create launch deploy guided new environment
+      - type: ui-command-item
+        props:
+          label: New environment
+          href: /environments/new
+          icon: add
+          keywords: add env stage
       - type: ui-command-item
         props:
           label: Environments
+          href: /environments
+          icon: building
+          keywords: envs stages dev qa prod
+      - type: ui-command-item
+        props:
+          label: Workloads
           href: /workloads
           icon: it:microservices
           keywords: workloads

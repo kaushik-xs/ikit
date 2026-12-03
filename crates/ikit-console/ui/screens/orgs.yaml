@@ -45,7 +45,7 @@ root:
                 - { type: ui-data-table-column, props: { field: displayName, label: Display name } }
                 - { type: ui-data-table-column, props: { field: prefix, label: Names start with } }
                 - { type: ui-data-table-column, props: { field: envs, label: Environments } }
-                - { type: ui-data-table-column, props: { field: workloads, label: Environments, align: right } }
+                - { type: ui-data-table-column, props: { field: workloads, label: Workloads, align: right } }
                 - type: ui-data-table-column
                   props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
                   children:

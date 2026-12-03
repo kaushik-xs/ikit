@@ -108,7 +108,7 @@ root:
   props: { gap: 20 }
   children:
     - type: ui-breadcrumb
-      props: { items: [ { label: Environments, href: /workloads }, { label: "{{ wl ? wl : 'Workload' }}", href: "{{ wl ? '/workloads/' + wl + '?org=' + org : '/workloads' }}" }, { label: Add services } ] }
+      props: { items: [ { label: Workloads, href: /workloads }, { label: "{{ wl ? wl : 'Workload' }}", href: "{{ wl ? '/workloads/' + wl + '?org=' + org : '/workloads' }}" }, { label: Add services } ] }
     - { type: include, props: { name: head-text, with: { title: Add services, text: "Add one service or several to a workload. What they depend on is added with them; you'll only be asked for the values they need." } } }
 
     # ── No workload to add to yet.

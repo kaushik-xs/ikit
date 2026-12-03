@@ -1,4 +1,4 @@
-# New environment: three answers and a ready check (src/environment.rs page, ready).
+# Launch a stack: three answers and a ready check (src/environment.rs page, ready).
 # Data: org, orgOptions, firstRun, places (by org), firstPlace, sshHosts, takes.
 version: 1
 state:
@@ -102,10 +102,10 @@ root:
       children:
       - type: text
         props:
-          value: New environment
+          value: Launch a stack
     - type: text
       props:
-        value: Three answers. Everything else is picked for you.
+        value: "Workloads with their services, set up and deployed in one go: three answers, everything else picked for you. To add just an environment's name, use Environments."
       attrs:
         class: mut
   - type: element

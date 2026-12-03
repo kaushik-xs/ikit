@@ -98,7 +98,7 @@ root:
   type: stack
   props: { gap: 20 }
   children:
-    - { type: ui-breadcrumb, props: { items: [ { label: Environments, href: /workloads }, { label: Create a workload } ] } }
+    - { type: ui-breadcrumb, props: { items: [ { label: Workloads, href: /workloads }, { label: Create a workload } ] } }
     - type: element
       style: { display: flex, gap: 16, align-items: flex-end, flex-wrap: wrap }
       children:

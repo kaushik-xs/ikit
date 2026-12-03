@@ -361,9 +361,59 @@ async fn registry(State(app): State<Shared>, Query(q): Query<HashMap<String, Str
     page(&app, "registry", "registry", "Services", d).await
 }
 
-async fn workloads(State(app): State<Shared>) -> Response {
-    let d = pages::workloads().await;
-    page(&app, "workloads", "workloads", "Environments", d).await
+async fn workloads(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = q.get("org").map(String::as_str).filter(|o| name_ok(o));
+    let env = q
+        .get("env")
+        .map(String::as_str)
+        .filter(|e| environment::env_ok(e));
+    let d = pages::workloads(org, env).await;
+    page(&app, "workloads", "workloads", "Workloads", d).await
+}
+
+async fn environments(State(app): State<Shared>) -> Response {
+    let d = pages::environments().await;
+    page(&app, "environments", "environments", "Environments", d).await
+}
+
+async fn environment_new(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = pages::environment_new(q.get("org").map(String::as_str)).await;
+    page(
+        &app,
+        "environment-new",
+        "environments",
+        "New environment",
+        d,
+    )
+    .await
+}
+
+/// Adds an environment to an org (`ikit org add-env`): a name in its config, nothing else.
+async fn environment_add(AxJson(b): AxJson<Json>) -> Response {
+    let (org, env) = (s(&b, "org"), s(&b, "env"));
+    if !name_ok(&org) {
+        return bad("pick an org");
+    }
+    if !environment::env_ok(&env) {
+        return bad(
+            "an environment name is lowercase letters and digits, at most 16, starting with a letter (e.g. uat)",
+        );
+    }
+    let added = ikit::json(&["--org", &org, "org", "add-env", &env]).await;
+    ikit::invalidate();
+    match added {
+        Ok(r) if r["added"] == false => {
+            bad(format!("{org} already has an environment called {env}"))
+        }
+        Ok(_) => AxJson(json!({ "url": format!("/environments?org={org}") })).into_response(),
+        Err(e) => bad(e),
+    }
 }
 
 async fn workload(
@@ -378,7 +428,7 @@ async fn workload(
     if d.as_ref()
         .is_err_and(|e| format!("{e}").contains("not found"))
     {
-        return lost(&app, &format!("There is no environment called {name}.")).await;
+        return lost(&app, &format!("There is no workload called {name}.")).await;
     }
     let problem = app
         .watch
@@ -433,7 +483,7 @@ async fn ask_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response
 
 async fn new_page(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
     let d = environment::page(&app.watch, q.get("org").map(String::as_str), &app.jobs).await;
-    page(&app, "new", "new", "New environment", d).await
+    page(&app, "new", "workloads", "Launch a stack", d).await
 }
 
 /// What Create would use and what stops it. A GET: the page sends "x" for secrets it has.
@@ -3123,7 +3173,7 @@ fn clean_up(app: &App, id: u64, opts: environment::RemoveOpts) -> Result<u64> {
                     return Err(e);
                 }
             }
-            ctx.link("Environments", "/workloads");
+            ctx.link("Workloads", "/workloads");
             Ok(())
         },
     ))
@@ -3189,6 +3239,9 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/targets", get(targets))
         .route("/registry", get(registry))
         .route("/workloads", get(workloads))
+        .route("/environments", get(environments))
+        .route("/environments/new", get(environment_new))
+        .route("/api/environments/add", post(environment_add))
         .route("/workloads/new", get(workload_new))
         .route("/workloads/{name}", get(workload))
         .route("/secrets/new", get(secret_new))

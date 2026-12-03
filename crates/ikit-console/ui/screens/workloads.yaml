@@ -1,5 +1,6 @@
-# Every workload in every org.
-# Data: workloads [{ org, name, env, target, status, updated, href }].
+# Every workload in every org, or only an org's or an env's (envFilter says which, e.g.
+# "acme · dev", from an Environments row).
+# Data: workloads [{ org, name, env, target, status, updated, href }], org, envFilter.
 version: 1
 fragments:
   act-item:
@@ -16,31 +17,38 @@ root:
     - type: element
       style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
       children:
-        - { type: include, props: { name: head-text, with: { title: Environments, text: "Each environment has an app part and a platform part. Open one to see what runs in it." } } }
-        # New environment, with Create a workload (its services picked one by one) in the menu.
-        - type: ui-split-button
-          props: { label: New environment, menuLabel: More ways to add }
-          on: { click: { action: navigate, url: /new } }
+        - { type: include, props: { name: head-text, with: { title: Workloads, text: "What runs on your targets: services in one environment, on one target. Open one to see its services, secrets and settings." } } }
+        - type: element
+          style: { display: flex, gap: 10, margin-left: auto, flex-wrap: wrap }
           children:
-            - { type: ui-menu-item, props: { label: Create a workload, href: /workloads/new } }
+            - { type: ui-button, props: { label: Launch a stack, variant: outline, icon: "space:rocket", href: /new } }
+            - { type: ui-button, props: { label: Create a workload, icon: add, href: "{{ '/workloads/new?org=' + org }}" } }
+    - type: if
+      props: { when: "{{ envFilter != '' }}" }
+      children:
+        - type: element
+          style: { display: flex, gap: 10, align-items: center }
+          children:
+            - { type: text, props: { value: "{{ 'Showing ' + envFilter + ' only.' }}" }, attrs: { class: mut } }
+            - { type: ui-button, props: { label: Show all, variant: ghost, size: sm, href: /workloads } }
     - type: ui-card
       children:
         - type: if
           props: { when: "{{ !workloads || workloads.length == 0 }}" }
           children:
             - type: ui-empty
-              props: { illustration: no-data, title: No environments yet, description: "Create a workload and pick its services, or bring a whole environment up in one go." }
+              props: { illustration: no-data, title: "{{ envFilter != '' ? 'No workloads in ' + envFilter + ' yet' : 'No workloads yet' }}", description: "Create a workload and pick its services, or launch a whole stack in one go." }
               children:
                 - type: element
                   style: { display: flex, gap: 10, flex-wrap: wrap, justify-content: center }
                   children:
-                    - { type: ui-button, props: { label: Create a workload, href: /workloads/new } }
-                    - { type: ui-button, props: { label: New environment (guided), variant: outline, href: /new } }
+                    - { type: ui-button, props: { label: Create a workload, href: "{{ '/workloads/new?org=' + org }}" } }
+                    - { type: ui-button, props: { label: Launch a stack, variant: outline, href: /new } }
         - type: if
           props: { when: "{{ workloads.length > 0 }}" }
           children:
             - type: ui-data-table
-              props: { rows: "{{ workloads }}", rowKey: name, search: "Filter by name, org, env or target", pageSize: 25, title: Environments, emptyText: "Nothing here yet: create an environment." }
+              props: { rows: "{{ workloads }}", rowKey: name, search: "Filter by name, org, env or target", pageSize: 25, title: Workloads, emptyText: "Nothing here yet: create a workload." }
               children:
                 - type: ui-data-table-column
                   props: { field: status, label: Status, filter: select, width: 130 }

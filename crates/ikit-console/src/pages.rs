@@ -440,10 +440,77 @@ pub async fn ghcr_rows(org: &str) -> Json {
     })
 }
 
-pub async fn workloads() -> Result<Json> {
-    let wls = all_workloads().await;
+/// Workloads of every org, or only an org's (`org`), or only an env's (`env`, from an
+/// Environments row).
+pub async fn workloads(org: Option<&str>, env: Option<&str>) -> Result<Json> {
+    let mut wls = all_workloads().await;
     let orgs = orgs_list().await?;
-    Ok(json!({ "workloads": wls, "org": active(&orgs).unwrap_or_default() }))
+    wls.retain(|w| org.is_none_or(|o| w["org"] == o) && env.is_none_or(|e| w["env"] == e));
+    let filter = match (org, env) {
+        (Some(o), Some(e)) => format!("{o} · {e}"),
+        (Some(o), None) => o.to_string(),
+        (None, Some(e)) => e.to_string(),
+        (None, None) => String::new(),
+    };
+    Ok(json!({
+        "workloads": wls,
+        "org": org.map(String::from).or_else(|| active(&orgs)).unwrap_or_default(),
+        "envFilter": filter,
+    }))
+}
+
+/// Environments: each org's envs with how many workloads each has, how many of them are
+/// deployed or failed, and which secrets file their secrets are in.
+pub async fn environments() -> Result<Json> {
+    let orgs = orgs_list().await?;
+    let wls = all_workloads().await;
+    let mut rows = Vec::new();
+    for o in &orgs {
+        let org = st(&o["name"]);
+        let a = ["--org", org.as_str(), "org", "secrets", "list"];
+        let scopes: Vec<String> = arr(&json_or(&a, Json::Null).await["scopes"])
+            .iter()
+            .map(|s| st(&s["scope"]))
+            .collect();
+        for env in arr(&o["envs"]).iter().map(st) {
+            let mine: Vec<&Json> = wls
+                .iter()
+                .filter(|w| w["org"] == org.as_str() && w["env"] == env.as_str())
+                .collect();
+            let count = |status: &str| mine.iter().filter(|w| w["status"] == status).count();
+            rows.push(json!({
+                "key": format!("{org}/{env}"),
+                "org": org,
+                "env": env,
+                "workloads": mine.len(),
+                "applied": count("Applied"),
+                "failed": count("Failed"),
+                "secrets": if scopes.contains(&env) { "Own file" } else { "Org file" },
+                "href": format!("/workloads?org={org}&env={env}"),
+            }));
+        }
+    }
+    Ok(json!({
+        "environments": rows,
+        "org": active(&orgs).unwrap_or_default(),
+        "orgOptions": org_options(&orgs),
+    }))
+}
+
+/// New environment: a name for one of the org's environments, nothing more.
+pub async fn environment_new(wanted: Option<&str>) -> Result<Json> {
+    let orgs = orgs_list().await?;
+    let org = pick_org(&orgs, wanted).ok_or_else(|| anyhow!("no org yet: create one first"))?;
+    let envs: Vec<String> = orgs
+        .iter()
+        .find(|o| o["name"] == org.as_str())
+        .map(|o| arr(&o["envs"]).iter().map(st).collect())
+        .unwrap_or_default();
+    Ok(json!({
+        "org": org,
+        "orgOptions": org_options(&orgs),
+        "envs": envs.join(", "),
+    }))
 }
 
 /// The org switcher's rows: each org with its look and what's in it, the active one first.
@@ -743,7 +810,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         "activity": activity,
         "summary": summary,
         "org": org,
-        "crumbs": [{ "label": "Environments", "href": "/workloads" }, { "label": org.clone(), "href": "/workloads" }, { "label": name }],
+        "crumbs": [{ "label": "Workloads", "href": "/workloads" }, { "label": org.clone(), "href": format!("/workloads?org={org}") }, { "label": name }],
         "wl": {
             "name": show["name"],
             "env": show["env"],

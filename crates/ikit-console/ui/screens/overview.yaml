@@ -180,7 +180,7 @@ root:
           children:
           - type: ui-button
             props:
-              label: New environment (guided)
+              label: Launch a stack (guided)
               icon: space:rocket
               href: /new
               size: lg
@@ -1026,7 +1026,7 @@ root:
             children:
             - type: text
               props:
-                value: + New environment
+                value: + Launch a stack
         - type: ui-tile
           props:
             id: trend
