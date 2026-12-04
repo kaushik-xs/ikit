@@ -1667,6 +1667,17 @@ fn category_options() -> Json {
 
 /// Add a service to the registry: the form's choices.
 /// `image` and `name` (may be empty) start the form from an image, e.g. a GHCR package.
+/// One image picked in the Add a service wizard, with its answers so far (the fields
+/// `/api/registry` takes, plus `repo` and `manual`).
+fn pick_item(repo: &str, name: &str, category: &str, title: &str, description: &str, icon: &str) -> Json {
+    json!({
+        "repo": repo, "name": name, "category": category, "displayName": title,
+        "description": description, "icon": icon, "tag": "", "manual": false,
+        "version": "", "image": "", "owner": "", "homepage": "", "labels": "",
+        "ports": "", "env": "", "secretEnv": "", "dependsOn": "",
+    })
+}
+
 pub async fn registry_new(wanted: Option<&str>, image: &str, name: &str) -> Result<Json> {
     let orgs = orgs_list().await?;
     let org = pick_org(&orgs, wanted).ok_or_else(|| anyhow!("no org yet: create one first"))?;
@@ -1718,6 +1729,11 @@ pub async fn registry_new(wanted: Option<&str>, image: &str, name: &str) -> Resu
         "existing": existing,
         "ghcrExpected": ghcr_expected,
         "prefill": { "repo": image, "name": name, "icon": prefill_icon },
+        // The wizard's picks: images in the order picked, and each one's answers by image.
+        "pickOrder": if image.is_empty() { json!([]) } else { json!([image]) },
+        "pickItems": if image.is_empty() { json!({}) } else {
+            json!({ image: pick_item(image, name, "app", "", "", &prefill_icon) })
+        },
         "searchCategoryOptions": [
             { "value": "data", "label": "Data" },
             { "value": "platform", "label": "Platform" },

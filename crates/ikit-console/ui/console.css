@@ -40,7 +40,7 @@ body,.ik{background:#020a13;color:#e8f1fa;font:14px/1.45 "Product Sans","Noto Sa
 .k-g{display:grid;gap:12px}.k-g.top{grid-template-columns:2.1fr 1fr}.k-g.three{grid-template-columns:1.1fr 1fr 1.1fr}.k-g.two{grid-template-columns:1fr 340px;gap:16px}.k-g.build{grid-template-columns:1fr 1.5fr 1.1fr}.k-g>*{min-width:0}
 .k-ic{width:38px;height:38px;border-radius:38px;display:grid;place-items:center;flex:none}
 .k-ic.laptop,.k-ic.layers{background:#22e06a22;color:#22e06a}.k-ic.box{background:color-mix(in srgb,var(--k-accent-3) 13%,transparent);color:var(--k-accent-3)}.k-ic.bell{background:#ff556322;color:#ff5563}
-.k-chip{background:#122a42;border:0;border-radius:99px;padding:6px 12px;font:12px/1.4 inherit;font-family:inherit;font-size:12px;color:#cfe3f5;display:inline-block;cursor:pointer}.k-chip:hover{background:#1a3d60}.k-chip.s{cursor:default}
+.k-chip{background:#122a42;border:0;border-radius:99px;padding:6px 12px;font:12px/1.4 inherit;font-family:inherit;font-size:12px;color:#cfe3f5;display:inline-block;cursor:pointer}.k-chip:hover{background:#1a3d60}.k-chip.on{background:var(--k-accent);color:#fff}.k-chip.s{cursor:default}
 .k-banner{display:flex;gap:14px;align-items:center;background:#1c1408;border:1px solid #5c3d0a;border-radius:10px;padding:11px 16px}.k-banner svg{color:#f5a524;flex:none}.k-banner .end{margin-left:auto;display:flex;gap:10px;flex:none}
 .k-more{width:100%}.k-more summary{cursor:pointer;color:#8aa0b5;font-size:12px;padding:2px 0}
 .k-topo{position:relative;width:100%;aspect-ratio:800/232}.k-topo svg.l{position:absolute;inset:0;width:100%;height:100%}

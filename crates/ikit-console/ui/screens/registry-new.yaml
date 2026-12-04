@@ -1,12 +1,17 @@
-# Add a service to the org's registry with its first version (`ikit registry add`), as a
+# Add services to the org's registry, each with its first version (`ikit registry add`), as a
 # wizard:
-#  1. Image: pick one as a card, or type one (a private image too). The cards are the org's
+#  1. Images: pick one or more as cards (each click picks or unpicks), and/or type some (a
+#     private image too) and Add them. The cards are the org's
 #     packages on ghcr.io (when it has a ghcr.io login or image: ghcrExpected), grouped by
 #     owner under its GitHub avatar and loaded after the page from /api/registry/ghcr into
 #     gh { username, owners, groups [{ owner, logo, count, picks }], problems }; more owners are
 #     added in Manage → GHCR owners; then Docker
 #     Hub's (`ikit registry search`: official data images to start with, or searched).
-#     Picking fills in its name, category, description and logo, and goes on to step 2.
+#     Picking fills in its name, category, description and logo as a start.
+#  Steps 2 to 4 then ask about each picked image in turn (`order[cur]`, its answers in
+#  `items[<image>]`), a row of the picked ones on top to go between them; Finish on the last
+#  step goes to the next image, and on the last image adds them all in one job
+#  (/api/registry/many: every one is checked before any is added).
 #  2. Version: its version tags (`ikit registry tags`, via /api/catalog/tags) load by
 #     themselves on this step, again whenever the image changes; newest first and picked.
 #     Typed instead when there are none or its registry doesn't answer.
@@ -15,40 +20,30 @@
 #     richer (healthchecks, volumes, resources) goes through Import.
 # Data: org, orgOptions, catalog [{ image, name, title, description, category, logo, glyph,
 # badge, stars, existing }] (gh's picks have the same shape), catalogError, existing
-# (registry names), ghcrExpected, prefill { repo, name, icon } (an image to start from, e.g. from
-# a link: the wizard opens on step 2), searchCategoryOptions,
+# (registry names), ghcrExpected, prefill { repo, name, icon }, pickOrder and pickItems (an
+# image to start from, e.g. from a link, already picked: the wizard opens on step 2),
+# searchCategoryOptions,
 # categoryOptions, crumbs.
 version: 1
 state:
-  step: "{{ prefill.repo != '' ? 'version' : 'image' }}"
+  step: "{{ pickOrder.length > 0 ? 'version' : 'image' }}"
   furthest: null
   q: ''
   searchCat: data
   found: null
-  repo: "{{ prefill.repo }}"
+  # The picked images in the order picked, the one being asked about, and each one's answers.
+  order: "{{ pickOrder }}"
+  cur: 0
+  items: "{{ pickItems }}"
+  last: false
+  typed: ''
   tags: null
   tagStatus: ''
-  manual: false
-  tag: ''
-  name: "{{ prefill.name }}"
-  category: app
-  version: ''
-  image: ''
-  icon: "{{ prefill.icon }}"
-  displayName: ''
-  description: ''
-  owner: ''
-  homepage: ''
-  labels: ''
-  ports: ''
-  env: ''
-  secretEnv: ''
-  dependsOn: ''
   gh: null
   ghStatus: ''
   ghQ: ''
 fragments:
-  # One image card: pick it (and go on to its versions), or (already in the registry) open it.
+  # One image card: pick or unpick it, or (already in the registry) open it.
   catalog-card:
     type: stack
     props: { gap: 0 }
@@ -61,19 +56,18 @@ fragments:
             props: { tag: button }
             attrs:
               type: button
-              class: "{{ repo == c.image ? 'k-opt on' : 'k-opt' }}"
-              aria-pressed: "{{ repo == c.image }}"
+              class: "{{ includes(order, c.image) ? 'k-opt on' : 'k-opt' }}"
+              aria-pressed: "{{ includes(order, c.image) }}"
+              title: "{{ includes(order, c.image) ? 'Picked: click to unpick' : 'Click to pick (pick as many as you like)' }}"
             on:
               click:
-                - { action: set_state, key: repo, value: "{{ c.image }}" }
-                - { action: set_state, key: name, value: "{{ c.name }}" }
-                - { action: set_state, key: category, value: "{{ c.category }}" }
-                - { action: set_state, key: displayName, value: "{{ c.title }}" }
-                - { action: set_state, key: description, value: "{{ c.description }}" }
-                - { action: set_state, key: icon, value: "{{ c.logo }}" }
-                - { action: set_state, key: tag, value: '' }
-                - { action: set_state, key: manual, value: false }
-                - { action: set_state, key: step, value: version }
+                # First picked: start its answers from the card (kept if it's unpicked and picked again).
+                - action: set_state
+                  key: "items[{{ c.image }}]"
+                  value: { repo: "{{ c.image }}", name: "{{ c.name }}", category: "{{ c.category }}", displayName: "{{ c.title }}", description: "{{ c.description }}", icon: "{{ c.logo }}", tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', env: '', secretEnv: '', dependsOn: '' }
+                  when: "{{ items[c.image] == null }}"
+                - { action: set_state, key: order, value: "{{ toggle(order, c.image) }}" }
+                - { action: set_state, key: cur, value: 0 }
             children:
               - type: element
                 style: { display: flex, gap: 10, align-items: center, width: 100% }
@@ -86,7 +80,10 @@ fragments:
                       - { type: text, props: { value: "{{ c.title }}", tag: b }, attrs: { class: k-clip, title: "{{ c.title }}" } }
                       - { type: text, props: { value: "{{ c.image }}", tag: small }, attrs: { class: k-clip, title: "{{ c.image }}" }, style: { font-family: "ui-monospace, monospace" } }
                   - type: if
-                    props: { when: "{{ c.badge != '' }}" }
+                    props: { when: "{{ includes(order, c.image) }}" }
+                    children: [ { type: ui-badge, props: { text: "✓ Picked" }, style: { margin-left: auto } } ]
+                  - type: if
+                    props: { when: "{{ c.badge != '' && !includes(order, c.image) }}" }
                     children: [ { type: ui-badge, props: { text: "{{ c.badge }}", variant: secondary }, style: { margin-left: auto } } ]
               - { type: text, props: { value: "{{ c.description == '' ? 'No description' : c.description }}", tag: small } }
       - type: if
@@ -108,44 +105,86 @@ fragments:
                     children:
                       - { type: text, props: { value: "{{ c.title }}", tag: b }, attrs: { class: k-clip, title: "{{ c.title }}" } }
                       - { type: text, props: { value: "In the registry · add a version", tag: small } }
-  # What's picked so far, at the top of steps 2 to 4.
+  # Which picked image steps 2 to 4 are about, at their top: with more than one, a row of
+  # them to go between (each opens on its Version step).
   picked:
-    type: element
-    style: { display: flex, gap: 12, align-items: center, padding: "12px 14px", border: 1px solid $color.border, border-radius: 10 }
+    type: stack
+    props: { gap: 10 }
     children:
-      - { type: include, props: { name: svc-icon, with: { src: "{{ icon }}", glyph: "{{ category == 'data' ? 'it:database' : (category == 'platform' ? 'it:network-switch' : 'it:app-container') }}", cls: "k-ico lg" } } }
-      - type: stack
-        props: { gap: 2 }
-        style: { min-width: 0 }
+      - type: if
+        props: { when: "{{ order.length > 1 }}" }
         children:
-          - { type: text, props: { value: "{{ displayName != '' ? displayName : (name == '' ? 'New service' : name) }}", tag: b } }
-          - { type: text, props: { value: "{{ repo == '' ? 'No image yet' : repo + (tags && tags.image == repo && tags.count > 0 && !manual ? ':' + find(tags.options, 'value', tag).version : '') }}" }, attrs: { class: "mut k-clip" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } }
-      - { type: ui-button, props: { label: Change image, variant: ghost, size: sm }, style: { margin-left: auto }, on: { click: { action: set_state, key: step, value: image } } }
+          - type: element
+            attrs: { class: k-chips }
+            children:
+              - { type: text, props: { value: "Image {{ cur + 1 }} of {{ order.length }}:", tag: small }, attrs: { class: mut } }
+              - type: list
+                props: { items: "{{ order }}", as: k, index: i }
+                style: { display: contents }
+                children:
+                  - type: element
+                    props: { tag: button }
+                    attrs:
+                      type: button
+                      class: "{{ i == cur ? 'k-chip on' : 'k-chip' }}"
+                      aria-current: "{{ i == cur ? 'step' : 'false' }}"
+                      title: "{{ k }}"
+                    on:
+                      click:
+                        - { action: set_state, key: "items[{{ order[cur] }}].tag", value: "{{ tags.first }}", when: "{{ !items[order[cur]].manual && items[order[cur]].tag == '' && tags != null && tags.image == order[cur] && tags.count > 0 }}" }
+                        - { action: set_state, key: cur, value: "{{ i }}" }
+                        - { action: set_state, key: step, value: version }
+                    children:
+                      - { type: text, props: { value: "{{ i + 1 }}. {{ items[k].name != '' ? items[k].name : k }}" } }
+      - type: element
+        style: { display: flex, gap: 12, align-items: center, padding: "12px 14px", border: 1px solid $color.border, border-radius: 10 }
+        children:
+          - { type: include, props: { name: svc-icon, with: { src: "{{ items[order[cur]].icon }}", glyph: "{{ items[order[cur]].category == 'data' ? 'it:database' : (items[order[cur]].category == 'platform' ? 'it:network-switch' : 'it:app-container') }}", cls: "k-ico lg" } } }
+          - type: stack
+            props: { gap: 2 }
+            style: { min-width: 0 }
+            children:
+              - { type: text, props: { value: "{{ items[order[cur]].displayName != '' ? items[order[cur]].displayName : (items[order[cur]].name == '' ? 'New service' : items[order[cur]].name) }}", tag: b } }
+              - { type: text, props: { value: "{{ order[cur] + (tags && tags.image == order[cur] && tags.count > 0 && !items[order[cur]].manual ? ':' + find(tags.options, 'value', items[order[cur]].tag != '' ? items[order[cur]].tag : tags.first).version : '') }}" }, attrs: { class: "mut k-clip" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } }
+          - { type: ui-button, props: { label: "{{ order.length > 1 ? 'Change images' : 'Change image' }}", variant: ghost, size: sm }, style: { margin-left: auto }, on: { click: { action: set_state, key: step, value: image } } }
 root:
   type: stack
   props: { gap: 20 }
   children:
     - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
-    - { type: include, props: { name: head-text, with: { title: Add a service, text: "Pick an image, choose its version, and say what it needs. Add more versions later from its page." } } }
-    # The picked image's versions: loaded when the Version step opens, again when the image
-    # changes (the answer names its image, so an old one isn't shown as this one's).
+    - { type: include, props: { name: head-text, with: { title: Add services, text: "Pick one or more images, then for each choose its version and say what it needs. Add more versions later from its page." } } }
+    # The current image's versions: loaded once past the Image step, again when the image
+    # asked about changes (the answer names its image, so an old one isn't shown as this one's).
     - type: ui-live-data
-      props: { url: /api/catalog/tags, params: { org: "{{ org }}", image: "{{ repo }}" }, into: tags, every: 3600000, paused: "{{ repo == '' || step != 'version' || (tags != null && tags.image == repo) }}", status: tagStatus }
+      props: { url: /api/catalog/tags, params: { org: "{{ org }}", image: "{{ order.length > 0 ? order[cur] : '' }}" }, into: tags, every: 3600000, paused: "{{ order.length == 0 || step == 'image' || (tags != null && tags.image == order[cur]) }}", status: tagStatus }
     - type: ui-card
       children:
         - type: ui-stepper
-          props: { bind: step, bindFurthest: furthest, finishLabel: Add the service, label: Add a service }
+          props:
+            bind: step
+            bindFurthest: furthest
+            label: Add services
+            finishLabel: "{{ cur < order.length - 1 ? 'Next image: ' + (items[order[cur + 1]].name != '' ? items[order[cur + 1]].name : order[cur + 1]) : (order.length > 1 ? 'Add the ' + order.length + ' services' : 'Add the service') }}"
           on:
             finish:
+              # Keep the newest tag as this image's pick when it wasn't changed.
+              - { action: set_state, key: "items[{{ order[cur] }}].tag", value: "{{ tags.first }}", when: "{{ !items[order[cur]].manual && items[order[cur]].tag == '' && tags != null && tags.image == order[cur] && tags.count > 0 }}" }
+              - { action: set_state, key: last, value: "{{ cur >= order.length - 1 }}" }
+              # Not the last image: on to the next one's version.
+              - { action: set_state, key: cur, value: "{{ cur + 1 }}", when: "{{ !last }}" }
+              - { action: set_state, key: furthest, value: version, when: "{{ !last }}" }
+              - { action: set_state, key: step, value: version, when: "{{ !last }}" }
+              # The last: add them all.
               - action: submit
-                endpoint: /api/registry
-                body: { org: "{{ org }}", name: "{{ name }}", category: "{{ category }}", tag: "{{ !manual && tags && tags.image == repo && tags.count > 0 ? (tag != '' ? tag : tags.first) : '' }}", version: "{{ version }}", image: "{{ image }}", icon: "{{ icon }}", displayName: "{{ displayName }}", description: "{{ description }}", owner: "{{ owner }}", homepage: "{{ homepage }}", tags: "{{ labels }}", ports: "{{ ports }}", env: "{{ env }}", secretEnv: "{{ secretEnv }}", dependsOn: "{{ dependsOn }}" }
+                when: "{{ last }}"
+                endpoint: /api/registry/many
+                body: { org: "{{ org }}", items: "{{ filter(values(items), 'repo', order, 'in') }}" }
                 into: resp
-              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}", when: "{{ last }}" }
           children:
             # ── 1. The image
             - type: ui-step
-              props: { value: image, label: Image, description: "{{ repo == '' ? 'Pick or type one' : repo }}", valid: "{{ repo != '' }}" }
+              props: { value: image, label: Images, description: "{{ order.length == 0 ? 'Pick one or more' : (order.length == 1 ? order[0] : order.length + ' picked') }}", valid: "{{ order.length > 0 }}" }
               children:
                 - type: stack
                   props: { gap: 16 }
@@ -254,24 +293,54 @@ root:
                         - type: if
                           props: { when: "{{ found && found.items && found.items.length == 0 }}" }
                           children: [ { type: text, props: { value: "Nothing found. Try another name, or type the image below." }, attrs: { class: mut } } ]
-                    # Or typed: then Next.
+                    # Or typed: Add puts it with the picked ones.
                     - type: element
-                      style: { border-top: 1px solid $color.border, padding-top: 14 }
+                      style: { border-top: 1px solid $color.border, padding-top: 14, display: grid, gap: 10, grid-template-columns: "minmax(0, 1fr) auto", align-items: end }
                       children:
                         - type: ui-field
-                          props: { label: Or type an image, description: "Your own or a private one (log in with `ikit registry login`), without a tag. Then Next to list its versions." }
+                          props: { label: Or type an image, description: "Your own or a private one (log in with `ikit registry login`), without a tag. Add it, then Next to list its versions." }
+                          children: [ { type: ui-input, props: { bind: typed, placeholder: "ghcr.io/acme/orders-api" } } ]
+                        - type: ui-button
+                          props: { label: Add, variant: outline, disabled: "{{ trim(typed) == '' || includes(order, trim(typed)) }}" }
+                          on:
+                            click:
+                              - action: set_state
+                                key: "items[{{ trim(typed) }}]"
+                                value: { repo: "{{ trim(typed) }}", name: '', category: app, displayName: '', description: '', icon: '', tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', env: '', secretEnv: '', dependsOn: '' }
+                                when: "{{ trim(typed) != '' && items[trim(typed)] == null }}"
+                              - { action: set_state, key: order, value: "{{ toggle(order, trim(typed)) }}", when: "{{ trim(typed) != '' && !includes(order, trim(typed)) }}" }
+                              - { action: set_state, key: cur, value: 0 }
+                              - { action: set_state, key: typed, value: '' }
+                    # What's picked, to unpick any.
+                    - type: if
+                      props: { when: "{{ order.length > 0 }}" }
+                      children:
+                        - type: element
+                          attrs: { class: k-chips }
+                          style: { border-top: 1px solid $color.border, padding-top: 14 }
                           children:
-                            - type: ui-input
-                              props: { bind: repo, placeholder: "ghcr.io/acme/orders-api" }
-                              on: { change: { action: set_state, key: tag, value: '' } }
+                            - { type: text, props: { value: "Picked ({{ order.length }}):", tag: b } }
+                            - type: list
+                              props: { items: "{{ order }}", as: k }
+                              style: { display: contents }
+                              children:
+                                - type: element
+                                  props: { tag: button }
+                                  attrs: { type: button, class: k-chip, title: "Unpick {{ k }}" }
+                                  on:
+                                    click:
+                                      - { action: set_state, key: order, value: "{{ toggle(order, k) }}" }
+                                      - { action: set_state, key: cur, value: 0 }
+                                  children: [ { type: text, props: { value: "{{ k }} ✕" } } ]
+                            - { type: text, props: { value: "Next asks about each in turn.", tag: small }, attrs: { class: mut } }
 
             # ── 2. The version: listed by itself when this step opens.
             - type: ui-step
               props:
                 value: version
                 label: Version
-                description: "{{ manual || (tags && tags.image == repo && !(tags.count > 0)) || tagStatus == 'error' ? (version == '' ? 'Type one' : version) : (tags && tags.image == repo && tags.count > 0 ? find(tags.options, 'value', tag).version : 'Its tags') }}"
-                valid: "{{ (!manual && tags && tags.image == repo && tags.count > 0) || (version != '' && image != '') }}"
+                description: "{{ order.length == 0 ? 'Its tags' : (items[order[cur]].manual || (tags && tags.image == order[cur] && !(tags.count > 0)) || tagStatus == 'error' ? (items[order[cur]].version == '' ? 'Type one' : items[order[cur]].version) : (tags && tags.image == order[cur] && tags.count > 0 ? find(tags.options, 'value', items[order[cur]].tag != '' ? items[order[cur]].tag : tags.first).version : 'Its tags')) }}"
+                valid: "{{ order.length > 0 && ((!items[order[cur]].manual && tags && tags.image == order[cur] && tags.count > 0) || (items[order[cur]].version != '' && items[order[cur]].image != '')) }}"
               children:
                 - type: stack
                   props: { gap: 14 }
@@ -279,42 +348,42 @@ root:
                   children:
                     - { type: include, props: { name: picked } }
                     - type: if
-                      props: { when: "{{ !manual && repo != '' && (tags == null || tags.image != repo) && tagStatus != 'error' }}" }
+                      props: { when: "{{ !items[order[cur]].manual && order.length > 0 && (tags == null || tags.image != order[cur]) && tagStatus != 'error' }}" }
                       children:
                         - type: element
                           style: { display: flex, gap: 10, align-items: center }
                           children:
                             - { type: ui-spinner, props: { size: 16 } }
-                            - { type: text, props: { value: "Listing {{ repo }}'s versions… (a few seconds for images with many tags)" }, attrs: { class: mut } }
+                            - { type: text, props: { value: "Listing {{ order[cur] }}'s versions… (a few seconds for images with many tags)" }, attrs: { class: mut } }
                     - type: if
-                      props: { when: "{{ !manual && tags && tags.image == repo && tags.count > 0 }}" }
+                      props: { when: "{{ !items[order[cur]].manual && tags && tags.image == order[cur] && tags.count > 0 }}" }
                       children:
                         - type: ui-field
                           props: { label: Version, description: "{{ tags.count }} version tags, newest first. The newest is picked." }
-                          children: [ { type: ui-select, props: { options: "{{ tags.options }}", bind: tag } } ]
+                          children: [ { type: ui-select, props: { options: "{{ tags.options }}", bind: "items[{{ order[cur] }}].tag" } } ]
                     - type: if
-                      props: { when: "{{ !manual && tags && tags.image == repo && tags.count == 0 }}" }
-                      children: [ { type: ui-alert, props: { variant: warning, title: No version tags, description: "{{ repo }} has no tags to pick from. Type the version and image below." } } ]
+                      props: { when: "{{ !items[order[cur]].manual && tags && tags.image == order[cur] && tags.count == 0 }}" }
+                      children: [ { type: ui-alert, props: { variant: warning, title: No version tags, description: "{{ order[cur] }} has no tags to pick from. Type the version and image below." } } ]
                     - type: if
-                      props: { when: "{{ !manual && tagStatus == 'error' }}" }
+                      props: { when: "{{ !items[order[cur]].manual && tagStatus == 'error' }}" }
                       children: [ { type: ui-alert, props: { variant: warning, title: "Couldn't list its versions", description: "Its registry didn't answer (a private image needs `ikit registry login`). Type the version and image below." } } ]
                     - type: if
-                      props: { when: "{{ manual || tagStatus == 'error' || (tags && tags.image == repo && tags.count == 0) }}" }
+                      props: { when: "{{ items[order[cur]].manual || tagStatus == 'error' || (tags && tags.image == order[cur] && tags.count == 0) }}" }
                       children:
                         - type: element
                           style: { display: grid, gap: 14, grid-template-columns: "140px minmax(0, 1fr)" }
                           children:
                             - type: ui-field
                               props: { label: Version }
-                              children: [ { type: ui-input, props: { bind: version, placeholder: "e.g. 1.0.0" } } ]
+                              children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].version", placeholder: "e.g. 1.0.0" } } ]
                             - type: ui-field
                               props: { label: Image with tag }
-                              children: [ { type: ui-input, props: { bind: image, placeholder: "{{ repo == '' ? 'ghcr.io/acme/api:1.0.0' : repo + ':1.0.0' }}" } } ]
-                    - { type: ui-switch, props: { label: Type the version and image myself, bind: manual } }
+                              children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].image", placeholder: "{{ order[cur] + ':1.0.0' }}" } } ]
+                    - { type: ui-switch, props: { label: Type the version and image myself, bind: "items[{{ order[cur] }}].manual" } }
 
             # ── 3. Details
             - type: ui-step
-              props: { value: details, label: Details, description: "{{ name == '' ? 'Name and category' : name + ' · ' + category }}", valid: "{{ name != '' }}" }
+              props: { value: details, label: Details, description: "{{ order.length == 0 || items[order[cur]].name == '' ? 'Name and category' : items[order[cur]].name + ' · ' + items[order[cur]].category }}", valid: "{{ order.length > 0 && items[order[cur]].name != '' }}" }
               children:
                 - type: stack
                   props: { gap: 14 }
@@ -326,28 +395,28 @@ root:
                       children:
                         - type: ui-field
                           props: { label: Name, description: "Lowercase letters, digits and dashes. It can't be changed later." }
-                          children: [ { type: ui-input, props: { bind: name, placeholder: "e.g. orders-api" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].name", placeholder: "e.g. orders-api" } } ]
                         - type: ui-field
                           props: { label: Category, description: "Which group of a workload it goes in by default." }
-                          children: [ { type: ui-select, props: { options: "{{ categoryOptions }}", bind: category } } ]
+                          children: [ { type: ui-select, props: { options: "{{ categoryOptions }}", bind: "items[{{ order[cur] }}].category" } } ]
                         - type: ui-field
                           props: { label: Display name }
-                          children: [ { type: ui-input, props: { bind: displayName, placeholder: "e.g. Orders API" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].displayName", placeholder: "e.g. Orders API" } } ]
                         - type: ui-field
                           props: { label: Description }
-                          children: [ { type: ui-input, props: { bind: description, placeholder: "What it does, in a line" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].description", placeholder: "What it does, in a line" } } ]
                         - type: ui-field
                           props: { label: Icon, description: "An https:// image address; the card's logo when picked from one." }
-                          children: [ { type: ui-input, props: { bind: icon, placeholder: "https://…/logo.png" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].icon", placeholder: "https://…/logo.png" } } ]
                         - type: ui-field
                           props: { label: Homepage }
-                          children: [ { type: ui-input, props: { bind: homepage, placeholder: "https://…" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].homepage", placeholder: "https://…" } } ]
                         - type: ui-field
                           props: { label: Owner }
-                          children: [ { type: ui-input, props: { bind: owner, placeholder: "e.g. team-orders" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].owner", placeholder: "e.g. team-orders" } } ]
                         - type: ui-field
                           props: { label: Tags, description: Comma separated }
-                          children: [ { type: ui-input, props: { bind: labels, placeholder: "e.g. http, orders" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].labels", placeholder: "e.g. http, orders" } } ]
 
             # ── 4. What it needs
             - type: ui-step
@@ -364,14 +433,14 @@ root:
                       children:
                         - type: ui-field
                           props: { label: Ports, description: "Container ports: PORT[:NAME][/udp]. Name the web one http so routes find it." }
-                          children: [ { type: ui-input, props: { bind: ports, placeholder: "e.g. 8080:http" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].ports", placeholder: "e.g. 8080:http" } } ]
                         - type: ui-field
                           props: { label: Env vars, description: "NAME (required) or NAME=DEFAULT (optional)." }
-                          children: [ { type: ui-input, props: { bind: env, placeholder: "e.g. LOG_LEVEL=info, DATABASE_URL" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].env", placeholder: "e.g. LOG_LEVEL=info, DATABASE_URL" } } ]
                         - type: ui-field
                           props: { label: Secret env vars, description: "Required secrets; each workload's are kept in the org's encrypted secrets file." }
-                          children: [ { type: ui-input, props: { bind: secretEnv, placeholder: "e.g. API_KEY" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].secretEnv", placeholder: "e.g. API_KEY" } } ]
                         - type: ui-field
                           props: { label: Depends on, description: "SERVICE[@CONSTRAINT]: added with it to workloads." }
-                          children: [ { type: ui-input, props: { bind: dependsOn, placeholder: "e.g. postgres@^16, valkey" } } ]
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].dependsOn", placeholder: "e.g. postgres@^16, valkey" } } ]
                     - { type: text, props: { value: "Healthchecks, volumes, buckets and queues: use Import with a registry file." }, attrs: { class: mut } }

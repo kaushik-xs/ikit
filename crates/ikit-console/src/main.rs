@@ -2865,37 +2865,113 @@ async fn registry_new_page(
 
 /// Adds a service with its first version (`ikit registry add`).
 async fn registry_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
-    let (org, name, category, mut version, mut image, icon) = (
-        s(&b, "org"),
-        s(&b, "name"),
-        s(&b, "category"),
-        s(&b, "version"),
-        s(&b, "image"),
-        s(&b, "icon"),
-    );
-    // A tag picked from the list: `<version> <image>`.
-    if let Some((v, i)) = s(&b, "tag").split_once(' ') {
-        (version, image) = (v.to_string(), i.to_string());
-    }
+    let org = s(&b, "org");
     if !name_ok(&org) {
         return bad("no such org");
     }
+    let (name, args) = match registry_add_args(&org, &b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    registry_job(
+        &app,
+        &b,
+        format!("Add {name} to the {org} registry"),
+        args,
+        org,
+        name,
+    )
+}
+
+/// Adds several services, each with its first version, one after another in one job
+/// (`ikit registry add` each): the Add a service wizard with more than one image picked.
+/// Every one is checked before any is added. Body: `{ org, items: [ … ] }`, each item as
+/// `registry_create`'s body.
+async fn registry_create_many(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let org = s(&b, "org");
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    let list = b["items"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        return bad("pick at least one image");
+    }
+    if list.len() > 50 {
+        return bad("add at most 50 services at once");
+    }
+    let mut adds: Vec<(String, Vec<String>)> = Vec::new();
+    for item in list.iter() {
+        let label = match s(item, "name") {
+            n if n.is_empty() => s(item, "repo"),
+            n => n,
+        };
+        match registry_add_args(&org, item) {
+            Ok((name, _)) if adds.iter().any(|(n, _)| *n == name) => {
+                return bad(format!("{name} is picked twice: give each service its own name"));
+            }
+            Ok(x) => adds.push(x),
+            Err(e) => return bad(format!("{label}: {e}")),
+        }
+    }
+    let steps: Vec<String> = adds.iter().map(|(n, _)| format!("Add {n}")).collect();
+    let refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let title = match adds.as_slice() {
+        [(name, _)] => format!("Add {name} to the {org} registry"),
+        _ => format!("Add {} services to the {org} registry", adds.len()),
+    };
+    let id = app.jobs.start(
+        request_key(&("registry-many", &b)),
+        &title,
+        "registry",
+        &refs,
+        move |ctx| async move {
+            for (name, args) in &adds {
+                ctx.step(&format!("Add {name}"));
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit(&refs).await?;
+            }
+            for (name, _) in &adds {
+                ctx.link(
+                    &format!("Open {name}"),
+                    format!("/registry/edit?org={org}&name={name}"),
+                );
+            }
+            ctx.link("Back to Services", format!("/registry?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+/// `ikit registry add`'s arguments for one service from the wizard's fields, and its name.
+fn registry_add_args(org: &str, b: &Json) -> Result<(String, Vec<String>), String> {
+    let (name, category, mut version, mut image, icon) = (
+        s(b, "name"),
+        s(b, "category"),
+        s(b, "version"),
+        s(b, "image"),
+        s(b, "icon"),
+    );
+    // A tag picked from the list: `<version> <image>`.
+    if let Some((v, i)) = s(b, "tag").split_once(' ') {
+        (version, image) = (v.to_string(), i.to_string());
+    }
     if !icon_ok(&icon) {
-        return bad("the icon must be an https:// image address");
+        return Err("the icon must be an https:// image address".into());
     }
     if !name_ok(&name) {
-        return bad("name it with letters, digits and dashes, e.g. orders-api");
+        return Err("name it with letters, digits and dashes, e.g. orders-api".into());
     }
     if !["app", "platform", "data"].contains(&category.as_str()) {
-        return bad("pick a category");
+        return Err("pick a category".into());
     }
     if !version_ok(&version) {
-        return bad("give a version such as 1.4.2");
+        return Err("give a version such as 1.4.2".into());
     }
     if !image_ok(&image) {
-        return bad("give an image such as ghcr.io/acme/orders-api:1.4.2");
+        return Err("give an image such as ghcr.io/acme/orders-api:1.4.2".into());
     }
-    let mut args: Vec<String> = ["--org", &org, "registry", "add", &name]
+    let mut args: Vec<String> = ["--org", org, "registry", "add", &name]
         .iter()
         .map(|x| x.to_string())
         .collect();
@@ -2913,29 +2989,21 @@ async fn registry_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         ("owner", "--owner"),
         ("homepage", "--homepage"),
     ] {
-        let v = s(&b, field);
+        let v = s(b, field);
         if !text_ok(&v) {
-            return bad(format!("{field} is too long or has line breaks"));
+            return Err(format!("{field} is too long or has line breaks"));
         }
         if !v.is_empty() {
             args.push(format!("{flag}={v}"));
         }
     }
-    match checked(&b, "tags", name_ok, "a tag") {
-        Ok(tags) => args.extend(tags.into_iter().map(|t| format!("--tag={t}"))),
-        Err(e) => return bad(e),
-    }
-    if let Err(e) = spec_flags(&b, &mut args) {
-        return bad(e);
-    }
-    registry_job(
-        &app,
-        &b,
-        format!("Add {name} to the {org} registry"),
-        args,
-        org,
-        name,
-    )
+    args.extend(
+        checked(b, "tags", name_ok, "a tag")?
+            .into_iter()
+            .map(|t| format!("--tag={t}")),
+    );
+    spec_flags(b, &mut args)?;
+    Ok((name, args))
 }
 
 async fn registry_edit_page(
@@ -3606,6 +3674,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/registry/new", get(registry_new_page))
         .route("/registry/edit", get(registry_edit_page))
         .route("/api/registry", post(registry_create))
+        .route("/api/registry/many", post(registry_create_many))
         .route("/api/catalog", get(catalog_api))
         .route("/api/catalog/tags", get(catalog_tags_api))
         .route("/api/registry/ghcr", get(registry_ghcr_api))
