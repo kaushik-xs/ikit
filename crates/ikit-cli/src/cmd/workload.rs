@@ -65,6 +65,28 @@ pub enum WorkloadCmd {
     Unlink { provider: String },
     /// Show which workloads the selected one links to, and which link to it.
     Links { name: Option<String> },
+    /// Save the selected workload as a stack: a folder `ikit up` deploys again, anywhere, on
+    /// the same versions. Every service is pinned (`core@1.4.2`); the folder holds the
+    /// recipe, those registry versions and the scripts its hooks run. Required secrets
+    /// become questions; optional values stay with each environment.
+    SaveStack {
+        /// The stack's name (a slug, e.g. orders-1-4).
+        name: String,
+        /// Folder to write [default: ./<name>].
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+        #[arg(long, default_value = "")]
+        description: String,
+        /// Also the workloads it links to (e.g. its platform workload), deployed first.
+        #[arg(long)]
+        with_links: bool,
+        /// Replace a stack already in the folder.
+        #[arg(long)]
+        replace: bool,
+        /// Show the stack without writing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
@@ -196,6 +218,46 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
                     println!("{consumer} does not link to {provider}.");
                 }
             }
+        }
+        WorkloadCmd::SaveStack {
+            name,
+            dir,
+            description,
+            with_links,
+            replace,
+            dry_run,
+        } => {
+            let wl = app.resolve_workload_name(ctx.wl.as_deref())?;
+            let stack = app
+                .stack_from_workload(&wl, &name, &description, with_links)
+                .await?;
+            let dir = dir.clone().unwrap_or_else(|| (&name).into());
+            let files = stack.files()?;
+            if !dry_run {
+                stack.write(&dir, replace)?;
+            }
+            if ctx.output == Output::Json {
+                return print_json(&serde_json::json!({
+                    "name": name,
+                    "dir": dir,
+                    "written": !dry_run,
+                    "files": files.iter().map(|(f, t)| serde_json::json!({ "file": f, "text": t })).collect::<Vec<_>>(),
+                    "skipped": stack.skipped,
+                }));
+            }
+            if dry_run {
+                println!("{}", files[0].1);
+            }
+            for s in &stack.skipped {
+                warn(format!("not in the stack: {s}"));
+            }
+            let verb = if dry_run { "Would write" } else { "Wrote" };
+            println!(
+                "{verb} {} ({} files). Deploy it with `ikit up {}`.",
+                dir.display(),
+                files.len(),
+                dir.display()
+            );
         }
         WorkloadCmd::Links { name } => {
             let name = app.resolve_workload_name(name.as_deref().or(ctx.wl.as_deref()))?;

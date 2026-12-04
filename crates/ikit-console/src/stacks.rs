@@ -509,6 +509,185 @@ pub fn start(jobs: &crate::jobs::Jobs, key: u64, stack: Stack, a: Answers) -> u6
     })
 }
 
+/// The Save as stack page: `wl` (else the org's first workload) written down as a stack
+/// (`ikit wl save-stack --dry-run`), its services and the versions they're pinned to.
+/// `links`: with the workloads it links to (default: when it has any).
+pub async fn save_page(
+    wanted: Option<&str>,
+    wl: Option<&str>,
+    links: Option<bool>,
+) -> Result<Json> {
+    let org = current_org(wanted).await;
+    let wls = json_or(&["--org", &org, "wl", "list"], json!([])).await;
+    let names: Vec<String> = wls
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w["name"].as_str().map(String::from))
+        .collect();
+    let wl = wl
+        .filter(|w| names.iter().any(|n| n == w))
+        .map(String::from)
+        .or_else(|| names.first().cloned())
+        .unwrap_or_default();
+    let mut d = json!({
+        "org": org,
+        "wl": wl,
+        "wlOptions": names.iter().map(|n| json!({ "value": n, "label": n })).collect::<Vec<_>>(),
+        "dir": dir().display().to_string(),
+        "existingCsv": format!(",{},", list().iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(",")),
+        "crumbs": [
+            { "label": "Workloads", "href": "/workloads" },
+            { "label": "Launch a stack", "href": format!("/stacks?org={org}") },
+            { "label": "Save as stack" },
+        ],
+    });
+    if wl.is_empty() {
+        return Ok(d);
+    }
+    let linked = json_or(&["--org", &org, "wl", "links", &wl], json!({})).await;
+    let links_to: Vec<String> = linked["links_to"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w.as_str().map(String::from))
+        .collect();
+    let with_links = links.unwrap_or(!links_to.is_empty()) && !links_to.is_empty();
+    // A name the folder can take: the workload's without its env, e.g. wl-acme-00001.
+    let name = wl
+        .split_once('-')
+        .map_or(wl.as_str(), |(_, rest)| rest)
+        .to_string();
+    let mut args = vec![
+        "--org",
+        org.as_str(),
+        "--wl",
+        wl.as_str(),
+        "wl",
+        "save-stack",
+        name.as_str(),
+        "--dry-run",
+    ];
+    if with_links {
+        args.push("--with-links");
+    }
+    let preview = match ikit::json(&args).await {
+        Ok(p) => p,
+        Err(e) => {
+            d["error"] = json!(e.to_string());
+            return Ok(d);
+        }
+    };
+    let files: Vec<Json> = preview["files"].as_array().cloned().unwrap_or_default();
+    let recipe = files
+        .iter()
+        .find(|f| f["file"] == "recipe.yaml")
+        .and_then(|f| f["text"].as_str())
+        .unwrap_or_default();
+    let head: RecipeHead = serde_yaml_ng::from_str(recipe)?;
+    let mut rows = Vec::new();
+    for w in &head.workloads {
+        for (group, services) in &w.groups {
+            for s in services {
+                let (service, version) = s.split_once('@').unwrap_or((s, ""));
+                rows.push(json!({
+                    "key": format!("{}/{service}", w.role),
+                    "role": w.role,
+                    "group": group,
+                    "service": service,
+                    "version": version,
+                }));
+            }
+        }
+    }
+    d["name"] = json!(name);
+    d["linksTo"] = json!(links_to.join(", "));
+    d["hasLinks"] = json!(!links_to.is_empty());
+    d["withLinks"] = json!(with_links);
+    d["rows"] = json!(rows);
+    d["asks"] = json!(
+        head.asks
+            .iter()
+            .map(|a| a.prompt.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    d["files"] = json!(files);
+    d["skipped"] = preview["skipped"].clone();
+    Ok(d)
+}
+
+/// What the Save as stack form sends.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveRequest {
+    pub org: String,
+    pub wl: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub with_links: bool,
+    #[serde(default)]
+    pub replace: bool,
+}
+
+/// Starts the save job (`ikit wl save-stack` into the stacks folder); its id.
+pub fn save_start(jobs: &crate::jobs::Jobs, key: u64, r: SaveRequest) -> Result<u64> {
+    if !ikit_core::is_slug(&r.name) {
+        bail!("name it with lowercase letters, digits and dashes, e.g. orders-1-4");
+    }
+    if r.description.len() > 200 || r.description.contains(['\n', '\r']) {
+        bail!("keep the description to one short line");
+    }
+    let target = dir().join(&r.name);
+    if target.join("recipe.yaml").exists() && !r.replace {
+        bail!(
+            "there's already a stack called {}: pick another name, or replace it",
+            r.name
+        );
+    }
+    let title = format!("Save {} as the stack {}", r.wl, r.name);
+    let step = format!("ikit wl save-stack {}", r.name);
+    Ok(jobs.start(
+        key,
+        &title,
+        "stack",
+        &[step.as_str()],
+        move |ctx| async move {
+            ctx.step(&format!("ikit wl save-stack {}", r.name));
+            let target = target.display().to_string();
+            let mut args = vec![
+                "--org",
+                r.org.as_str(),
+                "--wl",
+                r.wl.as_str(),
+                "wl",
+                "save-stack",
+                r.name.as_str(),
+                "--dir",
+                target.as_str(),
+            ];
+            let description = format!("--description={}", r.description);
+            if !r.description.is_empty() {
+                args.push(&description);
+            }
+            if r.with_links {
+                args.push("--with-links");
+            }
+            if r.replace {
+                args.push("--replace");
+            }
+            ctx.ikit(&args).await?;
+            ctx.fact("Stack", r.name.clone());
+            ctx.fact("Folder", target);
+            ctx.link("Launch it", format!("/stacks/{}?org={}", r.name, r.org));
+            ctx.link("All stacks", format!("/stacks?org={}", r.org));
+            Ok(())
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

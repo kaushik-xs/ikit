@@ -695,6 +695,17 @@ Show which workloads the selected one links to, and which link to it
 
 - `<NAME>`
 
+### `ikit wl save-stack`
+
+Save the selected workload as a stack: a folder `ikit up` deploys again, anywhere, on the same versions. Every service is pinned (`core@1.4.2`); the folder holds the recipe, those registry versions and the scripts its hooks run. Required secrets become questions; optional values stay with each environment
+
+- `<NAME>` The stack's name (a slug, e.g. orders-1-4)
+- `--dir` Folder to write [default: ./<name>]
+- `--description`
+- `--with-links` Also the workloads it links to (e.g. its platform workload), deployed first
+- `--replace` Replace a stack already in the folder
+- `--dry-run` Show the stack without writing it
+
 ## `ikit sg`
 
 Manage a workload's service groups (app, platform, data)

@@ -46,6 +46,7 @@ mod routes;
 mod scripts;
 pub mod secrets;
 mod services;
+mod stack_save;
 mod static_files;
 mod storage;
 mod targets;
@@ -109,6 +110,7 @@ pub use secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
 pub use services::{
     AddServicesReport, ServiceEdit, ServiceEdited, ServiceRequest, UnmetDependency,
 };
+pub use stack_save::SavedStack;
 pub use storage::{NewStorageRequest, ObjectEntry};
 pub use targets::ZtSsh;
 pub use up::{UpAnswers, UpHost, UpQuestion, UpQuestionKind, UpRun, UpSaved, load_recipe};

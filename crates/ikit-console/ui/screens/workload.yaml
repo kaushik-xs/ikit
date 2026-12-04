@@ -103,6 +103,7 @@ root:
                   children:
                     - { type: include, props: { name: menu-act, with: { label: Redeploy (force), action: redeploy } } }
                     - { type: include, props: { name: menu-act, with: { label: Run post-apply hooks, action: hooks } } }
+                    - { type: ui-menu-item, props: { label: Save as stack…, href: "{{ '/stacks/save?org=' + org + '&wl=' + wl.name }}" } }
                     - { type: ui-menu-separator }
                     - type: ui-menu-item
                       props: { label: Destroy or remove… , variant: destructive }

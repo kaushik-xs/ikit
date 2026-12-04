@@ -8,7 +8,11 @@ root:
   props: { gap: 20 }
   children:
     - { type: ui-breadcrumb, props: { items: [ { label: Workloads, href: /workloads }, { label: Launch a stack } ] } }
-    - { type: include, props: { name: head-text, with: { title: Launch a stack, text: "A whole environment from a predefined stack: its workloads, services, hooks and domains, set up and deployed in one job. The same as ikit up <stack> in a terminal." } } }
+    - type: element
+      style: { display: flex, gap: 12, align-items: flex-start, flex-wrap: wrap }
+      children:
+        - { type: element, style: { flex: 1, min-width: 280 }, children: [ { type: include, props: { name: head-text, with: { title: Launch a stack, text: "A whole environment from a predefined stack: its workloads, services, hooks and domains, set up and deployed in one job. The same as ikit up <stack> in a terminal." } } } ] }
+        - { type: ui-button, props: { label: Save a workload as a stack, variant: outline, href: "{{ '/stacks/save?org=' + org }}" } }
     - type: if
       props: { when: "{{ !stacks || stacks.length == 0 }}" }
       children:
@@ -33,4 +37,4 @@ root:
                     - { type: text, props: { value: "{{ s.guided ? 'Guided' : s.roles }}", tag: small }, style: { margin-left: auto, color: $color.muted } }
                 - { type: text, props: { value: "{{ s.description }}", tag: small } }
                 - { type: text, props: { value: "{{ s.sub }}", tag: small }, style: { color: $color.muted } }
-    - { type: text, props: { value: "{{ 'Stacks are the folders with a recipe.yaml in ' + dir + ' (IKIT_STACKS_DIR to change it). To add one, copy a folder there and edit its recipe.yaml; see docs/cli.md, ikit up.' }}", tag: small }, style: { color: $color.muted } }
+    - { type: text, props: { value: "{{ 'Stacks are the folders with a recipe.yaml in ' + dir + ' (IKIT_STACKS_DIR to change it). To add one, save a workload as a stack (its versions pinned), or copy a folder there and edit its recipe.yaml; see docs/cli.md, ikit up.' }}", tag: small }, style: { color: $color.muted } }

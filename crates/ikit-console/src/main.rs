@@ -515,6 +515,31 @@ async fn stack_check(AxJson(a): AxJson<stacks::Answers>) -> Response {
         .into_response()
 }
 
+/// Save as stack: a workload written down as a stack with pinned versions.
+async fn stack_save_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let links = q.get("links").map(|v| v == "1");
+    let d = stacks::save_page(
+        q.get("org").map(String::as_str),
+        q.get("wl").map(String::as_str),
+        links,
+    )
+    .await;
+    page(&app, "stack-save", "workloads", "Save as stack", d).await
+}
+
+async fn stack_save(State(app): State<Shared>, AxJson(r): AxJson<stacks::SaveRequest>) -> Response {
+    if !name_ok(&r.org) || !name_ok(&r.wl) {
+        return bad("pick a workload");
+    }
+    match stacks::save_start(&app.jobs, request_key(&("stack-save", &r)), r) {
+        Ok(id) => started(id),
+        Err(e) => bad(e),
+    }
+}
+
 async fn stack_launch(State(app): State<Shared>, AxJson(a): AxJson<stacks::Answers>) -> Response {
     let Some(stack) = stacks::get(&a.stack) else {
         return bad(format!("no stack `{}`", a.stack));
@@ -3955,6 +3980,8 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/secrets", post(secret_set))
         .route("/new", get(new_page))
         .route("/stacks", get(stacks_page))
+        .route("/stacks/save", get(stack_save_page))
+        .route("/api/stacks/save", post(stack_save))
         .route("/stacks/{id}", get(stack_page))
         .route("/api/stacks/check", post(stack_check))
         .route("/api/stacks/launch", post(stack_launch))

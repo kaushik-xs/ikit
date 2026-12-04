@@ -136,7 +136,9 @@ impl Command {
                 | WorkloadCmd::Show { .. }
                 | WorkloadCmd::Runs { .. }
                 | WorkloadCmd::Use { .. }
-                | WorkloadCmd::Links { .. } => Read,
+                | WorkloadCmd::Links { .. }
+                // Writes a folder, not the org.
+                | WorkloadCmd::SaveStack { .. } => Read,
                 WorkloadCmd::Create { .. }
                 | WorkloadCmd::Rm { .. }
                 | WorkloadCmd::Link { .. }

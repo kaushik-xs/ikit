@@ -1,0 +1,119 @@
+# Save as stack (src/stacks.rs save_page): a workload, and the workloads it links to,
+# written down as a stack in the stacks folder with every service pinned to the version it
+# runs (`ikit wl save-stack`). Launch a stack then deploys the same versions in any
+# environment; optional values stay per environment, required secrets are asked for.
+# Data: org, wl, wlOptions, dir, existingCsv (stack names: ,a,b,), crumbs, and for a workload: name
+# (suggested), hasLinks, linksTo, withLinks, rows [{ key, role, group, service, version }],
+# asks (prompts, comma joined), files [{ file, text }], skipped [text], error.
+version: 1
+state:
+  sWl: "{{ wl }}"
+  sName: "{{ name ? name : '' }}"
+  sDesc: ""
+  replace: false
+  links: "{{ withLinks == true }}"
+  resp: null
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - { type: include, props: { name: head-text, with: { title: Save as stack, text: "Write a workload down as a stack, every service pinned to the version it runs now. Launch it in any environment to get exactly these versions; each environment keeps its own values." } } }
+    - type: if
+      props: { when: "{{ wlOptions.length == 0 }}" }
+      children:
+        - type: ui-card
+          children:
+            - { type: ui-empty, props: { illustration: no-data, title: No workloads yet, description: "Create a workload first; then save it as a stack." } }
+    - type: if
+      props: { when: "{{ error }}" }
+      children:
+        - { type: ui-alert, props: { variant: destructive, title: "Couldn't read the workload", description: "{{ error }}" } }
+    - type: if
+      props: { when: "{{ wlOptions.length > 0 }}" }
+      children:
+        - type: element
+          style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: ui-card
+                  props: { title: From }
+                  children:
+                    - type: stack
+                      props: { gap: 14 }
+                      children:
+                        - type: ui-field
+                          props: { label: Workload, description: "The services it runs, at the versions it runs them." }
+                          children:
+                            - type: ui-select
+                              props: { options: "{{ wlOptions }}", bind: sWl }
+                              attrs: { aria-label: Workload }
+                              on:
+                                change:
+                                  - { action: navigate, url: "{{ '/stacks/save?org=' + org + '&wl=' + sWl }}" }
+                        - type: if
+                          props: { when: "{{ hasLinks }}" }
+                          children:
+                            - type: ui-switch
+                              props: { label: "{{ 'With the workloads it links to (' + linksTo + '), deployed first' }}", bind: links }
+                              on:
+                                change:
+                                  - { action: navigate, url: "{{ '/stacks/save?org=' + org + '&wl=' + wl + '&links=' + (links ? '1' : '0') }}" }
+                - type: if
+                  props: { when: "{{ rows }}" }
+                  children:
+                    - type: ui-data-table
+                      props: { rows: "{{ rows }}", rowKey: key, pageSize: 100, title: Pinned versions, emptyText: "It runs no services yet." }
+                      children:
+                        - { type: ui-data-table-column, props: { field: role, label: Role, filter: select } }
+                        - { type: ui-data-table-column, props: { field: group, label: Group, filter: select } }
+                        - { type: ui-data-table-column, props: { field: service, label: Service } }
+                        - type: ui-data-table-column
+                          props: { field: version, label: Pinned to }
+                          children: [ { type: ui-badge, props: { text: "{{ row.version }}", variant: outline } } ]
+                - type: if
+                  props: { when: "{{ skipped && skipped.length > 0 }}" }
+                  children:
+                    - type: ui-alert
+                      props: { variant: warning, title: Left out of the stack, description: "{{ join(skipped, '; ') }}" }
+                - type: if
+                  props: { when: "{{ files }}" }
+                  children:
+                    - type: ui-card
+                      props: { title: What gets written, description: "{{ 'A folder in ' + dir + ': the recipe, these registry versions (so another org has them) and the scripts its hooks run.' }}" }
+                      children:
+                        - type: stack
+                          props: { gap: 12 }
+                          children:
+                            - type: list
+                              props: { items: "{{ files }}", as: f }
+                              children:
+                                - { type: ui-code-block, props: { code: "{{ f.text }}", language: "{{ f.file == 'recipe.yaml' || f.file == 'registry.yaml' ? 'yaml' : 'text' }}", title: "{{ f.file }}" } }
+            - type: ui-card
+              props: { title: Save }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: ui-field
+                      props: { label: Stack name, description: "Lowercase letters, digits and dashes, e.g. orders-1-4. It becomes the folder name.", error: "{{ sName != '' && replace(existingCsv, ',' + lower(trim(sName)) + ',', '') != existingCsv && !replace ? 'There is a stack with this name: pick another, or replace it.' : '' }}" }
+                      children: [ { type: ui-input, props: { bind: sName, placeholder: orders-1-4 } } ]
+                    - type: ui-field
+                      props: { label: Description, description: Optional }
+                      children: [ { type: ui-input, props: { bind: sDesc, placeholder: "{{ 'Saved from ' + wl }}" } } ]
+                    - { type: ui-switch, props: { label: Replace a stack with this name, bind: replace } }
+                    - type: ui-description-list
+                      props: { divided: true }
+                      children:
+                        - { type: ui-description-item, props: { label: Services, value: "{{ rows ? rows.length : 0 }}" } }
+                        - { type: ui-description-item, props: { label: Asked when launched, value: "{{ asks != '' ? asks : 'Nothing: it has no secrets to give' }}" } }
+                        - { type: ui-description-item, props: { label: Folder, value: "{{ dir + '/' + (sName != '' ? lower(trim(sName)) : '<name>') }}" } }
+                    - type: ui-button
+                      props: { label: Save as stack, disabled: "{{ trim(sName) == '' || !rows || rows.length == 0 }}" }
+                      style: { width: 100% }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/stacks/save, body: { org: "{{ org }}", wl: "{{ wl }}", name: "{{ lower(trim(sName)) }}", description: "{{ trim(sDesc) }}", withLinks: "{{ withLinks == true }}", replace: "{{ replace }}" }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

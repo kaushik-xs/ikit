@@ -24,23 +24,23 @@ pub struct Recipe {
     #[serde(default)]
     pub description: String,
     /// A `registry.yaml` to merge into the org's registry, relative to the recipe.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<String>,
     /// Library scripts to add, relative to the recipe.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<String>,
     /// Private image registries the targets must be able to pull from.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub logins: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<Ask>,
     /// Key pairs ikit makes once per env and keeps.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generate: Vec<Generated>,
     /// In deploy order.
     pub workloads: Vec<RecipeWorkload>,
     /// Requests made after the deploy to prove it works.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<Check>,
 }
 
@@ -71,17 +71,17 @@ pub struct Ask {
     #[serde(default)]
     pub scope: AskScope,
     /// Used without asking; change it with `--set`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
     /// Domains: the role whose host it points to.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     /// Domains: the word that stands for it in a name, e.g. `ui` in `qa-ui.acme.dev`; used
     /// to suggest the others once one is known.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// Secrets: `service.VAR`s that may already hold it in one of the org's workloads.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reuse: Vec<String>,
 }
 
@@ -108,11 +108,11 @@ pub struct RecipeWorkload {
     pub role: String,
     pub groups: BTreeMap<Category, Vec<String>>,
     /// `service -> VAR -> value`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, BTreeMap<String, String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<RecipeHook>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<RecipeRoute>,
 }
 
@@ -122,7 +122,7 @@ pub struct RecipeHook {
     pub name: String,
     pub script: String,
     pub phase: HookPhase,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
 }
 
@@ -132,9 +132,9 @@ pub struct RecipeRoute {
     pub service: String,
     pub host: String,
     /// Passed on to the service, not stripped.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
 }
 

@@ -1,0 +1,23 @@
+{
+  "org": "acme",
+  "wl": "dev-wl-acme-00001",
+  "wlOptions": [{ "value": "dev-wl-acme-00001", "label": "dev-wl-acme-00001" }],
+  "dir": "/srv/ikit/deploy",
+  "existingCsv": ",regere,regere-app,",
+  "crumbs": [{ "label": "Workloads", "href": "/workloads" }, { "label": "Launch a stack", "href": "/stacks?org=acme" }, { "label": "Save as stack" }],
+  "name": "wl-acme-00001",
+  "hasLinks": true,
+  "linksTo": "dev-wl-acme-00002",
+  "withLinks": true,
+  "rows": [
+    { "key": "platform/postgres", "role": "platform", "group": "data", "service": "postgres", "version": "18.4.0+spec.1" },
+    { "key": "app/orders", "role": "app", "group": "app", "service": "orders", "version": "1.4.2" }
+  ],
+  "asks": "orders DB_PASSWORD",
+  "files": [
+    { "file": "recipe.yaml", "text": "name: wl-acme-00001\nworkloads:\n- role: app\n  groups:\n    app: [orders@1.4.2]\n" },
+    { "file": "scripts/create-service-dbs.sh", "text": "#!/bin/sh\necho ok\n" }
+  ],
+  "skipped": ["dev-wl-acme-00001: core2 (an instance of core: stacks run each service once)"],
+  "error": null
+}
