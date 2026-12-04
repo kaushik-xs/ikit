@@ -550,6 +550,17 @@ impl App {
                         continue;
                     }
                     let result = self.run_script_hook(wl, hook, action, phase, run_id).await;
+                    if let Ok(Some(why)) = &result {
+                        out.push(HookOutcome {
+                            hook: hook.name.clone(),
+                            phase,
+                            step,
+                            reason: None,
+                            warning: Some(format!("skipped: {why}")),
+                        });
+                        continue;
+                    }
+                    let result = result.map(|_| ());
                     out.extend(self.finish_step(hook, phase, run_id, &step, result).await?);
                 }
             }

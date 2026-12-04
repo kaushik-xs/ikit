@@ -382,6 +382,26 @@ pub struct ScriptSpec {
     /// gives it a row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach: Option<ScriptAttach>,
+    /// A shell snippet run where the script runs, with its env: exit 0 means the work is
+    /// already done, so a run or hook skips (`check:` in its header).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    /// Safe to run again (the default). `false`: once it has succeeded on a workload, hooks
+    /// skip it and a run needs `--force`.
+    #[serde(default = "yes_idempotent", skip_serializing_if = "is_true")]
+    pub idempotent: bool,
+    /// The script honours `IKIT_DRY_RUN=1`: it then says what it would do and changes
+    /// nothing, so a dry run runs it that way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+}
+
+fn yes_idempotent() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// Where a script attaches itself: the hook's name and the phase it runs in.
@@ -408,6 +428,9 @@ impl Default for ScriptSpec {
             database: None,
             transaction: false,
             attach: None,
+            check: None,
+            idempotent: true,
+            dry_run: false,
         }
     }
 }

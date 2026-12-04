@@ -21,6 +21,10 @@
 //! `attach: { hook: service-dbs, phase: post-data }` makes ikit add the script as that
 //! hook to every workload that needs it (see `auto_hooks`).
 //!
+//! Idempotency: `check: <shell>` (exit 0 = already done, so a run or hook skips),
+//! `idempotent: false` (once it succeeded on a workload, hooks skip it and a run needs
+//! `--force`) and `dry_run: true` (it honours `IKIT_DRY_RUN=1`: says what it would do).
+//!
 //! ```sql
 //! -- ikit:
 //! --   name: grant-readonly
@@ -52,6 +56,9 @@ pub(crate) struct Header {
     pub database: Option<String>,
     pub transaction: Option<bool>,
     pub attach: Option<ScriptAttach>,
+    pub check: Option<String>,
+    pub idempotent: Option<bool>,
+    pub dry_run: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +84,12 @@ struct RawHeader {
     transaction: Option<bool>,
     /// `{ hook, phase }`: attach to every workload that needs it.
     attach: Option<ScriptAttach>,
+    /// A shell snippet: exit 0 means already done, so the run skips.
+    check: Option<String>,
+    /// `false`: not safe to run twice.
+    idempotent: Option<bool>,
+    /// The script honours `IKIT_DRY_RUN=1`.
+    dry_run: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +170,9 @@ pub(crate) fn parse(body: &str) -> Result<Option<Header>, String> {
         database: raw.database,
         transaction: raw.transaction,
         attach: raw.attach,
+        check: raw.check,
+        idempotent: raw.idempotent,
+        dry_run: raw.dry_run,
     }))
 }
 
@@ -262,6 +278,20 @@ set -euo pipefail
         assert_eq!(csv.header, DEFAULT_CSV_HEADER);
         assert_eq!(csv.services, Some(Category::App));
         assert!(csv.arg);
+    }
+
+    #[test]
+    fn parses_idempotency() {
+        let h = parse("#!/bin/sh\n# ikit:\n#   check: test -f /done\n#   idempotent: false\n#   dry_run: true\necho\n")
+            .unwrap()
+            .unwrap();
+        assert_eq!(h.check.as_deref(), Some("test -f /done"));
+        assert_eq!((h.idempotent, h.dry_run), (Some(false), Some(true)));
+        let none = parse("# ikit:\n#   name: x\n").unwrap().unwrap();
+        assert_eq!(
+            (none.check, none.idempotent, none.dry_run),
+            (None, None, None)
+        );
     }
 
     #[test]

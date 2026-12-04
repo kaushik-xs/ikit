@@ -89,9 +89,14 @@ pub enum ScriptCmd {
         /// Seconds before the script is stopped (default: its header's, or 600).
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
-        /// Only show what it would run with.
+        /// Only show what it would run with, whether its `check:` says it's already done,
+        /// and what it would do (scripts that honour IKIT_DRY_RUN=1).
         #[arg(long)]
         dry_run: bool,
+        /// Run even when its `check:` says it's done, or it isn't safe to run twice and
+        /// already succeeded on the workload.
+        #[arg(long)]
+        force: bool,
         #[arg(long, short)]
         yes: bool,
         /// Arguments passed to the script, after `--`.
@@ -153,6 +158,15 @@ fn print_preview(p: &ScriptPreview) {
         }
         println!("{head}):");
         for line in &input.lines {
+            println!("  {line}");
+        }
+    }
+    if let Some(why) = &p.already_done {
+        println!("Already done: {why}. A run skips it (--force runs it anyway).");
+    }
+    if let Some(would) = &p.would {
+        println!("What it would do (dry run):");
+        for line in would.lines() {
             println!("  {line}");
         }
     }
@@ -340,6 +354,7 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
             database,
             timeout,
             dry_run,
+            force,
             yes,
             args,
         } => {
@@ -361,6 +376,7 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
                 timeout: timeout.map(Duration::from_secs),
                 expected_checksum: None,
                 database,
+                force,
             };
             let preview = app.script_preview(&req).await?;
             if dry_run {
@@ -400,10 +416,16 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
                 bail!("script {} {why} (run {})", report.script, report.run_id);
             }
             if ctx.output == Output::Table {
-                println!(
-                    "Script {} finished on {} (run {}).",
-                    report.script, report.workload, report.run_id
-                );
+                match &report.skipped {
+                    Some(why) => println!(
+                        "Script {} skipped on {} (run {}): {why}.",
+                        report.script, report.workload, report.run_id
+                    ),
+                    None => println!(
+                        "Script {} finished on {} (run {}).",
+                        report.script, report.workload, report.run_id
+                    ),
+                }
             }
         }
         ScriptCmd::History { name, limit } => {

@@ -76,6 +76,9 @@ pub struct ScriptRunRequest {
     pub expected_checksum: Option<String>,
     /// SQL scripts: the database to run in, instead of the script's own.
     pub database: Option<String>,
+    /// Run even when its `check:` says it's done, or it isn't safe to run twice and already
+    /// succeeded on the workload.
+    pub force: bool,
 }
 
 /// What a run would do, with secrets masked.
@@ -95,6 +98,12 @@ pub struct ScriptPreview {
     pub input: Option<InputPreview>,
     pub command: String,
     pub timeout_secs: u64,
+    /// Why a run would skip (its check passed, or it ran once and isn't safe to rerun).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub already_done: Option<String>,
+    /// What it says it would do, for a script that honours `IKIT_DRY_RUN=1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub would: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,6 +119,9 @@ pub struct ScriptReport {
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
+    /// Why it didn't run, when it was already done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 /// Everything resolved for one execution.
@@ -302,6 +314,9 @@ impl App {
             database: header.database,
             transaction: header.transaction.unwrap_or(false),
             attach: header.attach,
+            check: header.check,
+            idempotent: header.idempotent.unwrap_or(true),
+            dry_run: header.dry_run.unwrap_or(false),
         };
         validate_spec(&spec)?;
         validate_kind(&spec, interpreter, &runs_on)?;
@@ -601,6 +616,8 @@ impl App {
                 input: input_preview,
                 command: engine::command_line(&payload),
                 timeout_secs,
+                already_done: None,
+                would: None,
             },
             env,
             input,
@@ -669,6 +686,55 @@ impl App {
         }
     }
 
+    /// Why `script` needn't run on the workload now, if it needn't: its `check:` passed
+    /// (run where the script runs, with its env), or it isn't safe to run twice and already
+    /// succeeded there.
+    async fn already_done(
+        &self,
+        script: &Script,
+        ctx: &Ctx,
+        prepared: &Prepared,
+    ) -> Result<Option<String>> {
+        let wl = &ctx.primary.wl;
+        if !script.spec.idempotent {
+            let past = self
+                .script_history(Some(&script.name), Some(&wl.name), 50)
+                .await?;
+            if let Some(r) = past.iter().find(|r| r.result == RunResult::Ok) {
+                return Ok(Some(format!(
+                    "it isn't safe to run twice and already succeeded on {} ({}); --force runs it anyway",
+                    wl.name,
+                    r.ran_at.format("%Y-%m-%d %H:%M")
+                )));
+            }
+        }
+        let Some(check) = &script.spec.check else {
+            return Ok(None);
+        };
+        // A service the script runs in that isn't up yet: nothing is done there.
+        if matches!(script.runs_on, RunsOn::Service(_)) && wl.status != WorkloadStatus::Applied {
+            return Ok(None);
+        }
+        let probe = Script {
+            body: format!("#!/bin/sh\n{check}\n"),
+            interpreter: Interpreter::Sh,
+            ..script.clone()
+        };
+        let p = Prepared {
+            preview: prepared.preview.clone(),
+            env: prepared.env.clone(),
+            input: prepared.input.clone(),
+            input_arg: prepared.input_arg,
+            args: Vec::new(),
+            timeout: prepared.timeout.min(Duration::from_secs(60)),
+            sql: None,
+        };
+        let out = self.execute(&probe, ctx, &p).await?;
+        Ok(out
+            .success()
+            .then(|| "its check passed: already done".to_owned()))
+    }
+
     /// What `script_run` would do, without running anything.
     pub async fn script_preview(&self, req: &ScriptRunRequest) -> Result<ScriptPreview> {
         let script = self.script_show(&req.script).await?;
@@ -681,7 +747,7 @@ impl App {
         }
         let ctx = self.script_ctx(wl, req.from.as_deref(), None, None).await?;
         let overrides = parse_overrides(&req.params)?;
-        Ok(self
+        let mut prepared = self
             .prepare(
                 &script,
                 &ctx,
@@ -691,8 +757,24 @@ impl App {
                 req.timeout,
                 req.database.as_deref(),
             )
-            .await?
-            .preview)
+            .await?;
+        prepared.preview.already_done = self.already_done(&script, &ctx, &prepared).await?;
+        // A script that honours IKIT_DRY_RUN=1 says what it would do, changing nothing.
+        if script.spec.dry_run
+            && (!matches!(script.runs_on, RunsOn::Service(_))
+                || ctx.primary.wl.status == WorkloadStatus::Applied)
+        {
+            prepared
+                .env
+                .push(("IKIT_DRY_RUN".to_owned(), "1".to_owned()));
+            let out = self.execute(&script, &ctx, &prepared).await?;
+            let mut said = out.stdout.clone();
+            if !out.success() {
+                said.push_str(&format!("\n(the dry run failed: {})", out.failure_detail()));
+            }
+            prepared.preview.would = Some(said);
+        }
+        Ok(prepared.preview)
     }
 
     /// Runs a script against a workload, recorded as a run of that workload (which is
@@ -750,11 +832,23 @@ impl App {
                         req.database.as_deref(),
                     )
                     .await?;
+                if !req.force
+                    && let Some(why) = self.already_done(&script, &ctx, &prepared).await?
+                {
+                    let out = ExecOutput {
+                        code: Some(0),
+                        stdout: format!("skipped: {why}\n"),
+                        stderr: String::new(),
+                        timed_out: false,
+                        raw_stdout: Vec::new(),
+                    };
+                    return Ok::<_, AppError>((prepared, out, Some(why)));
+                }
                 let out = self.execute(&script, &ctx, &prepared).await?;
-                Ok::<_, AppError>((prepared, out))
+                Ok::<_, AppError>((prepared, out, None))
             }
             .await;
-            let (prepared, out) = match outcome {
+            let (prepared, out, skipped) = match outcome {
                 Ok(v) => v,
                 Err(e) => {
                     self.store
@@ -806,6 +900,7 @@ impl App {
                 timed_out: out.timed_out,
                 stdout: out.stdout,
                 stderr: out.stderr,
+                skipped,
             })
         }
         .await;
@@ -837,7 +932,7 @@ impl App {
         action: &ScriptAction,
         phase: HookPhase,
         run_id: Option<i64>,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<Option<String>, String> {
         let script = self
             .store
             .scripts()
@@ -864,10 +959,18 @@ impl App {
             let prepared = self
                 .prepare(&script, &ctx, &overrides, None, &[], None, None)
                 .await?;
+            if let Some(why) = self.already_done(&script, &ctx, &prepared).await? {
+                return Ok::<_, AppError>(Err(why));
+            }
             let out = self.execute(&script, &ctx, &prepared).await?;
-            Ok::<_, AppError>((prepared, out))
+            Ok::<_, AppError>(Ok((prepared, out)))
         }
         .await;
+        let run = match run {
+            Ok(Err(why)) => return Ok(Some(why)),
+            Ok(Ok(v)) => Ok(v),
+            Err(e) => Err(e),
+        };
         match run {
             Err(e) => {
                 let e = e.to_string();
@@ -881,7 +984,7 @@ impl App {
                 let detail = error.clone().unwrap_or_default();
                 self.record_hook_execution(&script, wl, hook, run_id, &params, Some(&out), &detail)
                     .await?;
-                error.map_or(Ok(()), Err)
+                error.map_or(Ok(None), Err)
             }
         }
     }

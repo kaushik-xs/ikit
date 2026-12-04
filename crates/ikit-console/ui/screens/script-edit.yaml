@@ -143,7 +143,7 @@ root:
               props: { when: "{{ !isNew && workloads.length > 0 }}" }
               children:
                 - type: ui-card
-                  props: { title: Try it, description: "Shows what it would run with: values resolved, secrets hidden. Nothing runs." }
+                  props: { title: Try it, description: "A dry run: the values it runs with (secrets hidden), whether its check says it's already done, and what it would do when it supports IKIT_DRY_RUN. Nothing changes." }
                   children:
                     - type: stack
                       props: { gap: 10 }
@@ -169,3 +169,6 @@ root:
                     - { type: include, props: { name: doc-line, with: { t: "params: NAME: service.<svc>.env.<KEY>, .host, .container or .internal_url; { from: …, default: … }; { value: … }" } } }
                     - { type: include, props: { name: doc-line, with: { t: "input: csv: columns: [...] builds a CSV from the services' env, passed as the first argument" } } }
                     - { type: include, props: { name: doc-line, with: { t: "timeout: seconds (default 600). Secrets reach it through env vars, never a command line." } } }
+                    - { type: include, props: { name: doc-line, with: { t: "check: a shell line run where the script runs, with its env; exit 0 means already done, so runs and hooks skip it" } } }
+                    - { type: include, props: { name: doc-line, with: { t: "idempotent: false when it isn't safe to run twice: once it succeeded on a workload, hooks skip it and a run needs force" } } }
+                    - { type: include, props: { name: doc-line, with: { t: "dry_run: true when it honours IKIT_DRY_RUN=1, saying what it would do and changing nothing; dry runs then run it that way" } } }

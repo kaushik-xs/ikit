@@ -994,7 +994,8 @@ Run a script against the selected workload (or --to), after showing what it will
 - `--csv` Use this CSV file instead of the rows built from the services
 - `--database` SQL scripts: the database to run in (default: the script's, else the service's)
 - `--timeout` Seconds before the script is stopped (default: its header's, or 600)
-- `--dry-run` Only show what it would run with
+- `--dry-run` Only show what it would run with, whether its `check:` says it's already done, and what it would do (scripts that honour IKIT_DRY_RUN=1)
+- `--force` Run even when its `check:` says it's done, or it isn't safe to run twice and already succeeded on the workload
 - `-y`, `--yes`
 - `<ARGS>` Arguments passed to the script, after `--`
 

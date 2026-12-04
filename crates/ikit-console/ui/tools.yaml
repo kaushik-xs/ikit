@@ -315,7 +315,7 @@ sections:
         title: "Run {row}"
         steps:
           - { label: What it runs with, args: ["--wl={on}", script, run, "{row}", "--from={from}", "--param*={params}", "--database={database}", "--timeout={timeout}", --dry-run, "--", "{args*}"] }
-          - { label: Run, args: ["--wl={on}", script, run, "{row}", "--from={from}", "--param*={params}", "--database={database}", "--timeout={timeout}", -y, "--", "{args*}"], unless: dry }
+          - { label: Run, args: ["--wl={on}", script, run, "{row}", "--from={from}", "--param*={params}", "--database={database}", "--timeout={timeout}", "--force?{force}", -y, "--", "{args*}"], unless: dry }
         inputs:
           - { name: on, label: Against workload, kind: select, source: workloads, required: true }
           - { name: from, label: Reading "from." values of, kind: select, source: workloads }
@@ -323,7 +323,8 @@ sections:
           - { name: database, label: Database (SQL) }
           - { name: timeout, label: Timeout (seconds), kind: number }
           - { name: args, label: Arguments, kind: lines }
-          - { name: dry, label: Only show what it would run with, kind: switch }
+          - { name: dry, label: "Dry run: what it runs with, whether it's already done, what it would do", kind: switch }
+          - { name: force, label: "Run even when it's already done (its check passed, or it isn't safe to rerun and already ran)", kind: switch }
       - { id: show, label: Show, row: true, args: [script, show, "{row}", --body] }
       - { id: runs, label: History, row: true, args: [script, history, "{row}", "--limit={limit}"], inputs: [{ name: limit, label: Runs, kind: number, default: "20" }] }
       - { id: rm, label: Remove…, row: true, danger: true, typed: row, args: [script, rm, "{row}", -y] }
