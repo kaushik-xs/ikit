@@ -1027,7 +1027,14 @@ impl App {
             None => Vec::new(),
         };
         let mut add: BTreeMap<Category, Vec<ServiceRequest>> = BTreeMap::new();
-        for (group, service) in Recipe::services(w) {
+        for (group, service, pin) in Recipe::pinned(w) {
+            let constraint: Option<VersionConstraint> =
+                match pin {
+                    Some(v) => Some(v.parse().map_err(|e| {
+                        AppError::Invalid(format!("{}: {service}@{v}: {e}", w.role))
+                    })?),
+                    None => None,
+                };
             let mut wanted = BTreeMap::new();
             for (var, template) in w.env.get(service).into_iter().flatten() {
                 if let Some(v) = self.up_ready(template, values, run.dry).await? {
@@ -1038,7 +1045,7 @@ impl App {
                 add.entry(group).or_default().push(ServiceRequest {
                     name: None,
                     registry: service.to_owned(),
-                    constraint: VersionConstraint::Latest,
+                    constraint: constraint.unwrap_or(VersionConstraint::Latest),
                     group,
                     env: wanted,
                     backends: Vec::new(),
@@ -1046,6 +1053,19 @@ impl App {
                 continue;
             };
             let wl = workload.expect("it has services");
+            // A pinned service moves to its pin when the workload runs another version.
+            if let Some(c) = constraint
+                && (s.constraint != c || !c.matches(&s.version))
+                && run.change(format!(
+                    "{}: pin {service} to {} (now {} on {})",
+                    w.role,
+                    pin.unwrap_or_default(),
+                    s.version,
+                    s.constraint
+                ))
+            {
+                self.service_upgrade(wl, service, Some(c)).await?;
+            }
             let mut set = BTreeMap::new();
             for (var, v) in wanted {
                 if self.up_current(wl, s, &var).await?.as_deref() != Some(v.as_str()) {

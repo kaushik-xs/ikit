@@ -54,6 +54,25 @@ fn parse_text(text: &str) -> Result<Vec<(String, String)>, String> {
     }
 }
 
+/// `ikit registry add` flags for a pasted `.env`: the org-wide defaults every environment
+/// starts from. A value becomes the default; an empty one, or one whose name reads like a
+/// secret, is asked for per environment, and a secret's value is never kept in the registry.
+/// Names in `declared` (typed in the other fields) are left to those.
+pub fn dotenv_add_flags(text: &str, declared: &BTreeSet<String>) -> Result<Vec<String>, String> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(parse_text(text)?
+        .into_iter()
+        .filter(|(n, _)| !declared.contains(n))
+        .map(|(n, v)| match v.as_str() {
+            _ if dotenv::looks_secret(&n) => format!("--secret-env={n}"),
+            "" => format!("--env={n}"),
+            _ => format!("--env={n}={v}"),
+        })
+        .collect())
+}
+
 /// Names from a comma or newline separated list, each a valid env var name.
 fn name_list(b: &Json, k: &str) -> Result<BTreeSet<String>, String> {
     let mut out = BTreeSet::new();

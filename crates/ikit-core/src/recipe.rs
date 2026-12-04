@@ -205,10 +205,20 @@ impl Recipe {
         self.asks.iter().find(|a| a.name == name)
     }
 
+    /// Each service's group and registry name; a pinned entry (`core@1.4.2`) without its version.
     pub fn services(w: &RecipeWorkload) -> impl Iterator<Item = (Category, &str)> {
-        w.groups
-            .iter()
-            .flat_map(|(g, s)| s.iter().map(|s| (*g, s.as_str())))
+        Self::pinned(w).map(|(g, s, _)| (g, s))
+    }
+
+    /// [`Recipe::services`] with each entry's version: `core@1.4.2` (or `core@^1.4`) runs that
+    /// version, so a stack deploys the same versions every time; plain `core` takes the newest.
+    pub fn pinned(w: &RecipeWorkload) -> impl Iterator<Item = (Category, &str, Option<&str>)> {
+        w.groups.iter().flat_map(|(g, s)| {
+            s.iter().map(|s| match s.split_once('@') {
+                Some((name, v)) => (*g, name, Some(v)),
+                None => (*g, s.as_str(), None),
+            })
+        })
     }
 
     /// Services that only `role` runs: what an existing workload of that role is known by.
@@ -261,6 +271,16 @@ impl Recipe {
         for w in &self.workloads {
             if !crate::is_slug(&w.role) || roles.contains(&w.role.as_str()) {
                 return Err(format!("role `{}` is listed twice or not a slug", w.role));
+            }
+            for (_, s, v) in Self::pinned(w) {
+                if let Some(v) = v
+                    && v.parse::<crate::VersionConstraint>().is_err()
+                {
+                    return Err(format!(
+                        "role `{}`: `{s}@{v}`: give a version such as {s}@1.4.2",
+                        w.role
+                    ));
+                }
             }
             // Values may read roles before this one, and none of its own.
             let services: BTreeSet<&str> = Self::services(w).map(|(_, s)| s).collect();
@@ -372,6 +392,16 @@ checks: [{name: UI, url: '{{scheme}}://{{ui}}/', expect: [200]}]
             }
         }
         assert!(seen >= 2, "expected deploy/regere and deploy/regere-app");
+    }
+
+    #[test]
+    fn services_can_be_pinned_to_a_version() {
+        let r = Recipe::parse(&OK.replace("app: [web]", "app: [web@1.4.2]")).unwrap();
+        let app = &r.workloads[1];
+        assert!(Recipe::services(app).any(|(_, s)| s == "web"), "bare name");
+        assert!(Recipe::pinned(app).any(|(_, s, v)| s == "web" && v == Some("1.4.2")));
+        let bad = Recipe::parse(&OK.replace("app: [web]", "app: [web@nope]")).unwrap_err();
+        assert!(bad.contains("web@nope"), "{bad}");
     }
 
     /// A one-role stack is not mistaken for any workload that runs postgres.

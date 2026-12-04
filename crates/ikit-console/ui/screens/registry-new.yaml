@@ -16,7 +16,8 @@
 #     themselves on this step, again whenever the image changes; newest first and picked.
 #     Typed instead when there are none or its registry doesn't answer.
 #  3. Details: name, category and how it shows.
-#  4. What it needs (optional): ports, env, dependencies as comma separated lists. Anything
+#  4. What it needs (optional): ports, env, dependencies as comma separated lists, and a
+#     pasted .env (each value an org-wide default, secrets asked per environment). Anything
 #     richer (healthchecks, volumes, resources) goes through Import.
 # Data: org, orgOptions, catalog [{ image, name, title, description, category, logo, glyph,
 # badge, stars, existing }] (gh's picks have the same shape), catalogError, existing
@@ -64,7 +65,7 @@ fragments:
                 # First picked: start its answers from the card (kept if it's unpicked and picked again).
                 - action: set_state
                   key: "items[{{ c.image }}]"
-                  value: { repo: "{{ c.image }}", name: "{{ c.name }}", category: "{{ c.category }}", displayName: "{{ c.title }}", description: "{{ c.description }}", icon: "{{ c.logo }}", tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', env: '', secretEnv: '', dependsOn: '' }
+                  value: { repo: "{{ c.image }}", name: "{{ c.name }}", category: "{{ c.category }}", displayName: "{{ c.title }}", description: "{{ c.description }}", icon: "{{ c.logo }}", tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', env: '', secretEnv: '', dependsOn: '', envFile: '' }
                   when: "{{ items[c.image] == null }}"
                 - { action: set_state, key: order, value: "{{ toggle(order, c.image) }}" }
                 - { action: set_state, key: cur, value: 0 }
@@ -306,7 +307,7 @@ root:
                             click:
                               - action: set_state
                                 key: "items[{{ trim(typed) }}]"
-                                value: { repo: "{{ trim(typed) }}", name: '', category: app, displayName: '', description: '', icon: '', tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', env: '', secretEnv: '', dependsOn: '' }
+                                value: { repo: "{{ trim(typed) }}", name: '', category: app, displayName: '', description: '', icon: '', tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', env: '', secretEnv: '', dependsOn: '', envFile: '' }
                                 when: "{{ trim(typed) != '' && items[trim(typed)] == null }}"
                               - { action: set_state, key: order, value: "{{ toggle(order, trim(typed)) }}", when: "{{ trim(typed) != '' && !includes(order, trim(typed)) }}" }
                               - { action: set_state, key: cur, value: 0 }
@@ -443,4 +444,7 @@ root:
                         - type: ui-field
                           props: { label: Depends on, description: "SERVICE[@CONSTRAINT]: added with it to workloads." }
                           children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].dependsOn", placeholder: "e.g. postgres@^16, valkey" } } ]
+                    - type: ui-field
+                      props: { label: Import a .env, description: "Paste the service's .env: each value becomes the default every environment starts from (LOG_LEVEL=debug), changed per environment later in its Env tab (LOG_LEVEL=warn in uat and prod). Empty values and secrets (names like *_PASSWORD, *_TOKEN, *_KEY) are asked for per environment; secret values are never kept here." }
+                      children: [ { type: ui-textarea, props: { bind: "items[{{ order[cur] }}].envFile", rows: 8, placeholder: "LOG_LEVEL=debug\nPORT=8080\nDB_PASSWORD=" }, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, attrs: { spellcheck: "false", aria-label: ".env" } } ]
                     - { type: text, props: { value: "Healthchecks, volumes, buckets and queues: use Import with a registry file." }, attrs: { class: mut } }

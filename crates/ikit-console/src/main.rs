@@ -3143,6 +3143,13 @@ fn registry_add_args(org: &str, b: &Json) -> Result<(String, Vec<String>), Strin
             .map(|t| format!("--tag={t}")),
     );
     spec_flags(b, &mut args)?;
+    let declared = args
+        .iter()
+        .filter_map(|a| a.strip_prefix("--env=").or(a.strip_prefix("--secret-env=")))
+        .map(|a| a.split('=').next().unwrap_or(a).to_string())
+        .collect();
+    let text = b["envFile"].as_str().unwrap_or("");
+    args.extend(env::dotenv_add_flags(text, &declared).map_err(|e| format!(".env: {e}"))?);
     Ok((name, args))
 }
 
