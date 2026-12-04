@@ -1697,6 +1697,19 @@ mod tests {
         assert!(err.contains("org `acme`"), "{err}");
     }
 
+    /// A new org's registry is empty: these tests add redis and postgres to it.
+    async fn add_redis(app: &App) {
+        let file: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(
+            "services:\n- name: redis\n  category: data\n  versions:\n  - version: 7.4.1\n    image: redis:7.4.1\n\
+             - name: postgres\n  category: data\n  versions:\n  - version: 16.4.0\n    image: postgres:16.4\n\
+             \x20   env: [{name: POSTGRES_PASSWORD, secret: true, required: true}]\n",
+        )
+        .unwrap();
+        app.registry_import(&file, ikit_core::registry::ImportMode::Merge)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn definition_tools_are_gated_by_mcp_yaml() {
         let dir = std::env::temp_dir().join(format!("ikit-mcp-test-{}", std::process::id()));
@@ -1716,6 +1729,7 @@ mod tests {
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
+        add_redis(&app).await;
 
         let create = || WorkloadCreateArgs {
             env: "dev".into(),
@@ -1925,6 +1939,7 @@ mod tests {
         .unwrap();
         let org = IkitServer::new(paths.clone(), "acme".into());
         let app = org.app().await.unwrap();
+        add_redis(&app).await;
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
