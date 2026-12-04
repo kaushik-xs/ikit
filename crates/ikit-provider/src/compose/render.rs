@@ -1536,6 +1536,7 @@ pub(crate) mod tests {
             host: 18080,
             container: 8080,
             udp: false,
+            auto: false,
         }];
         input.services[1].spec.ports = vec![
             Port {
@@ -1557,6 +1558,7 @@ pub(crate) mod tests {
             host: 13001,
             container: api_port,
             udp: false,
+            auto: false,
         }];
         let c = yaml(&render(&input).unwrap().compose);
         let env = &c["services"]["orders-api"]["environment"];

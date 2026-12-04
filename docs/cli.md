@@ -571,6 +571,8 @@ Check a target is reachable and ready for workloads
 Show the host ports in use or claimed on a VM target, who holds each, and what is still free in `ports.range`
 
 - `<NAME>`
+- `--reserve` Keep ikit off this host port (something outside ikit needs it), in the org's config.yaml `ports.reserved`
+- `--unreserve` Let ikit hand this host port out again
 
 ### `ikit target use-zt`
 

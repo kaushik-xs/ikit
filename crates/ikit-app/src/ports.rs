@@ -393,6 +393,7 @@ impl App {
                                 host: l.port,
                                 container: l.port,
                                 udp: l.udp,
+                                auto: false,
                             },
                             owner: match l.holder {
                                 Holder::Process(name) => Owner::Process(name),
@@ -625,6 +626,7 @@ fn loopback(host: u16, container: u16) -> PublishedPort {
         host,
         container,
         udp: false,
+        auto: false,
     }
 }
 

@@ -123,6 +123,43 @@ pub fn org_add_env(paths: &Paths, org: &str, env: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Keeps ikit off host `port` (`reserve`), or lets it hand the port out again, in the org's
+/// `config.yaml` (`ports.reserved`). Returns whether anything changed. A port inside a
+/// reserved range can't be freed alone: change the range in config.yaml.
+pub fn org_reserve_port(paths: &Paths, org: &str, port: u16, reserve: bool) -> Result<bool> {
+    if port < 1024 {
+        return Err(AppError::Invalid(format!(
+            "{port} is below 1024: ikit never hands those out anyway"
+        )));
+    }
+    let mut config = org_config(paths, org)?;
+    let one = ikit_core::PortRange::one(port);
+    let changed = if reserve {
+        if config.ports.reserved.iter().any(|r| r.contains(port)) {
+            false
+        } else {
+            config.ports.reserved.push(one);
+            true
+        }
+    } else {
+        let before = config.ports.reserved.len();
+        config.ports.reserved.retain(|r| *r != one);
+        if config.ports.reserved.len() == before
+            && config.ports.reserved.iter().any(|r| r.contains(port))
+        {
+            return Err(AppError::Invalid(format!(
+                "{port} is inside a reserved range; change it in {}",
+                paths.org(org).config_file().display()
+            )));
+        }
+        config.ports.reserved.len() != before
+    };
+    if changed {
+        write_org_config(paths, org, &config)?;
+    }
+    Ok(changed)
+}
+
 /// Changes an org's display name, color and logo, editing only those lines of its
 /// `config.yaml` (comments and the rest stay as they are).
 pub async fn org_set(paths: &Paths, org: &str, changes: OrgChanges) -> Result<OrgSummary> {
@@ -541,6 +578,45 @@ mod tests {
         assert!(!paths.org("acme").dir.exists());
         assert_eq!(secrets.get("org/acme/profile/zerotier/zt").unwrap(), None);
         assert_eq!(Context::load(&paths).unwrap().org, None);
+    }
+
+    #[tokio::test]
+    async fn reserving_ports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path());
+        org_create(
+            &paths,
+            NewOrg {
+                name: "acme".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(org_reserve_port(&paths, "acme", 9000, true).unwrap());
+        assert!(
+            !org_reserve_port(&paths, "acme", 9000, true).unwrap(),
+            "once"
+        );
+        assert!(
+            org_config(&paths, "acme")
+                .unwrap()
+                .ports
+                .reserved_by_org(9000)
+                .is_some()
+        );
+        assert!(org_reserve_port(&paths, "acme", 9000, false).unwrap());
+        assert!(
+            org_config(&paths, "acme")
+                .unwrap()
+                .ports
+                .reserved_by_org(9000)
+                .is_none()
+        );
+        assert!(
+            org_reserve_port(&paths, "acme", 80, true).is_err(),
+            "below 1024"
+        );
     }
 
     #[tokio::test]

@@ -278,6 +278,9 @@ pub struct PublishedPort {
     pub container: u16,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub udp: bool,
+    /// ikit picked the host port: apply may move it when something else takes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 impl PublishedPort {
@@ -333,6 +336,7 @@ impl FromStr for PublishedPort {
             host: port(host)?,
             container: port(container)?,
             udp,
+            auto: false,
         })
     }
 }
@@ -357,6 +361,7 @@ impl PortRequest {
             host,
             container: self.container,
             udp: self.udp,
+            auto: false,
         }
     }
 }

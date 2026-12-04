@@ -803,7 +803,10 @@ impl App {
                             ports.target
                         ))
                     })?;
-                    req.with_host(host)
+                    PublishedPort {
+                        auto: true,
+                        ..req.with_host(host)
+                    }
                 }
             };
             self.check_not_reserved(name, &p)?;

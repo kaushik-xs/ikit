@@ -439,6 +439,7 @@ mod tests {
             host: 10003,
             container: 8080,
             udp: false,
+            auto: false,
         }];
         (
             wl("dev-wl-o-00002", vec![service("launchpad", Category::App)]),

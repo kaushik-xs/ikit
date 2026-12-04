@@ -626,7 +626,56 @@ impl App {
     /// should carry out.
     pub async fn deploy_plan_for_apply(&self, workload: &str) -> Result<DeployPlan> {
         self.sync_auto_hooks(workload).await?;
+        for line in self.move_auto_ports(workload, true).await? {
+            tracing::info!("{line}");
+        }
         self.deploy_plan(workload).await
+    }
+
+    /// Host ports ikit picked (`auto`) that something else now holds: each moved to a free
+    /// one (with `write`), or what would move. Ports a person chose stay blockers.
+    pub async fn move_auto_ports(&self, workload: &str, write: bool) -> Result<Vec<String>> {
+        let wl = self.workload_get(workload).await?;
+        let mine = self.store.workloads().services(wl.id).await?;
+        if !mine.iter().any(|s| s.publish.iter().any(|p| p.auto)) {
+            return Ok(vec![]);
+        }
+        let scope = ClaimScope {
+            except: Some(&wl.name),
+            skip_drafts: true,
+            probe: true,
+        };
+        let ports = self.host_ports(&wl.target, scope).await?;
+        let mut out = Vec::new();
+        for s in &mine {
+            for p in s.publish.iter().filter(|p| p.auto) {
+                let Some(c) = ports.clash(p) else { continue };
+                let why = format!("host port {} is {}", p.host, c.owner);
+                if !write {
+                    out.push(format!(
+                        "`{}`: {why}; apply moves it to a free port",
+                        s.name
+                    ));
+                    continue;
+                }
+                let req = ikit_core::PortRequest {
+                    bind: p.bind.clone(),
+                    host: None,
+                    container: p.container,
+                    udp: p.udp,
+                };
+                let moved = self
+                    .service_publish(workload, &s.name, vec![req], &[p.host])
+                    .await?;
+                let to = moved
+                    .publish
+                    .iter()
+                    .find(|q| q.container == p.container && q.udp == p.udp && q.bind == p.bind)
+                    .map_or_else(|| "?".to_owned(), |q| q.host.to_string());
+                out.push(format!("`{}`: {why}; moved to {to}", s.name));
+            }
+        }
+        Ok(out)
     }
 
     pub async fn deploy_plan(&self, workload: &str) -> Result<DeployPlan> {
@@ -678,6 +727,7 @@ impl App {
             ));
         }
         warnings.extend(port_notes);
+        warnings.extend(self.move_auto_ports(workload, false).await?);
         warnings.extend(self.link_notes(&wl).await?);
         Ok(DeployPlan {
             workload: workload.to_owned(),
@@ -739,6 +789,10 @@ impl App {
                 let Some(c) = ports.clash(p) else {
                     continue;
                 };
+                // ikit's own pick: apply moves it (`move_auto_ports`).
+                if p.auto {
+                    continue;
+                }
                 let free = c
                     .owner
                     .workload()

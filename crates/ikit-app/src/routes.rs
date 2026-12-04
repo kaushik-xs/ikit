@@ -510,6 +510,7 @@ impl App {
                     host: r.upstream_port,
                     container: r.port,
                     udp: false,
+                    auto: false,
                 });
             }
         }

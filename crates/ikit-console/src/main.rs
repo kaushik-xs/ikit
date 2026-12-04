@@ -20,6 +20,7 @@ mod launch;
 mod manage;
 mod ops;
 mod pages;
+mod ports;
 mod promote;
 mod render;
 mod runbooks;
@@ -514,6 +515,40 @@ async fn stack_check(AxJson(a): AxJson<stacks::Answers>) -> Response {
         AxJson(stacks::check(&stack, &a).await),
     )
         .into_response()
+}
+
+/// A target's host ports: who holds each, reserved ones, what's free.
+async fn ports_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = stacks::current_org(q.get("org").map(String::as_str)).await;
+    let name = q.get("name").cloned().unwrap_or_default();
+    if !name_ok(&name) {
+        return lost(&app, "There's no such target.").await;
+    }
+    let d = ports::page(&org, &name).await;
+    page(&app, "ports", "targets", "Ports", Ok(d)).await
+}
+
+/// Reserves a host port (keeps ikit off it) or frees it: `ikit target ports --reserve`.
+async fn ports_reserve(AxJson(b): AxJson<Json>) -> Response {
+    let (org, target) = (s(&b, "org"), s(&b, "target"));
+    let port = s(&b, "port");
+    if !name_ok(&org) || !name_ok(&target) || port.parse::<u16>().is_err() {
+        return bad("give a port number, e.g. 9000");
+    }
+    let flag = if b["reserve"] == true {
+        "--reserve"
+    } else {
+        "--unreserve"
+    };
+    let r = ikit::json(&["--org", &org, "target", "ports", &target, flag, &port]).await;
+    ikit::invalidate();
+    match r {
+        Ok(v) => AxJson(json!({ "ok": true, "changed": v["changed"] })).into_response(),
+        Err(e) => bad(e),
+    }
 }
 
 /// Promote: one workload to the versions another runs (e.g. uat to dev's).
@@ -4105,6 +4140,8 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/secrets", post(secret_set))
         .route("/new", get(new_page))
         .route("/stacks", get(stacks_page))
+        .route("/targets/ports", get(ports_page))
+        .route("/api/targets/ports/reserve", post(ports_reserve))
         .route("/environments/promote", get(promote_page))
         .route("/api/promote", post(promote_api))
         .route("/stacks/save", get(stack_save_page))

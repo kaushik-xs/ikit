@@ -57,6 +57,7 @@ root:
                     - type: ui-dropdown-menu
                       props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
                       children:
+                        - { type: ui-menu-item, props: { label: Ports, href: "{{ '/targets/ports?org=' + org + '&name=' + row.name }}" } }
                         - type: ui-menu-item
                           props: { label: Test connection }
                           on:

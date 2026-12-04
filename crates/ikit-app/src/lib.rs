@@ -83,7 +83,7 @@ pub use org_secrets::{
 };
 pub use orgs::{
     NewOrg, OrgChanges, OrgSummary, find_org_for_workload, org_add_env, org_config, org_create,
-    org_list, org_remove, org_set, org_show, org_use,
+    org_list, org_remove, org_reserve_port, org_set, org_show, org_use,
 };
 pub use paths::{OrgPaths, Paths};
 pub use ports::{PortEntry, PortReport};

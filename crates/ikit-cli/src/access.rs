@@ -116,7 +116,14 @@ impl Command {
                 } => Write,
             },
             Command::Target(c) => match c {
-                TargetCmd::List | TargetCmd::Show { .. } | TargetCmd::Ports { .. } => Read,
+                // `--reserve` / `--unreserve` change the org's config.yaml.
+                TargetCmd::Ports {
+                    reserve: None,
+                    unreserve: None,
+                    ..
+                } => Read,
+                TargetCmd::Ports { .. } => Write,
+                TargetCmd::List | TargetCmd::Show { .. } => Read,
                 TargetCmd::Edge(EdgeCmd::Status { .. }) => Read,
                 TargetCmd::Edge(
                     EdgeCmd::Install { .. }
