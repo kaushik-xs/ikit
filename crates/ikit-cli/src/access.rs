@@ -140,6 +140,7 @@ impl Command {
                 // Writes a folder, not the org.
                 | WorkloadCmd::SaveStack { .. } => Read,
                 WorkloadCmd::Create { .. }
+                | WorkloadCmd::Promote { .. }
                 | WorkloadCmd::Rm { .. }
                 | WorkloadCmd::Link { .. }
                 | WorkloadCmd::Unlink { .. } => Write,

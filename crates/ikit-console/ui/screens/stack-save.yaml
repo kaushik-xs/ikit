@@ -4,13 +4,15 @@
 # environment; optional values stay per environment, required secrets are asked for.
 # Data: org, wl, wlOptions, dir, existingCsv (stack names: ,a,b,), crumbs, and for a workload: name
 # (suggested), hasLinks, linksTo, withLinks, rows [{ key, role, group, service, version }],
-# asks (prompts, comma joined), files [{ file, text }], skipped [text], error.
+# asks (prompts, comma joined), files [{ file, text }], skipped [text], moving (the
+# service@versions on :latest, comma joined), movingCount, error. Rows have `moving`.
 version: 1
 state:
   sWl: "{{ wl }}"
   sName: "{{ name ? name : '' }}"
   sDesc: ""
   replace: false
+  pinDigests: true
   links: "{{ withLinks == true }}"
   resp: null
 root:
@@ -72,7 +74,14 @@ root:
                         - { type: ui-data-table-column, props: { field: service, label: Service } }
                         - type: ui-data-table-column
                           props: { field: version, label: Pinned to }
-                          children: [ { type: ui-badge, props: { text: "{{ row.version }}", variant: outline } } ]
+                          children:
+                            - type: element
+                              style: { display: flex, gap: 6, align-items: center }
+                              children:
+                                - { type: ui-badge, props: { text: "{{ row.version }}", variant: outline } }
+                                - type: if
+                                  props: { when: "{{ row.moving }}" }
+                                  children: [ { type: ui-badge, props: { text: "image moves (latest)", variant: warning } } ]
                 - type: if
                   props: { when: "{{ skipped && skipped.length > 0 }}" }
                   children:
@@ -103,6 +112,12 @@ root:
                     - type: ui-field
                       props: { label: Description, description: Optional }
                       children: [ { type: ui-input, props: { bind: sDesc, placeholder: "{{ 'Saved from ' + wl }}" } } ]
+                    - type: if
+                      props: { when: "{{ movingCount > 0 }}" }
+                      children:
+                        - type: ui-alert
+                          props: { variant: warning, title: "{{ movingCount + ' on a moving image tag' }}", description: "{{ moving + ' use :latest, so the version alone does not fix what runs. Pin them to the image they point to now so the stack always deploys exactly that.' }}" }
+                        - { type: ui-switch, props: { label: Pin them to their current image digest, bind: pinDigests } }
                     - { type: ui-switch, props: { label: Replace a stack with this name, bind: replace } }
                     - type: ui-description-list
                       props: { divided: true }
@@ -115,5 +130,5 @@ root:
                       style: { width: 100% }
                       on:
                         click:
-                          - { action: submit, endpoint: /api/stacks/save, body: { org: "{{ org }}", wl: "{{ wl }}", name: "{{ lower(trim(sName)) }}", description: "{{ trim(sDesc) }}", withLinks: "{{ withLinks == true }}", replace: "{{ replace }}" }, into: resp }
+                          - { action: submit, endpoint: /api/stacks/save, body: { org: "{{ org }}", wl: "{{ wl }}", name: "{{ lower(trim(sName)) }}", description: "{{ trim(sDesc) }}", withLinks: "{{ withLinks == true }}", replace: "{{ replace }}", pinDigests: "{{ movingCount > 0 && pinDigests }}" }, into: resp }
                           - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

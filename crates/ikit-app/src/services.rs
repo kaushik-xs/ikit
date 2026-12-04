@@ -196,22 +196,43 @@ pub(crate) fn fill_generated(
     made
 }
 
-/// Dependencies of `services` not met by any of them.
-fn unmet(services: &[(String, String, Version, ServiceSpec)]) -> Vec<UnmetDependency> {
+/// Dependencies of `services` not met by any of them: their `depends_on`, and the services
+/// their env vars read (`from: service:<name>.…`) unless a linked workload runs it
+/// (`provided`).
+fn unmet(
+    services: &[(String, String, Version, ServiceSpec)],
+    provided: &BTreeSet<String>,
+) -> Vec<UnmetDependency> {
     let installed: Vec<(&str, &Version)> = services
         .iter()
         .map(|(_, r, v, _)| (r.as_str(), v))
         .collect();
+    let has = |n: &str| services.iter().any(|(i, r, _, _)| i == n || r == n);
     services
         .iter()
         .flat_map(|(name, _, _, spec)| {
-            spec.depends_on
+            let declared = spec
+                .depends_on
                 .iter()
                 .filter(|d| !d.satisfied_by(installed.iter().copied()))
-                .map(|d| UnmetDependency {
-                    service: name.clone(),
-                    dependency: d.clone(),
-                })
+                .cloned();
+            let read = spec
+                .env
+                .iter()
+                .filter_map(|e| e.from.as_deref()?.strip_prefix("service:"))
+                .filter_map(|rest| rest.split('.').next())
+                .filter(|n| !n.contains('/') && !has(n) && !provided.contains(*n))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter(|n| !spec.depends_on.iter().any(|d| d.name == *n))
+                .map(|n| Dependency {
+                    name: n.to_owned(),
+                    constraint: VersionConstraint::Latest,
+                });
+            declared.chain(read).map(|dependency| UnmetDependency {
+                service: name.clone(),
+                dependency,
+            })
         })
         .collect()
 }
@@ -379,7 +400,8 @@ impl App {
         let all = self.store.workloads().services(wl.id).await?;
         let added_names: BTreeSet<&str> = prepared.iter().map(|p| p.name.as_str()).collect();
         let specs = self.specs_for(&all).await?;
-        let unmet = unmet(&specs)
+        let provided = self.linked_services(workload).await?;
+        let unmet = unmet(&specs, &provided)
             .into_iter()
             .filter(|u| added_names.contains(u.service.as_str()))
             .collect();
@@ -978,7 +1000,22 @@ impl App {
         workload: &str,
     ) -> Result<Vec<UnmetDependency>> {
         let services = self.services_list(workload).await?;
-        Ok(unmet(&self.specs_for(&services).await?))
+        let provided = self.linked_services(workload).await?;
+        Ok(unmet(&self.specs_for(&services).await?, &provided))
+    }
+
+    /// The registry services the workloads `workload` links to run.
+    async fn linked_services(&self, workload: &str) -> Result<BTreeSet<String>> {
+        let mut out = BTreeSet::new();
+        for l in self.workload_links(workload).await?.links_to {
+            out.extend(
+                self.services_list(&l)
+                    .await?
+                    .into_iter()
+                    .map(|s| s.registry_service),
+            );
+        }
+        Ok(out)
     }
 
     /// `(instance, registry service, version, spec)` for each service.

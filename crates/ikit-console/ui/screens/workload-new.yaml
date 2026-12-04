@@ -296,7 +296,7 @@ root:
                             - { type: include, props: { name: need-slot, with: { i: 14, slot: v14 } } }
                             - { type: include, props: { name: need-slot, with: { i: 15, slot: v15 } } }
                     - type: ui-step
-                      props: { value: access, label: Access, description: "{{ !access.needed ? 'Nothing missing' : 'Logins and buckets' }}", valid: "{{ (openMode != 'network' || openBind != '') && (!access.needed || ((lPublic || ((access.registries.length < 1 || lp0 != '') && (access.registries.length < 2 || lp1 != '') && (access.registries.length < 3 || lp2 != ''))) && (access.apis.length == 0 || bMode == 'aws' || (bMode == 'existing' && (!includes(access.apis, 's3') || bS3 != '') && (!includes(access.apis, 'sqs') || bSqs != '')) || (bMode == 'endpoint' && accessKey != '' && secretKey != '' && (!includes(access.apis, 's3') || s3Endpoint != '') && (!includes(access.apis, 'sqs') || sqsEndpoint != ''))))) }}" }
+                      props: { value: access, label: Access, description: "{{ !access.needed ? 'Nothing missing' : 'Logins and buckets' }}", valid: "{{ (openMode != 'network' || openBind != '') && (!access.needed || ((lPublic || ((access.registries.length < 1 || lp0 != '') && (access.registries.length < 2 || lp1 != '') && (access.registries.length < 3 || lp2 != ''))) && (access.apis.length == 0 || bMode == 'aws' || bMode == 'local' || (bMode == 'existing' && (!includes(access.apis, 's3') || bS3 != '') && (!includes(access.apis, 'sqs') || bSqs != '')) || (bMode == 'endpoint' && accessKey != '' && secretKey != '' && (!includes(access.apis, 's3') || s3Endpoint != '') && (!includes(access.apis, 'sqs') || sqsEndpoint != ''))))) }}" }
                       children:
                         - type: stack
                           props: { gap: 18 }
@@ -306,7 +306,7 @@ root:
                               props: { when: "{{ !access.needed }}" }
                               children:
                                 - type: ui-empty
-                                  props: { illustration: all-done, title: Nothing missing, description: "The org can pull these images, and {{ env }} already has somewhere for their buckets and queues." }
+                                  props: { illustration: all-done, title: Nothing missing, description: "The org can pull these images, and nothing else is needed before they deploy." }
                             # ── Private image registries
                             - type: if
                               props: { when: "{{ access.registries.length > 0 }}" }
@@ -364,6 +364,7 @@ root:
                                           props:
                                             bind: bMode
                                             options:
+                                              - { value: local, label: "On this machine: ikit runs a local S3 and SQS", disabled: "{{ !access.local }}" }
                                               - { value: existing, label: "A backend the org already has", disabled: "{{ !access.hasExisting }}" }
                                               - { value: aws, label: "AWS, from a ~/.aws profile" }
                                               - { value: endpoint, label: "My own S3 / SQS server (MinIO, LocalStack …)" }
@@ -461,7 +462,7 @@ root:
                                 - type: if
                                   props: { when: "{{ access.apis.length > 0 }}" }
                                   children:
-                                    - { type: ui-description-item, props: { label: "Buckets and queues", value: "{{ bMode == 'existing' ? trim((includes(access.apis, 's3') ? bS3 + ' ' : '') + (includes(access.apis, 'sqs') ? bSqs : '')) : (bMode == 'aws' ? 'New on AWS (' + (awsProfile == '' ? 'default credentials' : awsProfile) + ', ' + region + ')' : 'Your server') }} · bound to {{ env }}" } }
+                                    - { type: ui-description-item, props: { label: "Buckets and queues", value: "{{ bMode == 'existing' ? trim((includes(access.apis, 's3') ? bS3 + ' ' : '') + (includes(access.apis, 'sqs') ? bSqs : '')) : (bMode == 'aws' ? 'New on AWS (' + (awsProfile == '' ? 'default credentials' : awsProfile) + ', ' + region + ')' : (bMode == 'local' ? 'On this machine (local S3 and SQS)' : 'Your server')) }} · bound to {{ env }}" } }
                             - { type: ui-switch, props: { label: "Deploy when it's created (plan, then apply)", bind: deploy } }
                             - { type: text, props: { value: "{{ deploy ? 'It starts the containers on ' + target + ' right away.' : 'It is kept as a draft: deploy it from its page when you are ready.' }}" }, attrs: { class: mut } }
             - type: ui-card
@@ -478,7 +479,7 @@ root:
                           attrs: { class: k-row }
                           children:
                             - { type: text, props: { value: "{{ p.label }}" }, attrs: { class: t } }
-                            - { type: text, props: { value: "{{ p.added ? 'dependency' : (p.instance ? 'instance · ' + p.category : p.category) }}" }, attrs: { class: "r mut" } }
+                            - { type: text, props: { value: "{{ p.added ? (p.why ? 'added: ' + p.why : 'dependency') : (p.instance ? 'instance · ' + p.category : p.category) }}" }, attrs: { class: "r mut" } }
                 - type: ui-button
                   props: { label: Change, variant: outline, href: "{{ '/workloads/new?org=' + org + '&name=' + replace(replace(trim(name), '{', '%7B'), '}', '%7D') }}" }
                   style: { margin-top: 12, width: 100% }

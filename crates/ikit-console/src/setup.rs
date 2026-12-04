@@ -15,7 +15,7 @@ use crate::jobs::Ctx;
 use crate::pages::{arr, st};
 
 /// Hosts whose images pull without a login (Docker Hub's).
-const PUBLIC_HOSTS: [&str; 3] = ["docker.io", "index.docker.io", "registry-1.docker.io"];
+pub const PUBLIC_HOSTS: [&str; 3] = ["docker.io", "index.docker.io", "registry-1.docker.io"];
 
 /// The registry host of an image: `ghcr.io/acme/api:1` → `ghcr.io`, `postgres:16` and
 /// `docker.io/x/y` → `docker.io`.
@@ -82,7 +82,8 @@ impl Backends {
                 .find(|a| self.named(a).is_empty())
                 .map(|a| format!("pick the backend for {a}")),
             // No ~/.aws profile: AWS's default credentials (environment, instance role).
-            "aws" => None,
+            // `local`: ikit runs them on this machine.
+            "aws" | "local" => None,
             "endpoint" => {
                 let mut missing = vec![];
                 if apis.iter().any(|a| a == "s3") && self.s3_endpoint.trim().is_empty() {
@@ -123,6 +124,7 @@ pub async fn backends(
     }
     let names: Vec<String> = match b.mode.as_str() {
         "existing" => apis.iter().map(|a| b.named(a).to_string()).collect(),
+        "local" => local_backends(ctx, org, apis).await?,
         kind => {
             if !b.secret_key.is_empty() {
                 ctx.secret(&b.secret_key);
@@ -226,6 +228,190 @@ pub async fn backends(
     Ok(())
 }
 
+/// The containers, ports and ikit names of the local S3 (RustFS) and SQS (ElasticMQ).
+const LOCAL_S3: (&str, &str, u16) = ("ikit-local-s3", "rustfs/rustfs:1.0.0-beta.8", 19100);
+const LOCAL_SQS: (&str, &str, u16) = (
+    "ikit-local-sqs",
+    "softwaremill/elasticmq-native:1.6.11",
+    19424,
+);
+const LOCAL_PROFILE: &str = "local-storage";
+const LOCAL_KEY: &str = "ikit-local";
+
+async fn docker(args: &[&str]) -> Result<String> {
+    let out = tokio::process::Command::new("docker")
+        .args(args)
+        .output()
+        .await?;
+    if !out.status.success() {
+        bail!(
+            "docker {}: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Buckets and queues on this machine: ikit runs a local S3 (RustFS) and SQS (ElasticMQ)
+/// on the Docker bridge address, which ikit and every container reach, once per machine
+/// and shared by every env that uses them. Its backends are `local-s3` and `local-sqs`.
+/// shortcut: one machine's own S3/SQS for laptops and demos; a server should use AWS or its own.
+async fn local_backends(ctx: &Ctx, org: &str, apis: &[String]) -> Result<Vec<String>> {
+    let bridge = docker(&[
+        "network",
+        "inspect",
+        "bridge",
+        "-f",
+        "{{(index .IPAM.Config 0).Gateway}}",
+    ])
+    .await?;
+    let running = |name: &'static str| async move {
+        docker(&["inspect", "-f", "{{.State.Running}}", name])
+            .await
+            .is_ok_and(|r| r == "true")
+    };
+    let profiles = ctx.ikit_json(&["--org", org, "profile", "list"]).await?;
+    let have_profile = arr(&profiles).iter().any(|p| p["name"] == LOCAL_PROFILE);
+    // The S3 secret lives in the profile; a server without one gets a new key.
+    if apis.iter().any(|a| a == "s3") && !(have_profile && running(LOCAL_S3.0).await) {
+        let secret = format!("{:032x}", rand_u128());
+        ctx.secret(&secret);
+        let _ = docker(&["rm", "-f", LOCAL_S3.0]).await;
+        let port = format!("{bridge}:{}:9000", LOCAL_S3.2);
+        let (k, s) = (
+            format!("RUSTFS_ACCESS_KEY={LOCAL_KEY}"),
+            format!("RUSTFS_SECRET_KEY={secret}"),
+        );
+        ctx.info(format!(
+            "starting a local S3 ({}) on {bridge}:{}",
+            LOCAL_S3.1, LOCAL_S3.2
+        ));
+        docker(&[
+            "run",
+            "-d",
+            "--name",
+            LOCAL_S3.0,
+            "--restart",
+            "unless-stopped",
+            "-p",
+            &port,
+            "-e",
+            &k,
+            "-e",
+            &s,
+            LOCAL_S3.1,
+        ])
+        .await?;
+        if have_profile {
+            ctx.ikit(&["--org", org, "profile", "rm", LOCAL_PROFILE, "-y"])
+                .await?;
+        }
+        let key = format!("access_key_id={LOCAL_KEY}");
+        ctx.ikit_env(
+            &[
+                "--org",
+                org,
+                "profile",
+                "add",
+                "aws",
+                LOCAL_PROFILE,
+                "--set",
+                "region=us-east-1",
+                "--set",
+                &key,
+            ],
+            &[("IKIT_SECRET_SECRET_ACCESS_KEY".to_string(), secret)],
+        )
+        .await?;
+    } else if !have_profile {
+        let key = format!("access_key_id={LOCAL_KEY}");
+        ctx.ikit_env(
+            &[
+                "--org",
+                org,
+                "profile",
+                "add",
+                "aws",
+                LOCAL_PROFILE,
+                "--set",
+                "region=us-east-1",
+                "--set",
+                &key,
+            ],
+            &[(
+                "IKIT_SECRET_SECRET_ACCESS_KEY".to_string(),
+                "unused".to_string(),
+            )],
+        )
+        .await?;
+    }
+    if apis.iter().any(|a| a == "sqs") && !running(LOCAL_SQS.0).await {
+        let _ = docker(&["rm", "-f", LOCAL_SQS.0]).await;
+        let port = format!("{bridge}:{}:9324", LOCAL_SQS.2);
+        ctx.info(format!(
+            "starting a local SQS ({}) on {bridge}:{}",
+            LOCAL_SQS.1, LOCAL_SQS.2
+        ));
+        docker(&[
+            "run",
+            "-d",
+            "--name",
+            LOCAL_SQS.0,
+            "--restart",
+            "unless-stopped",
+            "-p",
+            &port,
+            LOCAL_SQS.1,
+        ])
+        .await?;
+    }
+    let existing = ctx
+        .ikit_json(&["--org", org, "res", "backend", "list"])
+        .await?;
+    let mut names = Vec::new();
+    for api in apis {
+        let (backend, port) = match api.as_str() {
+            "s3" => ("local-s3", LOCAL_S3.2),
+            "sqs" => ("local-sqs", LOCAL_SQS.2),
+            other => bail!("ikit can't run a local {other}: pick AWS or your own server"),
+        };
+        if !arr(&existing["backends"])
+            .iter()
+            .any(|x| x["name"] == backend)
+        {
+            let endpoint = format!("http://{bridge}:{port}");
+            ctx.ikit(&[
+                "--org",
+                org,
+                "res",
+                "backend",
+                "add",
+                backend,
+                "--api",
+                api,
+                "--profile",
+                LOCAL_PROFILE,
+                "--endpoint",
+                &endpoint,
+            ])
+            .await?;
+        }
+        names.push(backend.to_string());
+    }
+    Ok(names)
+}
+
+/// 128 random bits from the OS.
+fn rand_u128() -> u128 {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .expect("reading /dev/urandom");
+    u128::from_le_bytes(b)
+}
+
 /// What `services` (registry entries, `ikit registry list`) still need before they can
 /// deploy in `env` on `target`: logins for the private registries their images come
 /// from, and backends for the APIs their resources use. `logins` is `registry logins`,
@@ -313,8 +499,10 @@ pub fn access_needs(
         "sqsOptions": options("sqs"),
         "firstS3": options("s3").first().map(|o| o["value"].clone()).unwrap_or(json!("")),
         "firstSqs": options("sqs").first().map(|o| o["value"].clone()).unwrap_or(json!("")),
-        "mode": if has_existing { "existing" } else { "aws" },
+        // On this machine, with nothing to reuse: ikit runs them here.
+        "mode": if has_existing { "existing" } else if local { "local" } else { "aws" },
         "hasExisting": has_existing,
+        "local": local,
     })
 }
 

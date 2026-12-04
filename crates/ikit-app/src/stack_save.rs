@@ -28,6 +28,11 @@ pub struct SavedStack {
     pub scripts: Vec<(String, String)>,
     /// What couldn't go into the stack, and why.
     pub skipped: Vec<String>,
+    /// `service@version`s on a moving image tag (`:latest`) with no digest: a deploy gets
+    /// whatever the tag points to then.
+    pub moving: Vec<String>,
+    /// `service@version`s pinned to their image's current digest while saving.
+    pub pinned_now: Vec<String>,
 }
 
 impl SavedStack {
@@ -107,6 +112,7 @@ impl App {
         name: &str,
         description: &str,
         with_links: bool,
+        pin_digests: bool,
     ) -> Result<SavedStack> {
         if !ikit_core::is_slug(name) {
             return Err(AppError::Invalid(format!(
@@ -212,6 +218,30 @@ impl App {
             });
         }
 
+        // A version on `:latest` without a digest isn't pinned: pin it to the image as it
+        // is now, or say so.
+        let (mut moving, mut pinned_now) = (Vec::new(), Vec::new());
+        for (service, versions) in &pinned {
+            let entry = self.registry_show(service).await?;
+            for v in versions {
+                let Some(rv) = entry.version(v) else { continue };
+                if rv.digest.is_some() || !ikit_core::registry::is_moving_tag(&rv.image) {
+                    continue;
+                }
+                let id = format!("{service}@{v}");
+                if !pin_digests {
+                    moving.push(id);
+                    continue;
+                }
+                match self.registry_pin(service, v).await {
+                    Ok(_) => pinned_now.push(id),
+                    Err(e) => {
+                        skipped.push(format!("{id}: couldn't pin its image ({e})"));
+                        moving.push(id);
+                    }
+                }
+            }
+        }
         let mut registry = self.registry_export().await?;
         registry.services.retain(|s| pinned.contains_key(&s.name));
         for s in &mut registry.services {
@@ -262,6 +292,8 @@ impl App {
             registry,
             scripts: files,
             skipped,
+            moving,
+            pinned_now,
         })
     }
 }
@@ -298,7 +330,7 @@ mod tests {
         let wl = "dev-wl-acme-00001";
         app.services_add(wl, vec![req("redis", &[])]).await.unwrap();
         let s = app
-            .stack_from_workload(wl, "demo", "", false)
+            .stack_from_workload(wl, "demo", "", false, false)
             .await
             .unwrap();
         let w = &s.recipe.workloads[0];
@@ -323,7 +355,7 @@ mod tests {
         assert!(s.write(&out, false).is_err(), "no overwrite by default");
         assert!(s.write(&out, true).is_ok());
         assert!(
-            app.stack_from_workload(wl, "Bad Name", "", false)
+            app.stack_from_workload(wl, "Bad Name", "", false, false)
                 .await
                 .is_err()
         );

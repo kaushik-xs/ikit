@@ -695,6 +695,13 @@ Show which workloads the selected one links to, and which link to it
 
 - `<NAME>`
 
+### `ikit wl promote`
+
+Promote: move the selected workload's services (or --wl's) to the versions `--from` runs, e.g. uat to what dev runs now, each pinned to that version. Values stay: each environment keeps its own. Deploy afterwards with `ikit apply`
+
+- `--from` The workload whose versions to take
+- `--dry-run` Show what would change, and stop
+
 ### `ikit wl save-stack`
 
 Save the selected workload as a stack: a folder `ikit up` deploys again, anywhere, on the same versions. Every service is pinned (`core@1.4.2`); the folder holds the recipe, those registry versions and the scripts its hooks run. Required secrets become questions; optional values stay with each environment
@@ -705,6 +712,7 @@ Save the selected workload as a stack: a folder `ikit up` deploys again, anywher
 - `--with-links` Also the workloads it links to (e.g. its platform workload), deployed first
 - `--replace` Replace a stack already in the folder
 - `--dry-run` Show the stack without writing it
+- `--pin-digests` Pin versions on a moving image tag (`:latest`) to the image's current digest first, so the stack deploys exactly that image (`registry version pin`)
 
 ## `ikit sg`
 

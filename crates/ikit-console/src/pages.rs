@@ -145,6 +145,29 @@ pub async fn current_org() -> String {
         .unwrap_or_default()
 }
 
+/// A link that fixes a failed job's `error`, when it is one ikit can explain.
+fn fix_for(org: &str, wl: &str, error: &str) -> Json {
+    let e = error.to_ascii_lowercase();
+    // "`dwigital-shell` is not a service in this workload": add it.
+    if let Some(svc) = error
+        .split('`')
+        .nth(1)
+        .filter(|_| e.contains("is not a service in"))
+    {
+        return json!({ "label": format!("Add {svc}"), "href": format!("/services/new?org={org}&wl={wl}&services={svc}") });
+    }
+    if e.contains("digest-pinned") {
+        return json!({ "label": "Pin the images", "href": format!("/registry?org={org}") });
+    }
+    if e.contains("unauthorized") || e.contains("denied") || e.contains("login") {
+        return json!({ "label": "Add an image registry login", "href": format!("/manage/logins?org={org}") });
+    }
+    if e.contains("credentials") || e.contains("aws") || e.contains("bucket") {
+        return json!({ "label": "Choose where buckets and queues go", "href": format!("/manage?org={org}") });
+    }
+    json!({ "label": "See what happened", "href": Json::Null })
+}
+
 pub fn job_row(j: &Job) -> Json {
     json!({
         "id": j.id,
@@ -780,9 +803,9 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
             ports.push(json!({ "id": format!("{}-{shown}", st(&s["name"])), "service": s["name"], "address": shown, "container": p["container"], "scope": publish_scope(&bind) }));
         }
     }
-    let activity: Vec<Json> = jobs
+    let mine: Vec<Job> = jobs
         .list()
-        .iter()
+        .into_iter()
         .filter(|j| {
             let on = |v: &Json| v["wl"] == name && v["org"] == org.as_str();
             j.target.as_ref().is_some_and(on)
@@ -792,8 +815,17 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
                     .is_some_and(|a| a.iter().any(on))
         })
         .take(30)
-        .map(job_row)
         .collect();
+    let activity: Vec<Json> = mine.iter().map(job_row).collect();
+    // The newest job failed: why, and what fixes it when ikit can tell.
+    let blocked = mine
+        .first()
+        .filter(|j| j.status.label() == "Failed")
+        .map(|j| {
+            let error = j.error.clone().unwrap_or_default();
+            json!({ "title": j.title, "error": error, "href": format!("/jobs/{}", j.id), "fix": fix_for(&org, &name, &error) })
+        })
+        .unwrap_or(Json::Null);
     let last = runs.first().cloned().unwrap_or(Json::Null);
     let summary = vec![
         json!({ "label": "Status", "value": status_label(&st(&show["status"])) }),
@@ -808,6 +840,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
     Ok(json!({
         "ports": ports,
         "activity": activity,
+        "blocked": blocked,
         "summary": summary,
         "org": org,
         "crumbs": [{ "label": "Workloads", "href": "/workloads" }, { "label": org.clone(), "href": format!("/workloads?org={org}") }, { "label": name }],
@@ -886,7 +919,40 @@ async fn first_login(org: &str, wl: &str) -> Json {
         .find(|h| h["phase"] == "post-apply" && h["script"].is_string())
         .map(|h| h["name"].clone())
         .unwrap_or(Json::Null);
-    json!({ "asks": asks, "seed": seed })
+    // No hook uses them yet: the script that would, and what the workload still lacks
+    // for ikit to attach it (its header's `attach: services`).
+    let mut waiting = Json::Null;
+    if seed.is_null() && !asks.is_empty() {
+        let scripts = json_or(&["--org", org, "script", "list"], json!([])).await;
+        let reads = |s: &Json| {
+            arr(&s["spec"]["params"]).iter().any(|p| {
+                asks.iter().any(|a| {
+                    p["from"]
+                        == format!("service.{}.env.{}", st(&a["service"]), st(&a["key"])).as_str()
+                })
+            })
+        };
+        let has: Vec<String> = arr(&svcs)
+            .iter()
+            .flat_map(|s| [st(&s["name"]), st(&s["registry_service"])])
+            .collect();
+        if let Some(s) = arr(&scripts)
+            .iter()
+            .find(|s| !s["spec"]["attach"].is_null() && reads(s))
+        {
+            let missing: Vec<String> = arr(&s["spec"]["attach"]["services"])
+                .iter()
+                .map(st)
+                .filter(|n| !has.contains(n))
+                .collect();
+            waiting = json!(format!(
+                "Nothing uses these yet: the {} script creates the admin, and ikit attaches it once this workload also runs {}.",
+                st(&s["name"]),
+                missing.join(", ")
+            ));
+        }
+    }
+    json!({ "asks": asks, "seed": seed, "waiting": waiting })
 }
 
 /// How browsers reach a workload, from `ikit open --status`: { urls [{ service, url }] (its
@@ -1086,6 +1152,7 @@ pub fn resolve_instances(
     instances: &[Instance],
     present: &[String],
     present_names: &[String],
+    provided: &[String],
     wl: &str,
 ) -> Result<(Vec<Json>, Vec<Json>)> {
     let services = arr(registry);
@@ -1104,10 +1171,10 @@ pub fn resolve_instances(
         }
         let v = exact.cloned().unwrap_or_else(|| newest(e));
         roots.extend(
-            arr(&v["spec"]["depends_on"])
-                .iter()
-                .map(|d| st(d).split('@').next().unwrap_or("").to_string())
-                .filter(|d| !d.is_empty()),
+            needed_by(&v)
+                .into_iter()
+                .map(|(d, _)| d)
+                .filter(|d| !provided.contains(d)),
         );
         let needs: Vec<Json> = spec_vars(&v)
             .iter()
@@ -1140,7 +1207,7 @@ pub fn resolve_instances(
     }
     roots.sort();
     roots.dedup();
-    let (chosen, _) = resolve_picks(registry, &roots)?;
+    let (chosen, _) = resolve_picks(registry, &roots, provided)?;
     let chosen: Vec<Json> = chosen
         .into_iter()
         .filter(|c| !present.contains(&st(&c["name"])))
@@ -1166,6 +1233,22 @@ pub fn resolve_instances(
     chosen.extend(rows);
     let needs = chosen.iter().flat_map(|s| arr(&s["needs"])).collect();
     Ok((chosen, needs))
+}
+
+/// The registry services the workloads `wl` links to run: what it needn't run itself.
+pub async fn linked_services(org: &str, wl: &str) -> Vec<String> {
+    let links = json_or(&["--org", org, "wl", "links", wl], json!({})).await;
+    let mut out = Vec::new();
+    for l in arr(&links["links_to"]) {
+        let linked = st(&l);
+        let a = ["--org", org, "--wl", linked.as_str(), "svc", "list"];
+        out.extend(
+            arr(&json_or(&a, json!([])).await)
+                .iter()
+                .map(|s| st(&s["registry_service"])),
+        );
+    }
+    out
 }
 
 /// The names of the services a workload has (instance names, not registry services).
@@ -1199,7 +1282,7 @@ pub async fn getting_started(org: &str) -> Json {
     // Built-in data services and proxies don't count: an imported registry has apps.
     let has_registry = arr(&registry).iter().any(|s| s["category"] == "app");
     let has_wl = !wls.is_empty();
-    let mut has_services = false;
+    let (mut has_services, mut opened) = (false, false);
     for w in &wls {
         let a = [
             "--org",
@@ -1209,12 +1292,32 @@ pub async fn getting_started(org: &str) -> Json {
             "wl",
             "show",
         ];
-        if !arr(&json_or(&a, Json::Null).await["services"]).is_empty() {
-            has_services = true;
-            break;
-        }
+        let services = arr(&json_or(&a, Json::Null).await["services"]);
+        has_services |= !services.is_empty();
+        opened |=
+            w["status"] == "applied" && services.iter().any(|s| !arr(&s["publish"]).is_empty());
     }
-    let deployed = wls.iter().any(|w| w["status"] == "applied");
+    let deployed: Vec<&Json> = wls.iter().filter(|w| w["status"] == "applied").collect();
+    let envs_up: std::collections::BTreeSet<String> =
+        deployed.iter().map(|w| st(&w["env"])).collect();
+    // Image access: every private registry the services' images come from has a login.
+    let logins = if has_org {
+        json_or(&["--org", org, "registry", "logins"], json!([])).await
+    } else {
+        json!([])
+    };
+    let login_hosts: Vec<String> = arr(&logins).iter().map(|l| st(&l["host"])).collect();
+    let private: std::collections::BTreeSet<String> = arr(&registry)
+        .iter()
+        .flat_map(|s| arr(&s["versions"]))
+        .map(|v| crate::setup::image_host(&st(&v["image"])))
+        .filter(|h| !crate::setup::PUBLIC_HOSTS.contains(&h.as_str()))
+        .collect();
+    let can_pull = has_registry
+        && private
+            .iter()
+            .all(|h| login_hosts.contains(h) || crate::environment::docker_login(h));
+    let first = deployed.first().map(|w| st(&w["name"])).unwrap_or_default();
     let q = if has_org {
         format!("?org={org}")
     } else {
@@ -1237,31 +1340,49 @@ pub async fn getting_started(org: &str) -> Json {
         ),
         (
             has_registry,
-            "Import the registry",
-            "The services you can deploy, with their images and settings.",
-            format!("/registry/import{q}"),
-            "Import",
+            "Add your services",
+            "Pick images from ghcr.io or Docker Hub (with their .env), or import a registry file.",
+            format!("/registry/new{q}"),
+            "Add services",
         ),
         (
-            has_wl,
+            can_pull,
+            "Let targets pull your images",
+            "A login for each private registry (a ghcr.io token with read:packages).",
+            format!("/manage/logins{q}"),
+            "Add a login",
+        ),
+        (
+            has_wl && has_services,
             "Create a workload",
-            "An environment (dev, qa, …) on a target.",
+            "An environment (dev, uat, …) on a target, with its services; you're asked for any value they need.",
             format!("/workloads/new{q}"),
             "Create",
         ),
         (
-            has_services,
-            "Add services and their secrets",
-            "Pick what runs in it; you're asked for any value it needs.",
-            format!("/workloads/new{q}"),
-            "Add services",
+            !deployed.is_empty(),
+            "Deploy",
+            "Plan, then start the containers; database users are made by the attached scripts.",
+            "/workloads".to_string(),
+            "Go to workloads",
         ),
         (
-            deployed,
-            "Deploy",
-            "Plan, then start the containers on the target.",
-            "/workloads".to_string(),
-            "Go to environments",
+            opened,
+            "Open it and sign in",
+            "Publish its UI on this machine and set the first login.",
+            if first.is_empty() {
+                "/workloads".to_string()
+            } else {
+                format!("/workloads/{first}{q}")
+            },
+            "Open the workload",
+        ),
+        (
+            envs_up.len() > 1,
+            "Bring up a second environment",
+            "Save the first as a stack (versions pinned), launch it in uat, then promote as you go.",
+            format!("/stacks/save{q}"),
+            "Save as stack",
         ),
     ];
     let next = steps.iter().position(|s| !s.0);
@@ -1297,20 +1418,51 @@ pub const MAX_NEEDS: usize = 16;
 /// The services picked and everything they depend on (`depends_on`, followed through),
 /// data first, then platform, then app, and the values they need, in the order the
 /// Create workload screen numbers its slots. Unknown names are an error.
-pub fn resolve_picks(registry: &Json, picked: &[String]) -> Result<(Vec<Json>, Vec<Json>)> {
+/// The registry services a version needs: its `depends_on`, and the services its env vars
+/// read (`from: service:<name>.…`, e.g. authrs's FRONTEND_URL reads dwigital-shell's
+/// public_url), each with why it's needed.
+pub fn needed_by(version: &Json) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = arr(&version["spec"]["depends_on"])
+        .iter()
+        .map(|d| {
+            (
+                st(d).split('@').next().unwrap_or("").to_string(),
+                String::new(),
+            )
+        })
+        .filter(|(d, _)| !d.is_empty())
+        .collect();
+    for e in arr(&version["spec"]["env"]) {
+        // `service:<wl>/<svc>` names another workload: not this one's to add.
+        if let Some(rest) = e["from"].as_str().and_then(|f| f.strip_prefix("service:"))
+            && let Some(name) = rest.split('.').next()
+            && !name.contains('/')
+            && !out.iter().any(|(d, _)| d == name)
+        {
+            out.push((name.to_string(), st(&e["name"])));
+        }
+    }
+    out
+}
+
+/// `picked` and everything they need (dependencies, and services their env reads), less
+/// what `provided` (the workload's linked workloads) already runs.
+pub fn resolve_picks(
+    registry: &Json,
+    picked: &[String],
+    provided: &[String],
+) -> Result<(Vec<Json>, Vec<Json>)> {
     let all = catalog(registry);
     let by_name = |n: &str| all.iter().find(|s| s["name"] == n);
-    let deps = |n: &str| -> Vec<String> {
+    let deps = |n: &str| -> Vec<(String, String)> {
         arr(registry)
             .iter()
             .find(|s| s["name"] == n)
-            .map(|s| arr(&newest(s)["spec"]["depends_on"]))
+            .map(|s| needed_by(&newest(s)))
             .unwrap_or_default()
-            .iter()
-            .map(|d| st(d).split('@').next().unwrap_or("").to_string())
-            .collect()
     };
     let mut seen: Vec<String> = Vec::new();
+    let mut why: std::collections::BTreeMap<String, String> = Default::default();
     let mut queue: Vec<String> = picked.to_vec();
     while let Some(n) = queue.pop() {
         if seen.contains(&n) {
@@ -1319,7 +1471,16 @@ pub fn resolve_picks(registry: &Json, picked: &[String]) -> Result<(Vec<Json>, V
         if by_name(&n).is_none() {
             return Err(anyhow!("the registry has no service {n}"));
         }
-        queue.extend(deps(&n));
+        for (d, var) in deps(&n) {
+            if provided.contains(&d) || seen.contains(&d) || picked.contains(&d) {
+                continue;
+            }
+            why.entry(d.clone()).or_insert_with(|| match var.as_str() {
+                "" => format!("{n} depends on it"),
+                v => format!("{n}'s {v} reads it"),
+            });
+            queue.push(d);
+        }
         seen.push(n);
     }
     // `all` is already in group order (data, platform, app), then by name.
@@ -1328,7 +1489,9 @@ pub fn resolve_picks(registry: &Json, picked: &[String]) -> Result<(Vec<Json>, V
         .filter(|s| seen.contains(&st(&s["name"])))
         .map(|s| {
             let mut s = s.clone();
-            s["added"] = json!(!picked.contains(&st(&s["name"])));
+            let name = st(&s["name"]);
+            s["added"] = json!(!picked.contains(&name));
+            s["why"] = json!(why.get(&name).cloned().unwrap_or_default());
             s
         })
         .collect();
@@ -1488,7 +1651,7 @@ pub async fn workload_new(
             .filter(|x| !x.is_empty())
             .map(String::from)
             .collect();
-        let (chosen, needs) = resolve_instances(&registry, &names, &instances, &[], &[], "")?;
+        let (chosen, needs) = resolve_instances(&registry, &names, &instances, &[], &[], &[], "")?;
         d["instancesCsv"] = json!(
             instances
                 .iter()
@@ -1732,8 +1895,10 @@ pub async fn service_new(
     if let (Some((csv, group, instances)), Some(wl)) = (picks, &wl) {
         let names = csv_names(csv);
         let have = present_names(&org, wl).await;
-        let (chosen, needs) =
-            resolve_instances(&registry, &names, &instances, &present, &have, wl)?;
+        let provided = linked_services(&org, wl).await;
+        let (chosen, needs) = resolve_instances(
+            &registry, &names, &instances, &present, &have, &provided, wl,
+        )?;
         d["instancesCsv"] = json!(
             instances
                 .iter()
@@ -2300,7 +2465,7 @@ mod tests {
         let inst = parse_instances(&json!("core1=service-kit@0.1.0,core2=service-kit"));
         assert_eq!(inst[1].version, "latest");
         assert_eq!(inst[0].token(), "core1=service-kit@0.1.0");
-        let (chosen, needs) = resolve_instances(&registry, &[], &inst, &[], &[], "").unwrap();
+        let (chosen, needs) = resolve_instances(&registry, &[], &inst, &[], &[], &[], "").unwrap();
         let names: Vec<String> = chosen.iter().map(|c| st(&c["name"])).collect();
         // The dependency comes along; service-kit itself doesn't, only its two instances.
         assert_eq!(names, ["postgres", "core1", "core2"]);
@@ -2310,12 +2475,13 @@ mod tests {
         assert_eq!(ids, ["core1.OLD_KEY", "core2.API_KEY"]);
         // A name a pick or the workload has, or a version that doesn't exist, is refused.
         let clash = parse_instances(&json!("postgres=service-kit"));
-        assert!(resolve_instances(&registry, &[], &clash, &[], &[], "").is_err());
+        assert!(resolve_instances(&registry, &[], &clash, &[], &[], &[], "").is_err());
         assert!(
-            resolve_instances(&registry, &[], &inst[..1], &[], &["core1".into()], "w").is_err()
+            resolve_instances(&registry, &[], &inst[..1], &[], &["core1".into()], &[], "w")
+                .is_err()
         );
         let gone = parse_instances(&json!("core3=service-kit@9.9.9"));
-        assert!(resolve_instances(&registry, &[], &gone, &[], &[], "").is_err());
+        assert!(resolve_instances(&registry, &[], &gone, &[], &[], &[], "").is_err());
         assert_eq!(
             instances_query(&inst),
             "core1%3Dservice-kit%400.1.0,core2%3Dservice-kit%40latest"

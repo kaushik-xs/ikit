@@ -6,6 +6,8 @@ version: 1
 state:
   pickOrg: "{{ org }}"
   picked: []
+  checking: false
+  upd: null
 root:
   type: stack
   props: { gap: 16 }
@@ -20,8 +22,30 @@ root:
             - type: ui-select
               props: { options: "{{ orgOptions }}", bind: pickOrg }
               on: { change: { action: navigate, url: "/registry?org={{ pickOrg }}" } }
+        - { type: ui-button, props: { label: Check for updates, icon: refresh, variant: outline, disabled: "{{ checking && upd == null }}" }, on: { click: { action: set_state, key: checking, value: true } } }
         - { type: ui-button, props: { label: Import, icon: upload, variant: outline, href: "/registry/import?org={{ org }}" } }
         - { type: ui-button, props: { label: Add service, icon: add, href: "/registry/new?org={{ org }}" } }
+
+    # Check for updates: newer version tags of every service's image (`ikit registry sync`,
+    # through /api/registry/updates), asked for on demand since it asks each registry.
+    - { type: ui-live-data, props: { url: /api/registry/updates, params: { org: "{{ org }}" }, into: upd, every: 3600000, paused: "{{ !checking || upd != null }}" } }
+    - type: if
+      props: { when: "{{ checking && upd == null }}" }
+      children: [ { type: ui-alert, props: { variant: info, title: Checking for newer versions…, description: "Asking each image's registry for its tags." } } ]
+    - type: if
+      props: { when: "{{ upd != null }}" }
+      children:
+        - type: ui-alert
+          props: { variant: "{{ upd.updates.length > 0 ? 'warning' : 'success' }}", title: "{{ upd.updates.length > 0 ? upd.updates.length + ' with a newer version' : 'Everything is on its newest version' }}", description: "{{ upd.note }}" }
+          children:
+            - type: element
+              style: { display: flex, gap: 8, flex-wrap: wrap, margin-top: 8 }
+              children:
+                - type: list
+                  props: { items: "{{ upd.updates }}", as: u }
+                  style: { display: contents }
+                  children:
+                    - { type: ui-button, props: { label: "{{ u.name + ' ' + u.current + ' → ' + u.newest }}", size: sm, variant: outline, href: "{{ '/registry/edit?org=' + org + '&name=' + u.name }}" } }
 
     - type: ui-card
       children:

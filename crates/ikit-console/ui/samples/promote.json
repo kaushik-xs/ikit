@@ -1,0 +1,12 @@
+{
+  "org": "acme",
+  "from": "dev-wl-acme-00001",
+  "to": "uat-wl-acme-00001",
+  "wlOptions": [{ "value": "dev-wl-acme-00001", "label": "dev-wl-acme-00001" }, { "value": "uat-wl-acme-00001", "label": "uat-wl-acme-00001" }],
+  "rows": [
+    { "service": "orders", "from": "1.5.0", "to": "1.4.2", "action": "upgrade", "label": "Moves up" },
+    { "service": "postgres", "from": "18.4.0", "to": "18.4.0", "action": "same", "label": "Same" }
+  ],
+  "moving": 1,
+  "crumbs": [{ "label": "Environments", "href": "/environments?org=acme" }, { "label": "Promote" }]
+}

@@ -104,6 +104,7 @@ root:
                     - { type: include, props: { name: menu-act, with: { label: Redeploy (force), action: redeploy } } }
                     - { type: include, props: { name: menu-act, with: { label: Run post-apply hooks, action: hooks } } }
                     - { type: ui-menu-item, props: { label: Save as stack…, href: "{{ '/stacks/save?org=' + org + '&wl=' + wl.name }}" } }
+                    - { type: ui-menu-item, props: { label: Promote into this…, href: "{{ '/environments/promote?org=' + org + '&to=' + wl.name }}" } }
                     - { type: ui-menu-separator }
                     - type: ui-menu-item
                       props: { label: Destroy or remove… , variant: destructive }
@@ -117,6 +118,21 @@ root:
         - { type: ui-stat, props: { label: Routes, value: "{{ routes.length }}", description: "domains via the reverse proxy" } }
         - { type: ui-stat, props: { label: Deploys, value: "{{ runs.length }}", description: "apply and destroy history" } }
 
+    # The newest job for it failed: why, and the fix when ikit knows one (pages::fix_for).
+    - type: if
+      props: { when: "{{ blocked }}" }
+      children:
+        - type: ui-alert
+          props: { variant: destructive, title: "{{ blocked.title + ' failed' }}", description: "{{ blocked.error }}" }
+          children:
+            - type: element
+              style: { display: flex, gap: 8, margin-top: 10 }
+              children:
+                - type: if
+                  props: { when: "{{ blocked.fix.href }}" }
+                  children: [ { type: ui-button, props: { label: "{{ blocked.fix.label }}", size: sm, href: "{{ blocked.fix.href }}" } } ]
+                - { type: ui-button, props: { label: Open the job, size: sm, variant: outline, href: "{{ blocked.href }}" } }
+
     # First login: values the registry says to ask a person (`ask:`), e.g. the admin's
     # email and password; saving re-runs the seed hook so the admin exists with them.
     - type: if
@@ -125,6 +141,9 @@ root:
         - type: ui-card
           props: { title: First login, description: "Who signs in first. Saved in the workload (secrets encrypted){{ firstLogin.seed ? ', then the ' + firstLogin.seed + ' hook runs so the admin exists with them' : '; they take effect on the next deploy' }}." }
           children:
+            - type: if
+              props: { when: "{{ firstLogin.waiting }}" }
+              children: [ { type: ui-alert, props: { variant: warning, title: Not used yet, description: "{{ firstLogin.waiting }}" } } ]
             - type: stack
               props: { gap: 12 }
               children:

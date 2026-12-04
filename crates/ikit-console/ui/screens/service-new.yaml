@@ -280,7 +280,7 @@ root:
                           attrs: { class: k-row }
                           children:
                             - { type: text, props: { value: "{{ p.label }}" }, attrs: { class: t } }
-                            - { type: text, props: { value: "{{ p.added ? p.group + ' · dependency' : (p.instance ? p.group + ' · instance' : p.group) }}" }, attrs: { class: "r mut" } }
+                            - { type: text, props: { value: "{{ p.added ? p.group + (p.why ? ' · added: ' + p.why : ' · dependency') : (p.instance ? p.group + ' · instance' : p.group) }}" }, attrs: { class: "r mut" } }
                 - type: ui-button
                   props: { label: Change, variant: outline, href: "{{ '/services/new?org=' + org + '&wl=' + wl }}" }
                   style: { margin-top: 12, width: 100% }

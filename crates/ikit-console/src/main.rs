@@ -20,6 +20,7 @@ mod launch;
 mod manage;
 mod ops;
 mod pages;
+mod promote;
 mod render;
 mod runbooks;
 mod scripts;
@@ -513,6 +514,28 @@ async fn stack_check(AxJson(a): AxJson<stacks::Answers>) -> Response {
         AxJson(stacks::check(&stack, &a).await),
     )
         .into_response()
+}
+
+/// Promote: one workload to the versions another runs (e.g. uat to dev's).
+async fn promote_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = stacks::current_org(q.get("org").map(String::as_str)).await;
+    let d = promote::page(
+        &org,
+        q.get("from").map(String::as_str),
+        q.get("to").map(String::as_str),
+    )
+    .await;
+    page(&app, "promote", "environments", "Promote", Ok(d)).await
+}
+
+async fn promote_api(State(app): State<Shared>, AxJson(r): AxJson<promote::Request>) -> Response {
+    if !name_ok(&r.org) || !name_ok(&r.from) || !name_ok(&r.to) || r.from == r.to {
+        return bad("pick two different workloads");
+    }
+    started(promote::start(&app.jobs, request_key(&("promote", &r)), r))
 }
 
 /// Save as stack: a workload written down as a stack with pinned versions.
@@ -1650,11 +1673,30 @@ async fn target_edge(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
 }
 
 async fn registry_import(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
-    let (org, file, scripts) = (s(&b, "org"), s(&b, "file"), s(&b, "scripts"));
+    let (org, mut file, scripts) = (s(&b, "org"), s(&b, "file"), s(&b, "scripts"));
     if !name_ok(&org) {
         return bad("no such org");
     }
-    if !std::path::Path::new(&file).is_file() {
+    // Pasted: checked here, then written where the job can read it.
+    let text = b["text"].as_str().unwrap_or("");
+    let pasted = !text.trim().is_empty();
+    if pasted {
+        if text.len() > 2 * 1024 * 1024 {
+            return bad("that registry is too big (2 MB at most)");
+        }
+        if let Err(e) = serde_yaml_ng::from_str::<ikit_core::registry::RegistryFile>(text) {
+            return bad(format!("couldn't read the registry: {e}"));
+        }
+        let path = std::env::temp_dir().join(format!(
+            "ikit-console-import-{}-{}.yaml",
+            std::process::id(),
+            request_key(&("paste", text))
+        ));
+        if let Err(e) = std::fs::write(&path, text) {
+            return bad(format!("couldn't keep the pasted registry: {e}"));
+        }
+        file = path.display().to_string();
+    } else if !std::path::Path::new(&file).is_file() {
         return bad(format!("file not found: {file}"));
     }
     let id = app.jobs.start(
@@ -1666,6 +1708,21 @@ async fn registry_import(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
             ctx.step("Import registry");
             ctx.ikit(&["--org", &org, "registry", "import", &file])
                 .await?;
+            let list = ctx.ikit_json(&["--org", &org, "registry", "list"]).await?;
+            let moving = pages::arr(&list)
+                .iter()
+                .flat_map(|s| pages::arr(&s["versions"]))
+                .filter(|v| {
+                    v["digest"].is_null()
+                        && ikit_core::registry::is_moving_tag(v["image"].as_str().unwrap_or(""))
+                })
+                .count();
+            if moving > 0 {
+                ctx.warn(format!(
+                    "{moving} service(s) run :latest: a deploy gets whatever it is then. Pin them in Services (filter Image tag: Moving tag, then Pin latest versions)."
+                ));
+                ctx.link("Pin the ones on :latest", format!("/registry?org={org}"));
+            }
             ctx.step("Add scripts");
             let dir = std::path::Path::new(&scripts);
             if scripts.is_empty() || !dir.is_dir() {
@@ -1682,6 +1739,9 @@ async fn registry_import(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 }
             }
             ctx.link("Registry", format!("/registry?org={org}"));
+            if pasted {
+                let _ = std::fs::remove_file(&file);
+            }
             Ok(())
         },
     );
@@ -2018,7 +2078,7 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
         Ok(r) => r,
         Err(e) => return bad(e),
     };
-    match pages::resolve_instances(&registry, &names, &instances, &[], &[], "") {
+    match pages::resolve_instances(&registry, &names, &instances, &[], &[], &[], "") {
         Ok((_, needs)) if needs.len() > pages::MAX_NEEDS => bad(format!(
             "these services need {} values, more than this form takes ({}): create it with `ikit wl create` and `ikit svc add`",
             needs.len(),
@@ -2076,7 +2136,7 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         Err(e) => return bad(e),
     };
     let (chosen, needs) =
-        match pages::resolve_instances(&registry, &names, &instances, &[], &[], "") {
+        match pages::resolve_instances(&registry, &names, &instances, &[], &[], &[], "") {
             Ok(x) => x,
             Err(e) => return bad(e),
         };
@@ -2218,6 +2278,8 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
             ctx.info(format!("created {wl}"));
             ctx.meta_push("created", json!({ "org": org, "wl": wl }));
             ctx.about(&org, &wl);
+            // Linked now, so a later step that fails still leads to it.
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
             for (g, svcs) in &groups {
                 ctx.step(&format!("Add {g} services"));
                 let mut args: Vec<String> = [
@@ -2317,7 +2379,6 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 ctx.step("Status");
                 ctx.ikit(&[&w[..], &["status"]].concat()).await?;
             }
-            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
             Ok(())
         },
     );
@@ -2522,7 +2583,10 @@ async fn service_values(AxJson(b): AxJson<Json>) -> Response {
     };
     let present = pages::present_services(&org, &wl).await;
     let have = pages::present_names(&org, &wl).await;
-    match pages::resolve_instances(&registry, &names, &instances, &present, &have, &wl) {
+    let provided = pages::linked_services(&org, &wl).await;
+    match pages::resolve_instances(
+        &registry, &names, &instances, &present, &have, &provided, &wl,
+    ) {
         Ok((_, needs)) if needs.len() > pages::MAX_NEEDS => bad(format!(
             "these services need {} values, more than this form takes ({}): add them with `ikit svc add`",
             needs.len(),
@@ -2564,11 +2628,13 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
     };
     let present = pages::present_services(&org, &wl).await;
     let have = pages::present_names(&org, &wl).await;
-    let (chosen, needs) =
-        match pages::resolve_instances(&registry, &names, &instances, &present, &have, &wl) {
-            Ok(x) => x,
-            Err(e) => return bad(e),
-        };
+    let provided = pages::linked_services(&org, &wl).await;
+    let (chosen, needs) = match pages::resolve_instances(
+        &registry, &names, &instances, &present, &have, &provided, &wl,
+    ) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
     // Slot bI holds the backend picked for stores[i], "" for the env's default.
     let env = pages::arr(
         &ikit::json(&["--org", &org, "wl", "list"])
@@ -3342,6 +3408,64 @@ async fn registry_version_add(State(app): State<Shared>, AxJson(b): AxJson<Json>
     registry_job(&app, &b, format!("Add {name} {version}"), args, org, name)
 }
 
+/// Newer version tags of every service's image (`ikit registry sync`, without adding them):
+/// `{ updates [{ name, current, newest, count }], note }`. Images on a moving tag (`latest`)
+/// have no versions to compare and are left out.
+async fn registry_updates_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    let list = ikit::json_or(&["--org", &org, "registry", "list"], json!([])).await;
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut skipped = 0;
+    for s in pages::arr(&list) {
+        let name = pages::st(&s["name"]);
+        let newest = pages::arr(&s["versions"])
+            .into_iter()
+            .max_by_key(|v| v["id"].as_i64().unwrap_or(0))
+            .unwrap_or(Json::Null);
+        if ikit_core::registry::is_moving_tag(newest["image"].as_str().unwrap_or("")) {
+            skipped += 1;
+            continue;
+        }
+        let org = org.clone();
+        tasks.spawn(async move {
+            let r = ikit::json_or(&["--org", &org, "registry", "sync", &name], Json::Null).await;
+            (name, pages::st(&newest["version"]), r)
+        });
+    }
+    let mut updates = Vec::new();
+    let mut failed = 0;
+    while let Some(Ok((name, current, r))) = tasks.join_next().await {
+        if r.is_null() {
+            failed += 1;
+            continue;
+        }
+        let newer = pages::arr(&r["new_versions"]);
+        if let Some(first) = newer.first() {
+            updates.push(json!({ "name": name, "current": current, "newest": first[0], "count": newer.len() }));
+        }
+    }
+    updates.sort_by(|a, b| pages::st(&a["name"]).cmp(&pages::st(&b["name"])));
+    let mut note = Vec::new();
+    if skipped > 0 {
+        note.push(format!(
+            "{skipped} on :latest have no versions to compare (pin them instead)"
+        ));
+    }
+    if failed > 0 {
+        note.push(format!(
+            "{failed} couldn't be checked (a private registry needs a login)"
+        ));
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        AxJson(json!({ "updates": updates, "note": if note.is_empty() { "Open one to add its newer version.".to_string() } else { note.join("; ") + "." } })),
+    )
+        .into_response()
+}
+
 /// Adds every version of the image newer than the service's newest one (`ikit registry
 /// sync --add`), each with the newest one's settings.
 async fn registry_sync_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
@@ -3947,6 +4071,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/registry/edit", post(registry_update))
         .route("/api/registry/versions", post(registry_version_add))
         .route("/api/registry/sync", post(registry_sync_add))
+        .route("/api/registry/updates", get(registry_updates_api))
         .route("/api/registry/version", post(registry_version_set))
         .route("/api/registry/env", post(env::registry_env_save))
         .route("/api/registry/env/remove", post(env::registry_env_remove))
@@ -3980,6 +4105,8 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/secrets", post(secret_set))
         .route("/new", get(new_page))
         .route("/stacks", get(stacks_page))
+        .route("/environments/promote", get(promote_page))
+        .route("/api/promote", post(promote_api))
         .route("/stacks/save", get(stack_save_page))
         .route("/api/stacks/save", post(stack_save))
         .route("/stacks/{id}", get(stack_page))

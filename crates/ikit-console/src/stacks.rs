@@ -402,7 +402,7 @@ pub async fn page(id: &str, wanted: Option<&str>) -> Result<Json> {
     }))
 }
 
-async fn current_org(wanted: Option<&str>) -> String {
+pub async fn current_org(wanted: Option<&str>) -> String {
     let orgs = json_or(&["org", "list"], json!([])).await;
     let list = orgs.as_array().cloned().unwrap_or_default();
     let name = |o: &Json| o["name"].as_str().unwrap_or_default().to_string();
@@ -497,6 +497,10 @@ pub async fn run(ctx: Ctx, stack: Stack, a: Answers) -> Result<()> {
     ctx.ikit_env(&refs, &env).await?;
     ctx.fact("Stack", stack.recipe.name.clone());
     ctx.fact("Environment", a.env.clone());
+    ctx.link(
+        &format!("Its workloads in {}", a.env),
+        format!("/workloads?org={}&env={}", a.org, a.env),
+    );
     Ok(())
 }
 
@@ -585,6 +589,12 @@ pub async fn save_page(
         .and_then(|f| f["text"].as_str())
         .unwrap_or_default();
     let head: RecipeHead = serde_yaml_ng::from_str(recipe)?;
+    let moving: Vec<String> = preview["moving"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.as_str().map(String::from))
+        .collect();
     let mut rows = Vec::new();
     for w in &head.workloads {
         for (group, services) in &w.groups {
@@ -596,6 +606,7 @@ pub async fn save_page(
                     "group": group,
                     "service": service,
                     "version": version,
+                    "moving": moving.contains(s),
                 }));
             }
         }
@@ -614,6 +625,8 @@ pub async fn save_page(
     );
     d["files"] = json!(files);
     d["skipped"] = preview["skipped"].clone();
+    d["moving"] = json!(moving.join(", "));
+    d["movingCount"] = json!(moving.len());
     Ok(d)
 }
 
@@ -630,6 +643,9 @@ pub struct SaveRequest {
     pub with_links: bool,
     #[serde(default)]
     pub replace: bool,
+    /// Pin versions on a moving image tag to the image's current digest first.
+    #[serde(default)]
+    pub pin_digests: bool,
 }
 
 /// Starts the save job (`ikit wl save-stack` into the stacks folder); its id.
@@ -677,6 +693,9 @@ pub fn save_start(jobs: &crate::jobs::Jobs, key: u64, r: SaveRequest) -> Result<
             }
             if r.replace {
                 args.push("--replace");
+            }
+            if r.pin_digests {
+                args.push("--pin-digests");
             }
             ctx.ikit(&args).await?;
             ctx.fact("Stack", r.name.clone());

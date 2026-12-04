@@ -34,6 +34,7 @@ mod orgs;
 mod paths;
 mod ports;
 mod profiles;
+mod promote;
 mod registry;
 mod registry_auth;
 mod registry_edit;
@@ -87,6 +88,7 @@ pub use orgs::{
 pub use paths::{OrgPaths, Paths};
 pub use ports::{PortEntry, PortReport};
 pub use profiles::AddProfile;
+pub use promote::PromoteChange;
 pub use registry::{AddVersion, Outdated, RegistryFilter};
 pub use registry_edit::{ServiceChanges, VersionChanges, VersionUpdate};
 pub use registry_ghcr::{GhcrPackage, GhcrReport};

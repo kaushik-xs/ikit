@@ -65,6 +65,17 @@ pub enum WorkloadCmd {
     Unlink { provider: String },
     /// Show which workloads the selected one links to, and which link to it.
     Links { name: Option<String> },
+    /// Promote: move the selected workload's services (or --wl's) to the versions `--from`
+    /// runs, e.g. uat to what dev runs now, each pinned to that version. Values stay: each
+    /// environment keeps its own. Deploy afterwards with `ikit apply`.
+    Promote {
+        /// The workload whose versions to take.
+        #[arg(long)]
+        from: String,
+        /// Show what would change, and stop.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Save the selected workload as a stack: a folder `ikit up` deploys again, anywhere, on
     /// the same versions. Every service is pinned (`core@1.4.2`); the folder holds the
     /// recipe, those registry versions and the scripts its hooks run. Required secrets
@@ -86,6 +97,10 @@ pub enum WorkloadCmd {
         /// Show the stack without writing it.
         #[arg(long)]
         dry_run: bool,
+        /// Pin versions on a moving image tag (`:latest`) to the image's current digest
+        /// first, so the stack deploys exactly that image (`registry version pin`).
+        #[arg(long)]
+        pin_digests: bool,
     },
 }
 
@@ -219,6 +234,45 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
                 }
             }
         }
+        WorkloadCmd::Promote { from, dry_run } => {
+            let wl = app.resolve_workload_name(ctx.wl.as_deref())?;
+            let plan = app.promote_plan(&from, &wl).await?;
+            let changes = if dry_run {
+                plan.clone()
+            } else {
+                app.promote(&from, &wl).await?
+            };
+            if ctx.output == Output::Json {
+                return print_json(
+                    &serde_json::json!({ "from": from, "to": wl, "plan": plan, "changed": !dry_run && changes.iter().any(|c| c.moves()) }),
+                );
+            }
+            let mut t = table(&["SERVICE", from.as_str(), wl.as_str(), "CHANGE"]);
+            for c in &plan {
+                let change = match c.action.as_str() {
+                    "missing" => format!("not in {wl}: add it with `ikit svc add`"),
+                    "extra" => format!("only in {wl}: left as it is"),
+                    a => a.to_owned(),
+                };
+                t.add_row(vec![
+                    c.service.clone(),
+                    c.from.clone().unwrap_or_else(|| "—".into()),
+                    c.to.clone().unwrap_or_else(|| "—".into()),
+                    change,
+                ]);
+            }
+            println!("{t}");
+            let moving = plan.iter().filter(|c| c.moves()).count();
+            match (dry_run, moving) {
+                (_, 0) => println!("{wl} already runs {from}'s versions."),
+                (true, n) => {
+                    println!("Promoting would move {n} service(s); values stay as they are.")
+                }
+                (false, n) => {
+                    println!("Moved {n} service(s) in {wl}. Deploy with `ikit apply --wl {wl}`.")
+                }
+            }
+        }
         WorkloadCmd::SaveStack {
             name,
             dir,
@@ -226,10 +280,17 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
             with_links,
             replace,
             dry_run,
+            pin_digests,
         } => {
             let wl = app.resolve_workload_name(ctx.wl.as_deref())?;
             let stack = app
-                .stack_from_workload(&wl, &name, &description, with_links)
+                .stack_from_workload(
+                    &wl,
+                    &name,
+                    &description,
+                    with_links,
+                    pin_digests && !dry_run,
+                )
                 .await?;
             let dir = dir.clone().unwrap_or_else(|| (&name).into());
             let files = stack.files()?;
@@ -243,10 +304,20 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
                     "written": !dry_run,
                     "files": files.iter().map(|(f, t)| serde_json::json!({ "file": f, "text": t })).collect::<Vec<_>>(),
                     "skipped": stack.skipped,
+                    "moving": stack.moving,
+                    "pinned_now": stack.pinned_now,
                 }));
             }
             if dry_run {
                 println!("{}", files[0].1);
+            }
+            for s in &stack.pinned_now {
+                println!("Pinned {s} to its image's current digest.");
+            }
+            for s in &stack.moving {
+                warn(format!(
+                    "{s} uses a moving image tag: the stack gets whatever it points to when deployed (--pin-digests pins it)"
+                ));
             }
             for s in &stack.skipped {
                 warn(format!("not in the stack: {s}"));

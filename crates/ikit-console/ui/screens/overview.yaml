@@ -55,7 +55,7 @@ root:
               font-size: 17
           - type: text
             props:
-              value: '{{ ''Six steps from an empty org to running containers'' + (org ? '' in '' + org : '''') + ''. The next one is highlighted.'' }}'
+              value: '{{ ''Eight steps from an empty org to two running environments'' + (org ? '' in '' + org : '''') + ''. The next one is highlighted.'' }}'
             attrs:
               class: mut
         - type: element
