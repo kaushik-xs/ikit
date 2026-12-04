@@ -75,6 +75,18 @@ root:
                 # of the picked ones are still in use and leaves them.
                 - type: ui-data-table-bulk
                   children:
+                    # Each picked service's latest version pinned to its image's current
+                    # digest (deploys then use image@sha256:…), in one job.
+                    - type: ui-button
+                      props: { label: Pin latest versions, size: sm, variant: outline, disabled: "{{ readOnly }}" }
+                      attrs: { title: "Pin each selected service's latest version to its image's current digest" }
+                      on:
+                        click:
+                          - action: submit
+                            endpoint: /api/registry/pin-many
+                            body: { org: "{{ org }}", names: "{{ join(picked, ',') }}" }
+                            into: resp
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                     - type: ui-button
                       props: { label: Delete selected…, size: sm, variant: destructive, disabled: "{{ readOnly }}" }
                       on: { click: { action: navigate, url: "/delete/services?org={{ org }}&names={{ join(picked, ',') }}" } }

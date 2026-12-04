@@ -3239,6 +3239,82 @@ async fn registry_version_pin(State(app): State<Shared>, AxJson(b): AxJson<Json>
     registry_job(&app, &b, title, args, org, name)
 }
 
+/// Pins the latest version of each picked service to its image's current digest, in one
+/// job (`ikit registry version pin` each): the Services page's bulk "Pin latest versions".
+/// The latest is the newest added, as the page shows it. One that fails is logged and the
+/// rest still run; the job fails at the end if any did. Body: `{ org, names: [ … ] }`.
+async fn registry_pin_many(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let org = s(&b, "org");
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    let names: Vec<String> = items(&b, "names");
+    if names.is_empty() {
+        return bad("select the services to pin");
+    }
+    if names.len() > 200 {
+        return bad("pin at most 200 services at once");
+    }
+    if let Some(n) = names.iter().find(|n| !name_ok(n)) {
+        return bad(format!("no such service: {n}"));
+    }
+    let mut steps: Vec<String> = vec!["Find the latest versions".into()];
+    steps.extend(names.iter().map(|n| format!("Pin {n}")));
+    let refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let title = match names.as_slice() {
+        [n] => format!("Pin {n}'s latest version"),
+        _ => format!("Pin the latest versions of {} services", names.len()),
+    };
+    let id = app.jobs.start(
+        request_key(&("registry-pin-many", &b)),
+        &title,
+        "registry",
+        &refs,
+        move |ctx| async move {
+            ctx.step("Find the latest versions");
+            let list = ctx
+                .ikit_json(&["--org", &org, "registry", "list"])
+                .await?;
+            let latest = |name: &str| -> Option<String> {
+                list.as_array()?
+                    .iter()
+                    .find(|s| s["name"] == name)?["versions"]
+                    .as_array()?
+                    .iter()
+                    .max_by_key(|v| v["id"].as_i64().unwrap_or(0))?["version"]
+                    .as_str()
+                    .map(str::to_string)
+            };
+            let mut failed: Vec<String> = Vec::new();
+            for name in &names {
+                ctx.step(&format!("Pin {name}"));
+                let Some(version) = latest(name) else {
+                    ctx.warn(format!("{name}: not in the registry or has no versions"));
+                    failed.push(name.clone());
+                    continue;
+                };
+                let args = ["--org", &org, "registry", "version", "pin", name, &version];
+                if let Err(e) = ctx.ikit(&args).await {
+                    ctx.warn(format!("{name} {version}: {e}"));
+                    failed.push(name.clone());
+                }
+            }
+            ctx.link("Back to Services", format!("/registry?org={org}"));
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!(
+                    "couldn't pin {} of {}: {}",
+                    failed.len(),
+                    names.len(),
+                    failed.join(", ")
+                ))
+            }
+        },
+    );
+    started(id)
+}
+
 // ───────────────────────────── delete
 
 /// A route is `host` or `host/path`.
@@ -3699,6 +3775,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/services/env/restore", post(env::service_env_restore))
         .route("/registry/env-compare", get(env::env_compare_page))
         .route("/api/registry/pin", post(registry_version_pin))
+        .route("/api/registry/pin-many", post(registry_pin_many))
         .route("/services/new", get(service_new))
         .route("/services/edit", get(service_edit_page))
         .route("/api/services", post(service_add))
