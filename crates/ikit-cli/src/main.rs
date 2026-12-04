@@ -177,6 +177,10 @@ enum Command {
     /// hosts, containers) resolved from ikit's state.
     #[command(subcommand)]
     Script(cmd::script::ScriptCmd),
+    /// Every credential the org keeps (service secrets, registry logins, provider profiles,
+    /// MCP tokens): where each is used, and rotation. Values are never shown.
+    #[command(subcommand)]
+    Cred(cmd::cred::CredCmd),
     /// Serve ikit tools to AI agents over MCP (stdio or HTTP).
     #[command(subcommand)]
     Mcp(cmd::mcp::McpCmd),
@@ -437,6 +441,7 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
         Command::Script(c) => cmd::script::run(ctx, c).await,
         Command::Storage(c) => cmd::storage::run(ctx, c).await,
         Command::Backup(c) => cmd::backup::run(ctx, c).await,
+        Command::Cred(c) => cmd::cred::run(ctx, c).await,
         Command::Mcp(c) => cmd::mcp::run(ctx, c).await,
         Command::Net(c) => cmd::net::run(ctx, c).await,
         Command::Route(c) => cmd::route::run(ctx, c).await,

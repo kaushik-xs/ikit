@@ -1006,6 +1006,29 @@ Show script runs, newest first (of every workload, or --wl's)
 - `<NAME>`
 - `--limit`
 
+## `ikit cred`
+
+Every credential the org keeps (service secrets, registry logins, provider profiles, MCP tokens): where each is used, and rotation. Values are never shown
+
+### `ikit cred list`
+
+List every credential the org keeps (service secrets, registry logins, provider profiles, MCP tokens) with where each is used. Values are never shown
+
+- `--kind` Only these kinds: service-secret, registry-login, profile or mcp-token
+
+### `ikit cred where`
+
+Show one credential and what reads it
+
+- `<ID>`
+
+### `ikit cred rotate`
+
+Give a credential a new value: generated (`--generate`, for secrets ikit generates) or read from a prompt or IKIT_SECRET_VALUE. Names the workloads to redeploy; nothing is redeployed by itself
+
+- `<ID>`
+- `--generate`
+
 ## `ikit mcp`
 
 Serve ikit tools to AI agents over MCP (stdio or HTTP)

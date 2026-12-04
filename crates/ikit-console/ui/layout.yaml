@@ -1233,6 +1233,38 @@ root:
             value: Access
       - type: element
         props:
+          tag: a
+        attrs:
+          href: /credentials
+          title: Credentials
+          data-tip: "Credentials: every secret ikit keeps, where it's used, and rotation"
+          aria-current: '{{ nav == ''credentials'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''credentials'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''shield''] }}'
+        - type: text
+          props:
+            value: Credentials
+      - type: element
+        props:
           tag: div
         attrs:
           title: 'ikit home: {{ ikitHome }}'

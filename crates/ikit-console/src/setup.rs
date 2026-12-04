@@ -602,7 +602,15 @@ mod tests {
         assert_eq!(a["registries"][0]["services"], "sim, worker");
         assert_eq!(a["apis"], json!(["s3", "sqs"]));
         assert_eq!(a["apiUsers"][0]["users"], "core.assets, sim.assets");
-        assert_eq!(a["mode"], "aws", "nothing to pick from: make them");
+        assert_eq!(
+            a["mode"], "local",
+            "this machine, nothing to pick from: run them here"
+        );
+        let remote = access_needs(&services, "dev", &json!([]), &none, false, |_| false);
+        assert_eq!(
+            remote["mode"], "aws",
+            "another machine, nothing to pick from: make them"
+        );
 
         // Logged in (or docker-logged-in on this machine), and bound: nothing to ask.
         let logins = json!([{ "host": "ghcr.io", "username": "me" }]);

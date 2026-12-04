@@ -12,6 +12,7 @@
 
 mod access;
 mod alerts;
+mod creds;
 mod env;
 mod environment;
 mod ikit;
@@ -616,6 +617,39 @@ async fn routes_status_api(Query(q): Query<HashMap<String, String>>) -> Response
         AxJson(json!({ "rows": v })),
     )
         .into_response()
+}
+
+/// Credentials: every secret the org keeps, where each is used, rotation.
+async fn credentials_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = stacks::current_org(q.get("org").map(String::as_str)).await;
+    let d = creds::page(&org).await;
+    page(&app, "credentials", "credentials", "Credentials", Ok(d)).await
+}
+
+async fn credentials_rotate(
+    State(app): State<Shared>,
+    AxJson(r): AxJson<creds::Rotate>,
+) -> Response {
+    let id_ok = !r.id.is_empty()
+        && r.id.len() <= 300
+        && !r.id.starts_with('-')
+        && r.id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c));
+    if !name_ok(&r.org) || !id_ok {
+        return bad("no such credential");
+    }
+    if !r.generate && r.value.is_empty() {
+        return bad("give the new value");
+    }
+    if r.value.len() > 16 * 1024 || r.value.contains('\0') {
+        return bad("that value isn't accepted");
+    }
+    let key = request_key(&("cred", &r.org, &r.id, r.generate));
+    started(creds::start(&app.jobs, key, r))
 }
 
 /// A target's host ports: who holds each, reserved ones, what's free.
@@ -4244,6 +4278,8 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/expose/check", get(expose_check_api))
         .route("/api/expose", post(expose_api))
         .route("/api/routes/status", get(routes_status_api))
+        .route("/credentials", get(credentials_page))
+        .route("/api/credentials/rotate", post(credentials_rotate))
         .route("/targets/ports", get(ports_page))
         .route("/api/targets/ports/reserve", post(ports_reserve))
         .route("/environments/promote", get(promote_page))

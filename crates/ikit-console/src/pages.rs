@@ -823,7 +823,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         .filter(|j| j.status.label() == "Failed")
         .map(|j| {
             let error = j.error.clone().unwrap_or_default();
-            json!({ "title": j.title, "error": error, "href": format!("/jobs/{}", j.id), "fix": fix_for(&org, &name, &error) })
+            json!({ "title": j.title, "error": error, "href": format!("/jobs/{}", j.id), "fix": fix_for(&org, name, &error) })
         })
         .unwrap_or(Json::Null);
     let last = runs.first().cloned().unwrap_or(Json::Null);

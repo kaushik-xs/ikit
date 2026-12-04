@@ -4,6 +4,7 @@
 
 use crate::Command;
 use crate::cmd::backup::BackupCmd;
+use crate::cmd::cred::CredCmd;
 use crate::cmd::edge::EdgeCmd;
 use crate::cmd::group::GroupCmd;
 use crate::cmd::hook::HookCmd;
@@ -201,6 +202,10 @@ impl Command {
                 BackupCmd::Run { .. } | BackupCmd::Restore { .. } | BackupCmd::Prune { .. } => {
                     Write
                 }
+            },
+            Command::Cred(c) => match c {
+                CredCmd::List { .. } | CredCmd::Where { .. } => Read,
+                CredCmd::Rotate { .. } => Write,
             },
             Command::Mcp(c) => match c {
                 McpCmd::Serve { .. } => Access::Server,

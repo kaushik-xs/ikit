@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod cred;
 pub mod deploy;
 pub mod doctor;
 pub mod edge;
