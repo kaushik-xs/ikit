@@ -1173,6 +1173,10 @@ Stop a group (or, without --group, every group) joining a Docker network
 
 Route domains to the workload's services through the target's reverse proxy
 
+### `ikit route status`
+
+Each domain's health: whether its DNS points at the target and HTTPS answers
+
 ### `ikit route add`
 
 Route a domain (and optional path prefix) through the target's reverse proxy, with a certificate from ACME, to a service (its port is published on the host's loopback address only), to a folder of static files the proxy serves itself (`--static`), or to an address such as a process on the host (`--to`). Takes effect on the next apply
@@ -1513,6 +1517,16 @@ Open the workload to browsers: publish the browser-facing ports (`public: true` 
 
 - `--bind` The address to publish on: 127.0.0.1 (this machine only, the default), a private or ZeroTier address for your network
 - `--status` Only show where each browser-facing port is reached; change nothing
+
+## `ikit expose`
+
+Expose a service on a domain through the target's reverse proxy, in one step: checks the proxy is there (never installs it: `ikit target edge install`) and that the domain's DNS points at the target, picks the port that faces browsers (`http`, else the first), adds the route. Takes effect on the next `ikit apply`, which writes, checks and reloads the Caddyfile and gets the certificate. `--check` only checks
+
+- `<SERVICE>`
+- `--domain` The domain, e.g. app.acme.com
+- `--port` Container port number or registry port name (default: `http`, else the first)
+- `--path` Path prefix, e.g. /api
+- `--check` Only check the proxy and DNS; change nothing
 
 ## `ikit version`
 

@@ -20,6 +20,14 @@ state:
   backupTo: ""
   revealed: null
   revealedId: ""
+  xSvc: ""
+  xDomain: ""
+  xPath: ""
+  xDeploy: true
+  xCheck: null
+  xChecking: false
+  rHealth: null
+  rChecking: false
 fragments:
   # "Back up the databases first": a storage to pick, or why there's nothing to pick.
   backup-pick:
@@ -351,9 +359,54 @@ root:
                         - type: ui-data-table-column
                           props: { field: scope, label: Reachable from, filter: select }
                           children: [ { type: ui-badge, props: { text: "{{ row.scope }}", variant: outline } } ]
+                # Expose on a domain (`ikit expose`): check the proxy and DNS, then route and deploy.
+                - type: if
+                  props: { when: "{{ exposeOptions.length > 0 }}" }
+                  children:
+                    - type: ui-card
+                      props: { title: Expose on a domain, description: "Route a domain to a service through the target's reverse proxy (Caddy): its browser port is picked, the Caddyfile is written and checked, and the certificate follows once DNS points here." }
+                      children:
+                        - type: stack
+                          props: { gap: 12 }
+                          children:
+                            - type: element
+                              style: { display: grid, gap: 12, grid-template-columns: "1fr 2fr 1fr", "@media (max-width: 800px)": { grid-template-columns: "1fr" } }
+                              children:
+                                - type: ui-field
+                                  props: { label: Service }
+                                  children: [ { type: ui-select, props: { options: "{{ exposeOptions }}", bind: xSvc, placeholder: Pick one }, attrs: { aria-label: Service } } ]
+                                - type: ui-field
+                                  props: { label: Domain }
+                                  children: [ { type: ui-input, props: { bind: xDomain, placeholder: app.acme.com }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                                - type: ui-field
+                                  props: { label: Path, description: Optional }
+                                  children: [ { type: ui-input, props: { bind: xPath, placeholder: /api } } ]
+                            - { type: ui-live-data, props: { url: /api/expose/check, params: { org: "{{ org }}", wl: "{{ wl.name }}", service: "{{ xSvc }}", domain: "{{ trim(xDomain) }}" }, into: xCheck, every: 3600000, paused: "{{ !xChecking }}" } }
+                            - type: if
+                              props: { when: "{{ xCheck && xCheck.domain == trim(xDomain) }}" }
+                              children:
+                                - type: ui-alert
+                                  props: { variant: "{{ xCheck.todo.length == 0 ? 'success' : 'warning' }}", title: "{{ xCheck.todo.length == 0 ? xCheck.domain + ' is ready' : 'Before it answers' }}", description: "{{ xCheck.todo.length == 0 ? 'It points at ' + xCheck.target + ' and the proxy is there.' : join(xCheck.todo, ' · ') }}" }
+                            - type: element
+                              style: { display: flex, gap: 8, flex-wrap: wrap, align-items: center }
+                              children:
+                                - type: ui-button
+                                  props: { label: Check DNS and proxy, variant: outline, size: sm, disabled: "{{ !xSvc || trim(xDomain) == '' }}" }
+                                  on: { click: [ { action: set_state, key: xCheck, value: null }, { action: set_state, key: xChecking, value: true } ] }
+                                - { type: ui-switch, props: { label: Deploy it now, bind: xDeploy } }
+                                - type: ui-button
+                                  props: { label: Expose, size: sm, disabled: "{{ !xSvc || trim(xDomain) == '' || (xCheck && xCheck.domain == trim(xDomain) && !xCheck.proxy) }}" }
+                                  on:
+                                    click:
+                                      - { action: submit, endpoint: /api/expose, body: { org: "{{ org }}", wl: "{{ wl.name }}", service: "{{ xSvc }}", domain: "{{ trim(xDomain) }}", path: "{{ trim(xPath) }}", deploy: "{{ xDeploy }}" }, into: resp }
+                                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                 - type: ui-card
                   props: { title: Routes, description: "Domains through the target's reverse proxy" }
                   children:
+                    - { type: ui-live-data, props: { url: /api/routes/status, params: { org: "{{ org }}", wl: "{{ wl.name }}" }, into: rHealth, every: 3600000, paused: "{{ !rChecking || rHealth != null }}" } }
+                    - type: if
+                      props: { when: "{{ routes.length > 0 }}" }
+                      children: [ { type: ui-button, props: { label: "{{ rChecking && rHealth == null ? 'Checking…' : 'Check health' }}", variant: outline, size: sm }, style: { margin-bottom: 10 }, on: { click: [ { action: set_state, key: rHealth, value: null }, { action: set_state, key: rChecking, value: true } ] } } ]
                     - type: ui-data-table
                       props: { rows: "{{ routes }}", rowKey: url, pageSize: 0, pageSizes: [], columnsMenu: false, title: Routes, emptyText: "No routes." }
                       children:
@@ -362,6 +415,16 @@ root:
                           children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.url }}", target: _blank, rel: noopener }, style: { color: $color.primary }, children: [ { type: text, props: { value: "{{ row.url }}" } } ] } ]
                         - { type: ui-data-table-column, props: { field: to, label: Service } }
                         - { type: ui-data-table-column, props: { field: tls, label: TLS } }
+                        - type: ui-data-table-column
+                          props: { id: health, label: Health, sortable: false }
+                          children:
+                            - type: list
+                              props: { items: "{{ rHealth ? rHealth.rows : [] }}", as: h }
+                              style: { display: contents }
+                              children:
+                                - type: if
+                                  props: { when: "{{ row.url == 'https://' + h.host + (h.path ? h.path : '') || row.url == 'https://' + h.host + (h.path ? h.path : '') + '/' }}" }
+                                  children: [ { type: ui-badge, props: { text: "{{ h.ok ? 'answers ' + h.https : (h.dns_ok ? h.https : 'DNS not here') }}", variant: "{{ h.ok ? 'success' : 'warning' }}" } } ]
                         - type: ui-data-table-column
                           props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
                           children:

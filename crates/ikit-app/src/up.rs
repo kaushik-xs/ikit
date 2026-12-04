@@ -619,7 +619,7 @@ impl App {
         Ok(out)
     }
 
-    async fn up_probe(&self, target: &str) -> Result<UpHost> {
+    pub(crate) async fn up_probe(&self, target: &str) -> Result<UpHost> {
         let t = self.target_show(target).await?;
         // Addresses on the default route's interface only: not Docker's bridges.
         let script = "ip -4 -o addr show dev \"$(ip -4 route show default | \
@@ -1441,7 +1441,7 @@ impl App {
     }
 }
 
-async fn resolve(host: &str) -> Vec<Ipv4Addr> {
+pub(crate) async fn resolve(host: &str) -> Vec<Ipv4Addr> {
     match tokio::net::lookup_host((host, 80)).await {
         Ok(addrs) => addrs
             .filter_map(|a| match a.ip() {

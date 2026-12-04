@@ -862,6 +862,8 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         "secrets": secrets,
         "hooks": hooks,
         "routes": routes,
+        // Services a domain can be routed to: not the data ones.
+        "exposeOptions": arr(&show["services"]).iter().filter(|s| s["group"] != "data").map(|s| json!({ "value": s["name"], "label": s["name"] })).collect::<Vec<_>>(),
         "runs": runs,
         "open": open_view(&json_or(&[&w[..], &["open", "--status"]].concat(), json!([])).await, name),
         "firstLogin": first_login(&org, name).await,

@@ -517,6 +517,107 @@ async fn stack_check(AxJson(a): AxJson<stacks::Answers>) -> Response {
         .into_response()
 }
 
+/// Expose's check: the proxy and DNS for a domain (`ikit expose --check`).
+async fn expose_check_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let g = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, wl, svc, domain) = (g("org"), g("wl"), g("service"), g("domain"));
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&svc) || !ikit_core::edge::is_hostname(&domain) {
+        return bad("give a domain, e.g. app.acme.com");
+    }
+    match ikit::json(&[
+        "--org", &org, "--wl", &wl, "expose", &svc, "--domain", &domain, "--check",
+    ])
+    .await
+    {
+        Ok(v) => ([(header::CACHE_CONTROL, "no-store")], AxJson(v)).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+/// Exposes a service on a domain (`ikit expose`), then deploys when asked.
+async fn expose_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, svc, domain, port, path) = (
+        s(&b, "org"),
+        s(&b, "wl"),
+        s(&b, "service"),
+        s(&b, "domain"),
+        s(&b, "port"),
+        s(&b, "path"),
+    );
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&svc) {
+        return bad("pick a service");
+    }
+    if !ikit_core::edge::is_hostname(&domain) {
+        return bad("give a domain, e.g. app.acme.com");
+    }
+    if !port.is_empty() && !name_ok(&port) {
+        return bad("the port is a number or a port name, e.g. http");
+    }
+    if !path.is_empty() && (!path.starts_with('/') || path.contains(char::is_whitespace)) {
+        return bad("a path starts with /, e.g. /api");
+    }
+    let deploy = b["deploy"] == true;
+    let mut steps = vec!["Expose"];
+    if deploy {
+        steps.push("Deploy");
+    }
+    let id = app.jobs.start(
+        request_key(&("expose", &b)),
+        &format!("Expose {svc} on {domain}"),
+        "route",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            ctx.step("Expose");
+            let mut a = vec![
+                "--org",
+                org.as_str(),
+                "--wl",
+                wl.as_str(),
+                "expose",
+                svc.as_str(),
+                "--domain",
+                domain.as_str(),
+            ];
+            if !port.is_empty() {
+                a.extend(["--port", port.as_str()]);
+            }
+            if !path.is_empty() {
+                a.extend(["--path", path.as_str()]);
+            }
+            ctx.ikit(&a).await?;
+            if deploy {
+                ctx.step("Deploy");
+                ctx.ikit(&["--org", &org, "--wl", &wl, "apply", "--yes"])
+                    .await?;
+            }
+            ctx.link(
+                &format!("https://{domain}{path}"),
+                format!("https://{domain}{path}"),
+            );
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    ikit::invalidate();
+    started(id)
+}
+
+/// Each domain's health (`ikit route status`).
+async fn routes_status_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let g = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, wl) = (g("org"), g("wl"));
+    if !name_ok(&org) || !name_ok(&wl) {
+        return bad("no such workload");
+    }
+    let v = ikit::json_or(&["--org", &org, "--wl", &wl, "route", "status"], json!([])).await;
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        AxJson(json!({ "rows": v })),
+    )
+        .into_response()
+}
+
 /// A target's host ports: who holds each, reserved ones, what's free.
 async fn ports_page(
     State(app): State<Shared>,
@@ -4140,6 +4241,9 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/secrets", post(secret_set))
         .route("/new", get(new_page))
         .route("/stacks", get(stacks_page))
+        .route("/api/expose/check", get(expose_check_api))
+        .route("/api/expose", post(expose_api))
+        .route("/api/routes/status", get(routes_status_api))
         .route("/targets/ports", get(ports_page))
         .route("/api/targets/ports/reserve", post(ports_reserve))
         .route("/environments/promote", get(promote_page))

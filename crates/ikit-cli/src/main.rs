@@ -214,6 +214,26 @@ enum Command {
         #[arg(long)]
         status: bool,
     },
+    /// Expose a service on a domain through the target's reverse proxy, in one step: checks
+    /// the proxy is there (never installs it: `ikit target edge install`) and that the
+    /// domain's DNS points at the target, picks the port that faces browsers (`http`, else
+    /// the first), adds the route. Takes effect on the next `ikit apply`, which writes,
+    /// checks and reloads the Caddyfile and gets the certificate. `--check` only checks.
+    Expose {
+        service: String,
+        /// The domain, e.g. app.acme.com.
+        #[arg(long)]
+        domain: String,
+        /// Container port number or registry port name (default: `http`, else the first).
+        #[arg(long)]
+        port: Option<String>,
+        /// Path prefix, e.g. /api.
+        #[arg(long)]
+        path: Option<String>,
+        /// Only check the proxy and DNS; change nothing.
+        #[arg(long)]
+        check: bool,
+    },
     /// This build of ikit: its release, the git commit it was built from and when
     /// (`-o json` for tools such as ikit-console, which warns when it runs another build).
     Version,
@@ -444,6 +464,13 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
         Command::Doctor { all_orgs } => cmd::doctor::run(ctx, all_orgs).await,
         Command::Version => version(ctx),
         Command::Open { bind, status } => cmd::deploy::open(ctx, bind.as_deref(), status).await,
+        Command::Expose {
+            service,
+            domain,
+            port,
+            path,
+            check,
+        } => cmd::route::expose(ctx, &service, &domain, port, path, check).await,
         Command::Ask { question } => cmd::doctor::ask(ctx, &question.join(" ")).await,
         Command::Env(c) => cmd::env::run(ctx, c).await,
     }

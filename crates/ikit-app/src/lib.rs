@@ -22,6 +22,7 @@ mod edge;
 mod env_compare;
 mod env_history;
 pub mod exec;
+mod expose;
 mod hooks;
 mod hooks_sql;
 mod init;
@@ -69,6 +70,7 @@ pub use edge::{
 pub use env_compare::{CompareCell, CompareColumn, CompareRow, EnvCompare};
 pub use env_history::RestorePlan;
 pub use exec::{Exec, ExecOutput, SystemExec};
+pub use expose::{DomainCheck, RouteHealth};
 pub use hooks::{HookOutcome, HookPlan, HookRequest, NewHookRequest};
 pub use init::{InitReport, OrgInit, init};
 pub use links::WorkloadLinks;

@@ -49,6 +49,8 @@ impl Command {
             | Command::Version
             | Command::Doctor { all_orgs: true } => Access::None,
             Command::Doctor { all_orgs: false } => Read,
+            Command::Expose { check: true, .. } => Read,
+            Command::Expose { .. } => Write,
             Command::Open { status: true, .. } => Read,
             Command::Open { status: false, .. } => Write,
             Command::Org(c) => match c {
@@ -226,7 +228,7 @@ impl Command {
                 NetCmd::Docker(DockerCmd::Attach { .. } | DockerCmd::Detach { .. }) => Write,
             },
             Command::Route(c) => match c {
-                RouteCmd::List | RouteCmd::Snippet { show: true, .. } => Read,
+                RouteCmd::List | RouteCmd::Status | RouteCmd::Snippet { show: true, .. } => Read,
                 RouteCmd::Add { .. }
                 | RouteCmd::Snippet { .. }
                 | RouteCmd::Rm { .. }
