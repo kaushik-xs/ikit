@@ -193,6 +193,56 @@ fragments:
         props:
           name: it:app-container
           size: 18
+  # Named instances of registry services, for Create a workload and Add services: a
+  # service run under a name of its own, on a version of its own, as often as wanted
+  # (`ikit svc add SERVICE@VERSION --name NAME`), e.g. service-kit as core1 and core2.
+  # State: inst [{ id, service, name, version }], instSvc, instN. Data: serviceOptions,
+  # services [{ name, versionOptions }].
+  named-instances:
+    type: stack
+    props: { gap: 10 }
+    style: { border-top: 1px solid $color.border, padding-top: 14, margin-top: 6 }
+    children:
+      - { type: text, props: { value: "Named instances", tag: div }, attrs: { class: k-cat } }
+      - { type: text, props: { value: "Run a service more than once, or under a name of its own, each on its own version: e.g. service-kit as core1 and core2. Each one is asked for its own values." }, attrs: { class: mut } }
+      - type: list
+        props: { items: "{{ inst }}", as: x, index: i }
+        children:
+          - type: element
+            style: { display: grid, gap: 10, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto", align-items: end, "@media (max-width: 800px)": { grid-template-columns: "minmax(0, 1fr)" } }
+            children:
+              - type: ui-field
+                props: { label: Service }
+                children:
+                  - type: element
+                    style: { display: flex, gap: 8, align-items: center, min-height: 36 }
+                    children:
+                      - { type: include, props: { name: svc-icon, with: { src: "{{ find(services, 'name', x.service).icon }}", glyph: "{{ find(services, 'name', x.service).glyph }}", cls: "k-ico sm" } } }
+                      - { type: text, props: { value: "{{ find(services, 'name', x.service).label }}", tag: b } }
+              - type: ui-field
+                props: { label: Name, description: "Lowercase letters, digits and dashes" }
+                children: [ { type: ui-input, props: { bind: "inst[{{ i }}].name", placeholder: "e.g. core1" } } ]
+              - type: ui-field
+                props: { label: Version }
+                children: [ { type: ui-select, props: { options: "{{ find(services, 'name', x.service).versionOptions }}", bind: "inst[{{ i }}].version" } } ]
+              - type: ui-button
+                props: { label: Remove, variant: ghost, size: sm }
+                on: { click: { action: set_state, key: inst, value: "{{ filter(inst, 'id', x.id, '!=') }}" } }
+      - type: element
+        style: { display: flex, gap: 10, align-items: end, flex-wrap: wrap }
+        children:
+          - type: ui-field
+            props: { label: Add an instance of }
+            style: { min-width: 260 }
+            children: [ { type: ui-select, props: { options: "{{ serviceOptions }}", bind: instSvc, placeholder: "Pick a service…" } } ]
+          - type: ui-button
+            props: { label: Add an instance, variant: outline, disabled: "{{ instSvc == '' || instSvc == null }}" }
+            on:
+              click:
+                - action: set_state
+                  key: "inst[{{ inst.length }}]"
+                  value: { id: "{{ instN }}", service: "{{ instSvc }}", name: "{{ instSvc + '-' + (count(inst, 'service', instSvc) + 2) }}", version: latest }
+                - { action: set_state, key: instN, value: "{{ instN + 1 }}" }
   head-text:
     type: stack
     props:

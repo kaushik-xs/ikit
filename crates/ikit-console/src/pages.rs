@@ -968,6 +968,7 @@ fn catalog(registry: &Json) -> Vec<Json> {
                 "category": s["category"],
                 "description": s["description"].as_str().unwrap_or(""),
                 "version": v["version"],
+                "versionOptions": instance_version_options(&arr(&s["versions"])),
                 "needs": needs,
                 "icon": s["icon"].as_str().unwrap_or(""),
                 "glyph": glyph(&st(&s["category"])),
@@ -976,6 +977,201 @@ fn catalog(registry: &Json) -> Vec<Json> {
         .collect();
     rows.sort_by_key(|r| (order(&st(&r["category"])), st(&r["name"])));
     rows
+}
+
+/// A named instance picked on Create a workload or Add services: a registry service run
+/// under a name of its own (`ikit svc add SERVICE@VERSION --name NAME`), so one service can
+/// run more than once, each on its own version. Written `NAME=SERVICE[@VERSION]` in the
+/// page's address and forms; the forms also send `[{ name, service, version }]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instance {
+    pub name: String,
+    pub service: String,
+    /// A version constraint (`latest`, `^1`, `1.4.2`); `latest` when none was given.
+    pub version: String,
+}
+
+impl Instance {
+    pub fn token(&self) -> String {
+        format!("{}={}@{}", self.name, self.service, self.version)
+    }
+
+    /// What `svc add` takes for it: `SERVICE@VERSION`.
+    pub fn spec(&self) -> String {
+        format!("{}@{}", self.service, self.version)
+    }
+}
+
+/// The instances in a form's `instances`: a list of `{ name, service, version }`, or
+/// `NAME=SERVICE[@VERSION]` tokens, comma separated. Unchecked: see [`resolve_instances`].
+pub fn parse_instances(v: &Json) -> Vec<Instance> {
+    let one = |name: &str, service: &str, version: &str| Instance {
+        name: name.trim().to_string(),
+        service: service.trim().to_string(),
+        version: match version.trim() {
+            "" => "latest".to_string(),
+            v => v.to_string(),
+        },
+    };
+    match v {
+        Json::Array(a) => a
+            .iter()
+            .filter(|x| x.is_object())
+            .map(|x| one(&st(&x["name"]), &st(&x["service"]), &st(&x["version"])))
+            .collect(),
+        Json::String(csv) => csv
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(|tok| {
+                let (name, rest) = tok.split_once('=').unwrap_or(("", tok));
+                let (service, version) = rest.split_once('@').unwrap_or((rest, ""));
+                one(name, service, version)
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// The instances as the page's address carries them (`instances=`), percent-encoded.
+pub fn instances_query(instances: &[Instance]) -> String {
+    let csv: Vec<String> = instances.iter().map(Instance::token).collect();
+    csv.join(",")
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b',' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The registry's services to name an instance of: `{ value, label }`, by name.
+fn service_options(registry: &Json) -> Vec<Json> {
+    let mut out: Vec<Json> = arr(registry)
+        .iter()
+        .map(|s| {
+            let name = st(&s["name"]);
+            let label = match s["display_name"].as_str().filter(|x| !x.is_empty()) {
+                Some(d) if d != name => format!("{d} ({name})"),
+                _ => name.clone(),
+            };
+            json!({ "value": name, "label": label })
+        })
+        .collect();
+    out.sort_by_key(|o| st(&o["value"]));
+    out
+}
+
+/// The versions a named instance can be on: latest, the newest of each major, or one.
+fn instance_version_options(versions: &[Json]) -> Vec<Json> {
+    let mut out = constraint_options("latest", versions);
+    if let Some(first) = out.first_mut() {
+        first["label"] = json!("latest: always the newest stable");
+    }
+    out
+}
+
+/// The picks of Create a workload and Add services, named instances included, resolved:
+/// the services to add (`chosen`, dependencies added, the instances last with `service`
+/// and `constraint`) and the values they need (an instance's keyed by its name). The
+/// dependencies of an instance's service are added; the service itself isn't, unless it's
+/// picked or another needs it. `present` and `present_names`: the registry services and
+/// service names the workload already has (Add services), whose dependencies aren't
+/// added again and whose names an instance can't take.
+pub fn resolve_instances(
+    registry: &Json,
+    picked: &[String],
+    instances: &[Instance],
+    present: &[String],
+    present_names: &[String],
+    wl: &str,
+) -> Result<(Vec<Json>, Vec<Json>)> {
+    let services = arr(registry);
+    let entry = |n: &str| services.iter().find(|s| s["name"] == n);
+    // Each instance's registry entry and the version it's on (for the values it needs).
+    let mut rows: Vec<Json> = Vec::new();
+    let mut roots: Vec<String> = picked.to_vec();
+    for i in instances {
+        let Some(e) = entry(&i.service) else {
+            return Err(anyhow!("the registry has no service {}", i.service));
+        };
+        let versions = arr(&e["versions"]);
+        let exact = versions.iter().find(|v| v["version"] == i.version.as_str());
+        if exact.is_none() && i.version.parse::<semver::Version>().is_ok() {
+            return Err(anyhow!("{} has no version {}", i.service, i.version));
+        }
+        let v = exact.cloned().unwrap_or_else(|| newest(e));
+        roots.extend(
+            arr(&v["spec"]["depends_on"])
+                .iter()
+                .map(|d| st(d).split('@').next().unwrap_or("").to_string())
+                .filter(|d| !d.is_empty()),
+        );
+        let needs: Vec<Json> = spec_vars(&v)
+            .iter()
+            .filter(|x| x["needed"] == true)
+            .map(|x| json!({ "service": i.name, "key": x["key"], "secret": x["secret"], "description": x["description"], "id": format!("{}.{}", i.name, st(&x["key"])) }))
+            .collect();
+        let shown = e["display_name"].as_str().filter(|x| !x.is_empty()).unwrap_or(&i.service);
+        rows.push(json!({
+            "name": i.name,
+            "service": i.service,
+            "constraint": i.version,
+            "instance": true,
+            "added": false,
+            "label": format!("{} ({shown} {})", i.name, i.version),
+            "category": e["category"],
+            "description": e["description"].as_str().unwrap_or(""),
+            "version": v["version"],
+            "needs": needs,
+            "icon": e["icon"].as_str().unwrap_or(""),
+            "glyph": glyph(&st(&e["category"])),
+        }));
+    }
+    if let Some(n) = picked.iter().find(|n| present.contains(n)) {
+        return Err(anyhow!(
+            "{wl} already has {n}; add another as a named instance below"
+        ));
+    }
+    roots.sort();
+    roots.dedup();
+    let (chosen, _) = resolve_picks(registry, &roots)?;
+    let chosen: Vec<Json> = chosen
+        .into_iter()
+        .filter(|c| !present.contains(&st(&c["name"])))
+        .map(|mut c| {
+            c["added"] = json!(!picked.contains(&st(&c["name"])));
+            c
+        })
+        .collect();
+    // Names: each instance's its own, not one the workload or another pick already has.
+    let mut taken: Vec<String> = present_names.to_vec();
+    taken.extend(chosen.iter().map(|c| st(&c["name"])));
+    for i in instances {
+        if taken.contains(&i.name) {
+            return Err(anyhow!(
+                "the name {} is taken: give the {} instance another",
+                i.name,
+                i.service
+            ));
+        }
+        taken.push(i.name.clone());
+    }
+    let mut chosen = chosen;
+    chosen.extend(rows);
+    let needs = chosen.iter().flat_map(|s| arr(&s["needs"])).collect();
+    Ok((chosen, needs))
+}
+
+/// The names of the services a workload has (instance names, not registry services).
+pub async fn present_names(org: &str, wl: &str) -> Vec<String> {
+    let a = ["--org", org, "--wl", wl, "svc", "list"];
+    arr(&json_or(&a, json!([])).await)
+        .iter()
+        .map(|s| st(&s["name"]))
+        .collect()
 }
 
 /// What an org still lacks before something runs, in order, for Home.
@@ -1148,7 +1344,11 @@ pub async fn workload_access(
     registry: &Json,
     chosen: &[Json],
 ) -> Json {
-    let names: Vec<String> = chosen.iter().map(|c| st(&c["name"])).collect();
+    // A named instance's registry service is `service`.
+    let names: Vec<String> = chosen
+        .iter()
+        .map(|c| c["service"].as_str().map(String::from).unwrap_or_else(|| st(&c["name"])))
+        .collect();
     let services: Vec<Json> = arr(registry)
         .into_iter()
         .filter(|s| names.contains(&st(&s["name"])))
@@ -1203,7 +1403,7 @@ pub async fn workload_access(
 /// the name template typed in part one.
 pub async fn workload_new(
     wanted: Option<&str>,
-    picks: Option<(&str, &str, &str)>,
+    picks: Option<(&str, &str, &str, Vec<Instance>)>,
     name: Option<&str>,
 ) -> Result<Json> {
     let orgs = orgs_list().await?;
@@ -1270,15 +1470,18 @@ pub async fn workload_new(
         "nextNnn": next_nnn,
         "nameVars": name_vars,
         "firstName": name.unwrap_or(""),
+        "serviceOptions": service_options(&registry),
+        "instancesCsv": "",
     });
-    if let Some((env, target, csv)) = picks {
+    if let Some((env, target, csv, instances)) = picks {
         let names: Vec<String> = csv
             .split(',')
             .map(str::trim)
             .filter(|x| !x.is_empty())
             .map(String::from)
             .collect();
-        let (chosen, needs) = resolve_picks(&registry, &names)?;
+        let (chosen, needs) = resolve_instances(&registry, &names, &instances, &[], &[], "")?;
+        d["instancesCsv"] = json!(instances.iter().map(Instance::token).collect::<Vec<_>>().join(","));
         d["access"] = workload_access(&org, env, target, &targets_json, &registry, &chosen).await;
         d["depsAdded"] = json!(chosen.iter().filter(|c| c["added"] == true).count());
         d["chosen"] = json!(chosen);
@@ -1378,29 +1581,6 @@ fn csv_names(csv: &str) -> Vec<String> {
         .collect()
 }
 
-/// Like [`resolve_picks`] for a workload that already runs `present` (registry service
-/// names): dependencies it has are not added again, and a picked service it has is an
-/// error (a second one needs a name of its own, which the CLI gives with `--name`).
-pub fn resolve_new(
-    registry: &Json,
-    picked: &[String],
-    present: &[String],
-    wl: &str,
-) -> Result<(Vec<Json>, Vec<Json>)> {
-    if let Some(n) = picked.iter().find(|n| present.contains(n)) {
-        return Err(anyhow!(
-            "{wl} already has {n}; run a second one under its own name with `ikit svc add {n} --name <name>`"
-        ));
-    }
-    let (chosen, _) = resolve_picks(registry, picked)?;
-    let chosen: Vec<Json> = chosen
-        .into_iter()
-        .filter(|c| !present.contains(&st(&c["name"])))
-        .collect();
-    let needs = chosen.iter().flat_map(|s| arr(&s["needs"])).collect();
-    Ok((chosen, needs))
-}
-
 /// The most buckets and queues the Add services page offers backends for (state keys b0…).
 pub const STORE_SLOTS: usize = 8;
 
@@ -1419,9 +1599,11 @@ pub fn store_choices(registry: &Json, chosen: &[Json], backends: &Json, env: &st
     let mut out = Vec::new();
     for c in chosen {
         let name = st(&c["name"]);
+        // A named instance's registry service is `service`; other rows are named after theirs.
+        let reg = c["service"].as_str().map(String::from).unwrap_or_else(|| name.clone());
         let Some(entry) = arr(registry)
             .into_iter()
-            .find(|e| e["name"] == name.as_str())
+            .find(|e| e["name"] == reg.as_str())
         else {
             continue;
         };
@@ -1491,7 +1673,7 @@ pub async fn present_services(org: &str, wl: &str) -> Vec<String> {
 pub async fn service_new(
     wanted: Option<&str>,
     wl: Option<&str>,
-    picks: Option<(&str, &str)>,
+    picks: Option<(&str, &str, Vec<Instance>)>,
 ) -> Result<Json> {
     let orgs = orgs_list().await?;
     let org = pick_org(&orgs, wanted).ok_or_else(|| anyhow!("no org yet: create one first"))?;
@@ -1527,10 +1709,14 @@ pub async fn service_new(
         "chosen": Json::Null,
         "needs": [],
         "stores": [],
+        "serviceOptions": service_options(&registry),
+        "instancesCsv": "",
     });
-    if let (Some((csv, group)), Some(wl)) = (picks, &wl) {
+    if let (Some((csv, group, instances)), Some(wl)) = (picks, &wl) {
         let names = csv_names(csv);
-        let (chosen, needs) = resolve_new(&registry, &names, &present, wl)?;
+        let have = present_names(&org, wl).await;
+        let (chosen, needs) = resolve_instances(&registry, &names, &instances, &present, &have, wl)?;
+        d["instancesCsv"] = json!(instances.iter().map(Instance::token).collect::<Vec<_>>().join(","));
         let env = arr(&wls)
             .into_iter()
             .find(|w| w["name"] == wl.as_str())
@@ -1543,6 +1729,7 @@ pub async fn service_new(
             .into_iter()
             .map(|mut c| {
                 let picked = c["added"] != true;
+                // An instance goes in the picked group too, else its service's category.
                 c["group"] = json!(if picked && !group.is_empty() {
                     group.to_string()
                 } else {
@@ -2067,6 +2254,37 @@ fn pin_label(v: &Json) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_instances_resolve_with_their_deps_values_and_names() {
+        let registry = json!([
+            { "name": "service-kit", "category": "app", "versions": [
+                { "id": 1, "version": "0.1.0", "spec": { "depends_on": ["postgres@^16"],
+                  "env": [{ "name": "OLD_KEY", "required": true }] } },
+                { "id": 2, "version": "0.1.1", "spec": { "depends_on": ["postgres@^16"],
+                  "env": [{ "name": "API_KEY", "required": true }] } }
+            ] },
+            { "name": "postgres", "category": "data", "versions": [{ "id": 1, "version": "16.4.0", "spec": {} }] }
+        ]);
+        let inst = parse_instances(&json!("core1=service-kit@0.1.0,core2=service-kit"));
+        assert_eq!(inst[1].version, "latest");
+        assert_eq!(inst[0].token(), "core1=service-kit@0.1.0");
+        let (chosen, needs) = resolve_instances(&registry, &[], &inst, &[], &[], "").unwrap();
+        let names: Vec<String> = chosen.iter().map(|c| st(&c["name"])).collect();
+        // The dependency comes along; service-kit itself doesn't, only its two instances.
+        assert_eq!(names, ["postgres", "core1", "core2"]);
+        assert_eq!(chosen[0]["added"], true);
+        // Each instance asks for its own version's values, keyed by its name.
+        let ids: Vec<String> = needs.iter().map(|n| st(&n["id"])).collect();
+        assert_eq!(ids, ["core1.OLD_KEY", "core2.API_KEY"]);
+        // A name a pick or the workload has, or a version that doesn't exist, is refused.
+        let clash = parse_instances(&json!("postgres=service-kit"));
+        assert!(resolve_instances(&registry, &[], &clash, &[], &[], "").is_err());
+        assert!(resolve_instances(&registry, &[], &inst[..1], &[], &["core1".into()], "w").is_err());
+        let gone = parse_instances(&json!("core3=service-kit@9.9.9"));
+        assert!(resolve_instances(&registry, &[], &gone, &[], &[], "").is_err());
+        assert_eq!(instances_query(&inst), "core1%3Dservice-kit%400.1.0,core2%3Dservice-kit%40latest");
+    }
 
     #[test]
     fn store_choices_offer_backends_speaking_the_need() {

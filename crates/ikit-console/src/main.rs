@@ -1943,9 +1943,14 @@ async fn workload_new(
     State(app): State<Shared>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let picks = match (q.get("env"), q.get("target"), q.get("services")) {
-        (Some(e), Some(t), Some(s)) if name_ok(e) && name_ok(t) => {
-            Some((e.as_str(), t.as_str(), s.as_str()))
+    let instances = instances_of(&json!({ "instances": q.get("instances").cloned().unwrap_or_default() }))
+        .unwrap_or_default();
+    let services = q.get("services").map(String::as_str).unwrap_or("");
+    let picks = match (q.get("env"), q.get("target")) {
+        (Some(e), Some(t))
+            if name_ok(e) && name_ok(t) && (q.contains_key("services") || !instances.is_empty()) =>
+        {
+            Some((e.as_str(), t.as_str(), services, instances))
         }
         _ => None,
     };
@@ -1974,14 +1979,18 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
             "a workload name is lowercase letters, digits and `-`, with {org}, {prefix}, {env}, {target} or {nnnnn}",
         );
     }
-    if names.is_empty() || !names.iter().all(|n| name_ok(n)) {
+    let instances = match instances_of(&b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if (names.is_empty() && instances.is_empty()) || !names.iter().all(|n| name_ok(n)) {
         return bad("pick at least one service");
     }
     let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
         Ok(r) => r,
         Err(e) => return bad(e),
     };
-    match pages::resolve_picks(&registry, &names) {
+    match pages::resolve_instances(&registry, &names, &instances, &[], &[], "") {
         Ok((_, needs)) if needs.len() > pages::MAX_NEEDS => bad(format!(
             "these services need {} values, more than this form takes ({}): create it with `ikit wl create` and `ikit svc add`",
             needs.len(),
@@ -1989,8 +1998,9 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
         )),
         Ok(_) => AxJson(json!({
             "url": format!(
-                "/workloads/new?org={org}&env={env}&target={target}&services={}&name={}",
+                "/workloads/new?org={org}&env={env}&target={target}&services={}&instances={}&name={}",
                 names.join(","),
+                pages::instances_query(&instances),
                 wl_name_query(&name)
             )
         }))
@@ -2016,10 +2026,14 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         .filter(|x| !x.is_empty())
         .map(String::from)
         .collect();
+    let instances = match instances_of(&b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
     if !name_ok(&org)
         || !name_ok(&env)
         || !name_ok(&target)
-        || names.is_empty()
+        || (names.is_empty() && instances.is_empty())
         || !names.iter().all(|n| name_ok(n))
     {
         return bad("pick an environment, a target and at least one service");
@@ -2033,10 +2047,23 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         Ok(r) => r,
         Err(e) => return bad(e),
     };
-    let (chosen, needs) = match pages::resolve_picks(&registry, &names) {
-        Ok(x) => x,
-        Err(e) => return bad(e),
-    };
+    let (chosen, needs) =
+        match pages::resolve_instances(&registry, &names, &instances, &[], &[], "") {
+            Ok(x) => x,
+            Err(e) => return bad(e),
+        };
+    // Each named instance with its category (the group it goes in).
+    let named: Vec<(pages::Instance, String)> = instances
+        .iter()
+        .map(|i| {
+            let cat = chosen
+                .iter()
+                .find(|c| c["instance"] == true && c["name"] == i.name.as_str())
+                .map(|c| pages::st(&c["category"]))
+                .unwrap_or_else(|| "app".into());
+            (i.clone(), cat)
+        })
+        .collect();
     // Slot i holds the value of needs[i].
     let mut values: Vec<(String, String, String, bool)> = Vec::new();
     for (i, n) in needs.iter().enumerate() {
@@ -2054,7 +2081,7 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 g,
                 chosen
                     .iter()
-                    .filter(|c| c["category"] == g)
+                    .filter(|c| c["category"] == g && c["instance"] != true)
                     .map(|c| pages::st(&c["name"]))
                     .collect(),
             )
@@ -2118,6 +2145,7 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
     }
     steps.push("Create workload".into());
     steps.extend(groups.iter().map(|(g, _)| format!("Add {g} services")));
+    steps.extend(named.iter().map(|(i, _)| format!("Add {}", i.name)));
     if open {
         steps.push("Open".into());
     }
@@ -2182,6 +2210,32 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 let mut envs = Vec::new();
                 for (svc, key, v, secret) in &values {
                     if !svcs.contains(svc) {
+                        continue;
+                    }
+                    if *secret {
+                        envs.push((secret_var(svc, key), v.clone()));
+                    } else {
+                        args.push("--set".into());
+                        args.push(format!("{svc}.{key}={v}"));
+                    }
+                }
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit_env(&refs, &envs).await?;
+            }
+            // Named instances: `svc add SERVICE@VERSION --name NAME`, one by one.
+            for (inst, cat) in &named {
+                ctx.step(&format!("Add {}", inst.name));
+                let spec = inst.spec();
+                let mut args: Vec<String> = [
+                    "--org", org.as_str(), "--wl", wl.as_str(), "svc", "add", spec.as_str(),
+                    "--name", inst.name.as_str(), "--group", cat.as_str(), "--with-deps",
+                ]
+                .iter()
+                .map(|x| x.to_string())
+                .collect();
+                let mut envs = Vec::new();
+                for (svc, key, v, secret) in &values {
+                    if *svc != inst.name {
                         continue;
                     }
                     if *secret {
@@ -2340,6 +2394,33 @@ fn constraint_ok(c: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ".^~*<>=, -+".contains(ch))
 }
 
+/// The named instances a form picked (`instances`), checked: names and services as
+/// service names, versions as constraints, names not repeated.
+fn instances_of(b: &Json) -> Result<Vec<pages::Instance>, String> {
+    let list = pages::parse_instances(&b["instances"]);
+    if list.len() > 20 {
+        return Err("add at most 20 named instances at once".into());
+    }
+    for (n, i) in list.iter().enumerate() {
+        if !name_ok(&i.service) {
+            return Err("pick the service of each named instance".into());
+        }
+        if !name_ok(&i.name) {
+            return Err(format!(
+                "name the {} instance with lowercase letters, digits and dashes, e.g. core1",
+                i.service
+            ));
+        }
+        if !constraint_ok(&i.version) {
+            return Err(format!("pick a version for {}", i.name));
+        }
+        if list[..n].iter().any(|o| o.name == i.name) {
+            return Err(format!("two instances are named {}", i.name));
+        }
+    }
+    Ok(list)
+}
+
 fn names_of(b: &Json) -> Vec<String> {
     match &b["services"] {
         Json::Array(a) => a
@@ -2360,11 +2441,14 @@ async fn service_new(
     State(app): State<Shared>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let picks = match (q.get("services"), q.get("group")) {
-        (Some(s), g) if group_ok(g.map(String::as_str).unwrap_or("")) => {
-            Some((s.as_str(), g.map(String::as_str).unwrap_or("")))
-        }
-        _ => None,
+    let instances = instances_of(&json!({ "instances": q.get("instances").cloned().unwrap_or_default() }))
+        .unwrap_or_default();
+    let group = q.get("group").map(String::as_str).unwrap_or("");
+    let picks = match q.get("services") {
+        _ if !group_ok(group) => None,
+        Some(s) => Some((s.as_str(), group, instances)),
+        None if !instances.is_empty() => Some(("", group, instances)),
+        None => None,
     };
     let d = pages::service_new(
         q.get("org").map(String::as_str),
@@ -2386,7 +2470,11 @@ async fn service_values(AxJson(b): AxJson<Json>) -> Response {
     if !group_ok(&group) {
         return bad("pick app, platform or data");
     }
-    if names.is_empty() || !names.iter().all(|n| name_ok(n)) {
+    let instances = match instances_of(&b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if (names.is_empty() && instances.is_empty()) || !names.iter().all(|n| name_ok(n)) {
         return bad("pick at least one service");
     }
     let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
@@ -2394,14 +2482,19 @@ async fn service_values(AxJson(b): AxJson<Json>) -> Response {
         Err(e) => return bad(e),
     };
     let present = pages::present_services(&org, &wl).await;
-    match pages::resolve_new(&registry, &names, &present, &wl) {
+    let have = pages::present_names(&org, &wl).await;
+    match pages::resolve_instances(&registry, &names, &instances, &present, &have, &wl) {
         Ok((_, needs)) if needs.len() > pages::MAX_NEEDS => bad(format!(
             "these services need {} values, more than this form takes ({}): add them with `ikit svc add`",
             needs.len(),
             pages::MAX_NEEDS
         )),
         Ok(_) => AxJson(json!({
-            "url": format!("/services/new?org={org}&wl={wl}&services={}&group={group}", names.join(","))
+            "url": format!(
+                "/services/new?org={org}&wl={wl}&services={}&instances={}&group={group}",
+                names.join(","),
+                pages::instances_query(&instances)
+            )
         }))
         .into_response(),
         Err(e) => bad(e),
@@ -2414,10 +2507,14 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
     let (org, wl, group) = (s(&b, "org"), s(&b, "wl"), s(&b, "group"));
     let deploy = b["deploy"] == true;
     let names = names_of(&b);
+    let instances = match instances_of(&b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
     if !name_ok(&org)
         || !name_ok(&wl)
         || !group_ok(&group)
-        || names.is_empty()
+        || (names.is_empty() && instances.is_empty())
         || !names.iter().all(|n| name_ok(n))
     {
         return bad("pick a workload and at least one service");
@@ -2427,10 +2524,12 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
         Err(e) => return bad(e),
     };
     let present = pages::present_services(&org, &wl).await;
-    let (chosen, needs) = match pages::resolve_new(&registry, &names, &present, &wl) {
-        Ok(x) => x,
-        Err(e) => return bad(e),
-    };
+    let have = pages::present_names(&org, &wl).await;
+    let (chosen, needs) =
+        match pages::resolve_instances(&registry, &names, &instances, &present, &have, &wl) {
+            Ok(x) => x,
+            Err(e) => return bad(e),
+        };
     // Slot bI holds the backend picked for stores[i], "" for the env's default.
     let env = pages::arr(
         &ikit::json(&["--org", &org, "wl", "list"])
@@ -2447,7 +2546,7 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
         &pages::resource_backends(&org).await,
         &env,
     );
-    let mut backends: Vec<String> = Vec::new();
+    let mut backends: Vec<(String, String)> = Vec::new();
     for (i, st) in stores.iter().take(pages::STORE_SLOTS).enumerate() {
         let v = s(&b, &format!("b{i}"));
         if v.is_empty() {
@@ -2463,45 +2562,84 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
                 pages::st(&st["need"])
             ));
         }
-        backends.push(format!(
-            "{}.{}={v}",
+        backends.push((
             pages::st(&st["service"]),
-            pages::st(&st["need"])
+            format!("{}.{}={v}", pages::st(&st["service"]), pages::st(&st["need"])),
         ));
     }
-    // Slot i holds the value of needs[i].
-    let mut args: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "add"]
-        .iter()
-        .map(|x| x.to_string())
-        .collect();
-    args.extend(names.iter().cloned());
-    if !group.is_empty() {
-        args.extend(["--group".into(), group.clone()]);
+    // The commands: the picked services in one `svc add`, then each named instance in its
+    // own (`--name`), each with its values (slot i holds needs[i]) and backends.
+    let base = |extra: &[String]| -> Vec<String> {
+        let mut a: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "add"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
+        a.extend(extra.iter().cloned());
+        if !group.is_empty() {
+            a.extend(["--group".into(), group.clone()]);
+        }
+        a.push("--with-deps".into());
+        a
+    };
+    // (step label, args, names its values and backends belong to)
+    let mut cmds: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    if !names.is_empty() {
+        let mine: Vec<String> = chosen
+            .iter()
+            .filter(|c| c["instance"] != true)
+            .map(|c| pages::st(&c["name"]))
+            .collect();
+        cmds.push(("Add services".into(), base(&names), mine));
     }
-    args.push("--with-deps".into());
-    for b in backends {
-        args.extend(["--backend".into(), b]);
+    for i in &instances {
+        let mut a = base(&[i.spec(), "--name".into(), i.name.clone()]);
+        if group.is_empty() {
+            // Without a picked group, the instance goes in its service's category.
+            let cat = chosen
+                .iter()
+                .find(|c| c["instance"] == true && c["name"] == i.name.as_str())
+                .map(|c| pages::st(&c["category"]))
+                .unwrap_or_else(|| "app".into());
+            a.splice(a.len() - 1..a.len() - 1, ["--group".to_string(), cat]);
+        }
+        cmds.push((format!("Add {}", i.name), a, vec![i.name.clone()]));
     }
     let mut envs: Vec<(String, String)> = Vec::new();
+    let mut cmd_envs: Vec<Vec<(String, String)>> = vec![Vec::new(); cmds.len()];
     for (i, n) in needs.iter().enumerate() {
         let v = s(&b, &format!("v{i}"));
         let (svc, key) = (pages::st(&n["service"]), pages::st(&n["key"]));
         if v.is_empty() {
             return bad(format!("fill in {svc} · {key}"));
         }
+        let Some(c) = cmds.iter().position(|(_, _, own)| own.contains(&svc)) else {
+            continue;
+        };
         if n["secret"] == true {
-            envs.push((secret_var(&svc, &key), v));
+            envs.push((secret_var(&svc, &key), v.clone()));
+            cmd_envs[c].push((secret_var(&svc, &key), v));
         } else {
-            args.extend(["--set".into(), format!("{svc}.{key}={v}")]);
+            cmds[c].1.extend(["--set".into(), format!("{svc}.{key}={v}")]);
         }
     }
-    let mut steps = vec!["Add services"];
-    if deploy {
-        steps.extend(["Plan", "Apply", "Status"]);
+    for (svc, flag) in backends {
+        if let Some(c) = cmds.iter().position(|(_, _, own)| own.contains(&svc)) {
+            cmds[c].1.extend(["--backend".into(), flag]);
+        }
     }
+    let mut step_names: Vec<String> = cmds.iter().map(|(l, _, _)| l.clone()).collect();
+    if deploy {
+        step_names.extend(["Plan".into(), "Apply".into(), "Status".into()]);
+    }
+    let steps: Vec<&str> = step_names.iter().map(String::as_str).collect();
+    let what: Vec<String> = names
+        .iter()
+        .cloned()
+        .chain(instances.iter().map(|i| i.name.clone()))
+        .collect();
     let id = app.jobs.start(
         request_key(&("svc-add", &b)),
-        &format!("Add {} to {wl}", names.join(", ")),
+        &format!("Add {} to {wl}", what.join(", ")),
         "workload",
         &steps,
         move |ctx| async move {
@@ -2509,9 +2647,11 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
             for (_, v) in &envs {
                 ctx.secret(v);
             }
-            ctx.step("Add services");
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            ctx.ikit_env(&refs, &envs).await?;
+            for ((label, args, _), envs) in cmds.iter().zip(&cmd_envs) {
+                ctx.step(label);
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit_env(&refs, envs).await?;
+            }
             if deploy {
                 let w = ["--org", org.as_str(), "--wl", wl.as_str()];
                 ctx.step("Plan");

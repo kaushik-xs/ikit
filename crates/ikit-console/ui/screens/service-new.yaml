@@ -7,8 +7,9 @@
 # Values go in fixed state keys v0…v15 (state keys are top-level only); `needs[i]` says
 # which service and variable slot i is for, and the server reads them in the same order.
 # Data: org, orgOptions, wl, wlOptions, groupOptions, group, services [{ name, label,
-# category, description, version, needs, present }], and in part 2 chosen [{ name, label,
-# category, group, added }], needs [{ service, key, secret, description }], servicesCsv,
+# category, description, version, needs, present, versionOptions }], serviceOptions, and in
+# part 2 chosen [{ name, label, category, group, added, instance, service, constraint }]
+# (named instances last), instancesCsv, needs [{ service, key, secret, description }], servicesCsv,
 # depsAdded, stores [{ service, need, kind, apis, options }].
 # Backends for the services' own buckets and queues go in b0…b7 the same way: `stores[i]`
 # is the need and the backends that speak one of its APIs; '' leaves it on the env's default.
@@ -16,6 +17,10 @@ version: 1
 state:
   pickWl: '{{ wl }}'
   picked: []
+  # Named instances (layout's named-instances): [{ id, service, name, version }].
+  inst: []
+  instSvc: ''
+  instN: 0
   pickGroup: '{{ group }}'
   step: values
   furthest: null
@@ -85,7 +90,7 @@ fragments:
                 children:
                   - { type: include, props: { name: svc-icon, with: { src: "{{ s.icon }}", glyph: "{{ s.glyph }}" } } }
                   - { type: text, props: { value: "{{ s.label }}", tag: b } }
-              - { type: text, props: { value: "Already in {{ wl }}", tag: small } }
+              - { type: text, props: { value: "Already in {{ wl }}: add another as a named instance below", tag: small } }
   pick-group:
     type: stack
     props: { gap: 0 }
@@ -174,12 +179,13 @@ root:
                 - { type: include, props: { name: pick-group, with: { heading: Apps, cat: app } } }
                 - { type: include, props: { name: pick-group, with: { heading: Platform, cat: platform } } }
                 - { type: include, props: { name: pick-group, with: { heading: Data, cat: data } } }
+                - { type: include, props: { name: named-instances } }
                 - type: ui-button
-                  props: { label: "{{ picked.length == 0 ? 'Pick services' : 'Continue with ' + picked.length + ' service' + (picked.length == 1 ? '' : 's') }}", disabled: "{{ picked.length == 0 }}" }
+                  props: { label: "{{ picked.length + inst.length == 0 ? 'Pick services' : 'Continue with ' + (picked.length + inst.length) + ' service' + (picked.length + inst.length == 1 ? '' : 's') }}", disabled: "{{ picked.length + inst.length == 0 }}" }
                   style: { align-self: flex-end }
                   on:
                     click:
-                      - { action: submit, endpoint: /api/services/values, body: { org: "{{ org }}", wl: "{{ pickWl }}", group: "{{ pickGroup }}", services: "{{ picked }}" }, into: resp }
+                      - { action: submit, endpoint: /api/services/values, body: { org: "{{ org }}", wl: "{{ pickWl }}", group: "{{ pickGroup }}", services: "{{ picked }}", instances: "{{ inst }}" }, into: resp }
                       - { action: navigate, url: "{{ resp.url ? resp.url : '#notice' }}" }
 
     # ── Part 2: values and review.
@@ -197,7 +203,7 @@ root:
                     finish:
                       - action: submit
                         endpoint: /api/services
-                        body: { org: "{{ org }}", wl: "{{ wl }}", group: "{{ group }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", b0: "{{ b0 }}", b1: "{{ b1 }}", b2: "{{ b2 }}", b3: "{{ b3 }}", b4: "{{ b4 }}", b5: "{{ b5 }}", b6: "{{ b6 }}", b7: "{{ b7 }}" }
+                        body: { org: "{{ org }}", wl: "{{ wl }}", group: "{{ group }}", services: "{{ servicesCsv }}", instances: "{{ instancesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", b0: "{{ b0 }}", b1: "{{ b1 }}", b2: "{{ b2 }}", b3: "{{ b3 }}", b4: "{{ b4 }}", b5: "{{ b5 }}", b6: "{{ b6 }}", b7: "{{ b7 }}" }
                         into: resp
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                   children:
@@ -274,7 +280,7 @@ root:
                           attrs: { class: k-row }
                           children:
                             - { type: text, props: { value: "{{ p.label }}" }, attrs: { class: t } }
-                            - { type: text, props: { value: "{{ p.added ? p.group + ' · dependency' : p.group }}" }, attrs: { class: "r mut" } }
+                            - { type: text, props: { value: "{{ p.added ? p.group + ' · dependency' : (p.instance ? p.group + ' · instance' : p.group) }}" }, attrs: { class: "r mut" } }
                 - type: ui-button
                   props: { label: Change, variant: outline, href: "{{ '/services/new?org=' + org + '&wl=' + wl }}" }
                   style: { margin-top: 12, width: 100% }

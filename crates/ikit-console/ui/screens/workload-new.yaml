@@ -12,7 +12,8 @@
 # reused, so the real one can be higher). Empty means the generated name.
 # Data: org, orgOptions, envOptions, targetOptions, firstEnv, firstTarget, firstName,
 # prefix, nextNnn, nameVars, services [{ name, label, category, description, version,
-# needs }], and in part 2 chosen [{ name, label, category, added }], needs [{ service, key,
+# needs, versionOptions }], serviceOptions, and in part 2 chosen [{ name, label, category,
+# added, instance, service, constraint }] (named instances last), instancesCsv, needs [{ service, key,
 # secret, description }], env, target, servicesCsv, depsAdded, and access (what deploying
 # them still needs: setup::access_needs, plus the ~/.aws choices): { needed, registries
 # [{ host, ghcr, services }], apis, apiUsers [{ api, users }], s3Options, sqsOptions,
@@ -26,6 +27,10 @@ state:
   target: '{{ firstTarget }}'
   name: '{{ firstName }}'
   picked: []
+  # Named instances (layout's named-instances): [{ id, service, name, version }].
+  inst: []
+  instSvc: ''
+  instN: 0
   step2: values
   furthest2: null
   deploy: true
@@ -169,7 +174,7 @@ root:
               props: { bind: step, bindFurthest: furthest, finishLabel: "Continue to values", label: Create a workload }
               on:
                 finish:
-                  - { action: submit, endpoint: /api/workloads/values, body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ picked }}" }, into: resp }
+                  - { action: submit, endpoint: /api/workloads/values, body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ picked }}", instances: "{{ inst }}" }, into: resp }
                   - { action: navigate, url: "{{ resp.url ? resp.url : '#notice' }}" }
               children:
                 - type: ui-step
@@ -221,7 +226,7 @@ root:
                                       children:
                                         - { type: text, props: { value: "(the number is the env's next; it can be higher)" }, attrs: { class: mut } }
                 - type: ui-step
-                  props: { value: what, label: What, description: "{{ picked.length == 0 ? 'Services' : picked.length + ' picked' }}", valid: "{{ picked.length > 0 }}" }
+                  props: { value: what, label: What, description: "{{ picked.length + inst.length == 0 ? 'Services' : picked.length + inst.length + ' picked' }}", valid: "{{ picked.length > 0 || inst.length > 0 }}" }
                   children:
                     - type: stack
                       props: { gap: 4 }
@@ -237,6 +242,7 @@ root:
                         - { type: include, props: { name: pick-group, with: { heading: Apps, cat: app } } }
                         - { type: include, props: { name: pick-group, with: { heading: Platform, cat: platform } } }
                         - { type: include, props: { name: pick-group, with: { heading: Data, cat: data } } }
+                        - { type: include, props: { name: named-instances } }
 
     # ── Part 2: values and review.
     - type: if
@@ -253,7 +259,7 @@ root:
                     finish:
                       - action: submit
                         endpoint: /api/workloads
-                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", logins: [ { user: "{{ lu0 }}", token: "{{ lp0 }}" }, { user: "{{ lu1 }}", token: "{{ lp1 }}" }, { user: "{{ lu2 }}", token: "{{ lp2 }}" } ], public: "{{ lPublic }}", openMode: "{{ openMode }}", openBind: "{{ openBind }}", backends: { mode: "{{ bMode }}", s3: "{{ bS3 }}", sqs: "{{ bSqs }}", awsProfile: "{{ awsProfile }}", region: "{{ region }}", s3Endpoint: "{{ s3Endpoint }}", sqsEndpoint: "{{ sqsEndpoint }}", accessKey: "{{ accessKey }}", secretKey: "{{ secretKey }}" } }
+                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", instances: "{{ instancesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", logins: [ { user: "{{ lu0 }}", token: "{{ lp0 }}" }, { user: "{{ lu1 }}", token: "{{ lp1 }}" }, { user: "{{ lu2 }}", token: "{{ lp2 }}" } ], public: "{{ lPublic }}", openMode: "{{ openMode }}", openBind: "{{ openBind }}", backends: { mode: "{{ bMode }}", s3: "{{ bS3 }}", sqs: "{{ bSqs }}", awsProfile: "{{ awsProfile }}", region: "{{ region }}", s3Endpoint: "{{ s3Endpoint }}", sqsEndpoint: "{{ sqsEndpoint }}", accessKey: "{{ accessKey }}", secretKey: "{{ secretKey }}" } }
                         into: resp
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                   children:
@@ -472,7 +478,7 @@ root:
                           attrs: { class: k-row }
                           children:
                             - { type: text, props: { value: "{{ p.label }}" }, attrs: { class: t } }
-                            - { type: text, props: { value: "{{ p.added ? 'dependency' : p.category }}" }, attrs: { class: "r mut" } }
+                            - { type: text, props: { value: "{{ p.added ? 'dependency' : (p.instance ? 'instance · ' + p.category : p.category) }}" }, attrs: { class: "r mut" } }
                 - type: ui-button
                   props: { label: Change, variant: outline, href: "{{ '/workloads/new?org=' + org + '&name=' + replace(replace(trim(name), '{', '%7B'), '}', '%7D') }}" }
                   style: { margin-top: 12, width: 100% }

@@ -64,7 +64,13 @@
       "version": "18.4.0",
       "needs": [],
       "icon": "https://example.com/logo.png",
-      "glyph": "it:database"
+      "glyph": "it:database",
+      "versionOptions": [
+        {
+          "value": "latest",
+          "label": "latest"
+        }
+      ]
     },
     {
       "name": "authrs",
@@ -89,7 +95,13 @@
         }
       ],
       "icon": "",
-      "glyph": "it:database"
+      "glyph": "it:database",
+      "versionOptions": [
+        {
+          "value": "latest",
+          "label": "latest"
+        }
+      ]
     }
   ],
   "chosen": [
@@ -125,6 +137,17 @@
         }
       ],
       "added": false
+    },
+    {
+      "name": "core2",
+      "service": "postgres",
+      "constraint": "latest",
+      "instance": true,
+      "added": false,
+      "label": "core2 (postgres latest)",
+      "category": "data",
+      "group": "data",
+      "needs": []
     }
   ],
   "needs": [
@@ -260,5 +283,12 @@
       "dwigital-shell",
       "launchpad"
     ]
-  }
+  },
+  "serviceOptions": [
+    {
+      "value": "postgres",
+      "label": "postgres"
+    }
+  ],
+  "instancesCsv": ""
 }
