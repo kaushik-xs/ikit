@@ -1943,12 +1943,15 @@ async fn workload_new(
     State(app): State<Shared>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let instances = instances_of(&json!({ "instances": q.get("instances").cloned().unwrap_or_default() }))
-        .unwrap_or_default();
+    let instances =
+        instances_of(&json!({ "instances": q.get("instances").cloned().unwrap_or_default() }))
+            .unwrap_or_default();
     let services = q.get("services").map(String::as_str).unwrap_or("");
     let picks = match (q.get("env"), q.get("target")) {
         (Some(e), Some(t))
-            if name_ok(e) && name_ok(t) && (q.contains_key("services") || !instances.is_empty()) =>
+            if name_ok(e)
+                && name_ok(t)
+                && (q.contains_key("services") || !instances.is_empty()) =>
         {
             Some((e.as_str(), t.as_str(), services, instances))
         }
@@ -2227,8 +2230,18 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 ctx.step(&format!("Add {}", inst.name));
                 let spec = inst.spec();
                 let mut args: Vec<String> = [
-                    "--org", org.as_str(), "--wl", wl.as_str(), "svc", "add", spec.as_str(),
-                    "--name", inst.name.as_str(), "--group", cat.as_str(), "--with-deps",
+                    "--org",
+                    org.as_str(),
+                    "--wl",
+                    wl.as_str(),
+                    "svc",
+                    "add",
+                    spec.as_str(),
+                    "--name",
+                    inst.name.as_str(),
+                    "--group",
+                    cat.as_str(),
+                    "--with-deps",
                 ]
                 .iter()
                 .map(|x| x.to_string())
@@ -2441,8 +2454,9 @@ async fn service_new(
     State(app): State<Shared>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let instances = instances_of(&json!({ "instances": q.get("instances").cloned().unwrap_or_default() }))
-        .unwrap_or_default();
+    let instances =
+        instances_of(&json!({ "instances": q.get("instances").cloned().unwrap_or_default() }))
+            .unwrap_or_default();
     let group = q.get("group").map(String::as_str).unwrap_or("");
     let picks = match q.get("services") {
         _ if !group_ok(group) => None,
@@ -2564,7 +2578,11 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
         }
         backends.push((
             pages::st(&st["service"]),
-            format!("{}.{}={v}", pages::st(&st["service"]), pages::st(&st["need"])),
+            format!(
+                "{}.{}={v}",
+                pages::st(&st["service"]),
+                pages::st(&st["need"])
+            ),
         ));
     }
     // The commands: the picked services in one `svc add`, then each named instance in its
@@ -2619,7 +2637,9 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
             envs.push((secret_var(&svc, &key), v.clone()));
             cmd_envs[c].push((secret_var(&svc, &key), v));
         } else {
-            cmds[c].1.extend(["--set".into(), format!("{svc}.{key}={v}")]);
+            cmds[c]
+                .1
+                .extend(["--set".into(), format!("{svc}.{key}={v}")]);
         }
     }
     for (svc, flag) in backends {
@@ -3047,7 +3067,9 @@ async fn registry_create_many(State(app): State<Shared>, AxJson(b): AxJson<Json>
         };
         match registry_add_args(&org, item) {
             Ok((name, _)) if adds.iter().any(|(n, _)| *n == name) => {
-                return bad(format!("{name} is picked twice: give each service its own name"));
+                return bad(format!(
+                    "{name} is picked twice: give each service its own name"
+                ));
             }
             Ok(x) => adds.push(x),
             Err(e) => return bad(format!("{label}: {e}")),
@@ -3419,13 +3441,9 @@ async fn registry_pin_many(State(app): State<Shared>, AxJson(b): AxJson<Json>) -
         &refs,
         move |ctx| async move {
             ctx.step("Find the latest versions");
-            let list = ctx
-                .ikit_json(&["--org", &org, "registry", "list"])
-                .await?;
+            let list = ctx.ikit_json(&["--org", &org, "registry", "list"]).await?;
             let latest = |name: &str| -> Option<String> {
-                list.as_array()?
-                    .iter()
-                    .find(|s| s["name"] == name)?["versions"]
+                list.as_array()?.iter().find(|s| s["name"] == name)?["versions"]
                     .as_array()?
                     .iter()
                     .max_by_key(|v| v["id"].as_i64().unwrap_or(0))?["version"]

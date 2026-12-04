@@ -1114,7 +1114,10 @@ pub fn resolve_instances(
             .filter(|x| x["needed"] == true)
             .map(|x| json!({ "service": i.name, "key": x["key"], "secret": x["secret"], "description": x["description"], "id": format!("{}.{}", i.name, st(&x["key"])) }))
             .collect();
-        let shown = e["display_name"].as_str().filter(|x| !x.is_empty()).unwrap_or(&i.service);
+        let shown = e["display_name"]
+            .as_str()
+            .filter(|x| !x.is_empty())
+            .unwrap_or(&i.service);
         rows.push(json!({
             "name": i.name,
             "service": i.service,
@@ -1347,7 +1350,12 @@ pub async fn workload_access(
     // A named instance's registry service is `service`.
     let names: Vec<String> = chosen
         .iter()
-        .map(|c| c["service"].as_str().map(String::from).unwrap_or_else(|| st(&c["name"])))
+        .map(|c| {
+            c["service"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| st(&c["name"]))
+        })
         .collect();
     let services: Vec<Json> = arr(registry)
         .into_iter()
@@ -1481,7 +1489,13 @@ pub async fn workload_new(
             .map(String::from)
             .collect();
         let (chosen, needs) = resolve_instances(&registry, &names, &instances, &[], &[], "")?;
-        d["instancesCsv"] = json!(instances.iter().map(Instance::token).collect::<Vec<_>>().join(","));
+        d["instancesCsv"] = json!(
+            instances
+                .iter()
+                .map(Instance::token)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         d["access"] = workload_access(&org, env, target, &targets_json, &registry, &chosen).await;
         d["depsAdded"] = json!(chosen.iter().filter(|c| c["added"] == true).count());
         d["chosen"] = json!(chosen);
@@ -1600,7 +1614,10 @@ pub fn store_choices(registry: &Json, chosen: &[Json], backends: &Json, env: &st
     for c in chosen {
         let name = st(&c["name"]);
         // A named instance's registry service is `service`; other rows are named after theirs.
-        let reg = c["service"].as_str().map(String::from).unwrap_or_else(|| name.clone());
+        let reg = c["service"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| name.clone());
         let Some(entry) = arr(registry)
             .into_iter()
             .find(|e| e["name"] == reg.as_str())
@@ -1715,8 +1732,15 @@ pub async fn service_new(
     if let (Some((csv, group, instances)), Some(wl)) = (picks, &wl) {
         let names = csv_names(csv);
         let have = present_names(&org, wl).await;
-        let (chosen, needs) = resolve_instances(&registry, &names, &instances, &present, &have, wl)?;
-        d["instancesCsv"] = json!(instances.iter().map(Instance::token).collect::<Vec<_>>().join(","));
+        let (chosen, needs) =
+            resolve_instances(&registry, &names, &instances, &present, &have, wl)?;
+        d["instancesCsv"] = json!(
+            instances
+                .iter()
+                .map(Instance::token)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         let env = arr(&wls)
             .into_iter()
             .find(|w| w["name"] == wl.as_str())
@@ -1856,7 +1880,14 @@ fn category_options() -> Json {
 /// `image` and `name` (may be empty) start the form from an image, e.g. a GHCR package.
 /// One image picked in the Add a service wizard, with its answers so far (the fields
 /// `/api/registry` takes, plus `repo` and `manual`).
-fn pick_item(repo: &str, name: &str, category: &str, title: &str, description: &str, icon: &str) -> Json {
+fn pick_item(
+    repo: &str,
+    name: &str,
+    category: &str,
+    title: &str,
+    description: &str,
+    icon: &str,
+) -> Json {
     json!({
         "repo": repo, "name": name, "category": category, "displayName": title,
         "description": description, "icon": icon, "tag": "", "manual": false,
@@ -2280,10 +2311,15 @@ mod tests {
         // A name a pick or the workload has, or a version that doesn't exist, is refused.
         let clash = parse_instances(&json!("postgres=service-kit"));
         assert!(resolve_instances(&registry, &[], &clash, &[], &[], "").is_err());
-        assert!(resolve_instances(&registry, &[], &inst[..1], &[], &["core1".into()], "w").is_err());
+        assert!(
+            resolve_instances(&registry, &[], &inst[..1], &[], &["core1".into()], "w").is_err()
+        );
         let gone = parse_instances(&json!("core3=service-kit@9.9.9"));
         assert!(resolve_instances(&registry, &[], &gone, &[], &[], "").is_err());
-        assert_eq!(instances_query(&inst), "core1%3Dservice-kit%400.1.0,core2%3Dservice-kit%40latest");
+        assert_eq!(
+            instances_query(&inst),
+            "core1%3Dservice-kit%400.1.0,core2%3Dservice-kit%40latest"
+        );
     }
 
     #[test]

@@ -1320,7 +1320,10 @@ echo "creating in $PGCONTAINER"
         )
         .await;
         let e = app.script_preview(&run_req("y")).await.unwrap_err();
-        assert!(e.to_string().contains("`service.nope.host` has no value"), "{e}");
+        assert!(
+            e.to_string().contains("`service.nope.host` has no value"),
+            "{e}"
+        );
     }
 
     #[tokio::test]

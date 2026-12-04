@@ -1025,7 +1025,7 @@ fn start_checked(jobs: &Jobs, key: u64, req: Run) -> Result<u64> {
     };
     let labels_owned: Vec<String> = steps
         .iter()
-        .filter(|s| !s.unless.as_ref().is_some_and(|u| !v.get(u).0.empty()))
+        .filter(|s| s.unless.as_ref().is_none_or(|u| v.get(u).0.empty()))
         .map(|s| s.label.clone())
         .collect();
     let step_refs: Vec<&str> = labels_owned.iter().map(String::as_str).collect();
