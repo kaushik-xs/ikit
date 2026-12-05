@@ -45,6 +45,9 @@ root:
                       style: { color: "{{ row.failed > 0 ? 'var(--color-danger)' : 'inherit' }}", font-weight: "{{ row.failed > 0 ? 600 : 400 }}" }
                 - { type: ui-data-table-column, props: { field: secrets, label: Secrets, filter: select } }
                 - type: ui-data-table-column
+                  props: { field: security, label: Security, filter: select }
+                  children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.securityHref }}", title: Security defaults }, children: [ { type: ui-badge, props: { text: "{{ row.security }}", variant: "{{ row.securityTone }}" } } ] } ]
+                - type: ui-data-table-column
                   props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
                   children:
                     - type: ui-dropdown-menu
@@ -53,3 +56,4 @@ root:
                         - { type: ui-menu-item, props: { label: Show its workloads, href: "{{ row.href }}" } }
                         - { type: ui-menu-item, props: { label: Create a workload in it, href: "{{ '/workloads/new?org=' + row.org }}" } }
                         - { type: ui-menu-item, props: { label: Secrets, href: "{{ '/orgs/secrets?name=' + row.org }}" } }
+                        - { type: ui-menu-item, props: { label: Security defaults…, href: "{{ row.securityHref }}" } }

@@ -26,6 +26,7 @@ mod promote;
 mod render;
 mod runbooks;
 mod scripts;
+mod security;
 mod setup;
 mod stacks;
 mod timeline;
@@ -497,6 +498,178 @@ async fn plan_page(
         d["openTab"] = json!(q.get("view").map_or("changes", String::as_str));
     }
     page(&app, "plan", "workloads", &format!("Plan · {name}"), d).await
+}
+
+/// One service's hardening: its controls now and after the next deploy, and its settings.
+async fn service_security_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let get = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, wl, svc) = (get("org"), get("wl"), get("svc"));
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&svc) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let d = security::service(&org, &wl, &svc).await.map(|mut d| {
+        d["openTab"] = json!(q.get("view").map_or("controls", String::as_str));
+        d
+    });
+    page(
+        &app,
+        "service-security",
+        "workloads",
+        &format!("Security of {svc}"),
+        d,
+    )
+    .await
+}
+
+/// An env's hardening profile, beside the other envs', and the services that set their own.
+async fn env_security_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let get = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, env) = (get("org"), get("env"));
+    if !name_ok(&org) || !name_ok(&env) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let wls: Vec<String> =
+        pages::arr(&ikit::json_or(&["--org", &org, "wl", "list"], json!([])).await)
+            .iter()
+            .filter(|w| w["env"] == env.as_str() || w["workload"]["env"] == env.as_str())
+            .map(|w| {
+                pages::st(if w["name"].is_string() {
+                    &w["name"]
+                } else {
+                    &w["workload"]["name"]
+                })
+            })
+            .collect();
+    let d = security::env(&org, &env, &wls).await;
+    page(
+        &app,
+        "env-security",
+        "environments",
+        &format!("Security defaults · {env}"),
+        Ok(d),
+    )
+    .await
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+struct HardeningAction {
+    org: String,
+    /// `service`: a service's own settings; `profile`: an env's profile.
+    op: String,
+    #[serde(default)]
+    wl: String,
+    #[serde(default)]
+    svc: String,
+    #[serde(default)]
+    env: String,
+    #[serde(default)]
+    profile: String,
+    /// service: field → value; an empty value unsets it (the profile's applies).
+    #[serde(default)]
+    set: std::collections::BTreeMap<String, String>,
+    /// Plan the workload after saving.
+    #[serde(default)]
+    plan: bool,
+}
+
+/// Saves hardening (`ikit svc harden` or `ikit env hardening`), then plans if asked. Nothing
+/// restarts until Deploy.
+async fn hardening_action(
+    State(app): State<Shared>,
+    AxJson(b): AxJson<HardeningAction>,
+) -> Response {
+    if !name_ok(&b.org) {
+        return bad("no such org");
+    }
+    let mut args: Vec<String> = vec!["--org".into(), b.org.clone()];
+    let title = match b.op.as_str() {
+        "service" => {
+            if !name_ok(&b.wl) || !name_ok(&b.svc) {
+                return bad("no such service");
+            }
+            args.extend([
+                "--wl".into(),
+                b.wl.clone(),
+                "svc".into(),
+                "harden".into(),
+                b.svc.clone(),
+            ]);
+            let mut any = false;
+            for (k, v) in &b.set {
+                if !ikit_core::hardening::FIELDS.contains(&k.as_str()) {
+                    return bad(format!("unknown setting `{k}`"));
+                }
+                let v = v.trim();
+                if v.starts_with('-') {
+                    return bad(format!("`{v}` is not a value for {k}"));
+                }
+                any = true;
+                let flag = format!("--{}", k.replace('_', "-"));
+                if v.is_empty() {
+                    args.push(format!("--unset={k}"));
+                } else if matches!(k.as_str(), "tmpfs" | "cap_add") {
+                    for item in v.split([',', ' ']).filter(|x| !x.is_empty()) {
+                        args.push(format!("{flag}={item}"));
+                    }
+                } else {
+                    args.push(format!("{flag}={v}"));
+                }
+            }
+            if !any {
+                return bad("nothing to save");
+            }
+            format!("Harden {} in {}", b.svc, b.wl)
+        }
+        "profile" => {
+            if !name_ok(&b.env) || b.profile.parse::<ikit_core::hardening::Profile>().is_err() {
+                return bad("pick an environment and a profile");
+            }
+            args.extend([
+                "env".into(),
+                "hardening".into(),
+                b.env.clone(),
+                b.profile.clone(),
+            ]);
+            format!("Use the {} profile in {}", b.profile, b.env)
+        }
+        _ => return bad("unknown action"),
+    };
+    let plan = b.plan && name_ok(&b.wl);
+    let steps: Vec<&str> = if plan {
+        vec!["Save", "Plan"]
+    } else {
+        vec!["Save"]
+    };
+    let id = app.jobs.start(
+        request_key(&("hardening", &b)),
+        &title,
+        "workload",
+        &steps,
+        move |ctx| async move {
+            if name_ok(&b.wl) {
+                ctx.about(&b.org, &b.wl);
+            }
+            ctx.step("Save");
+            ctx.ikit(&args.iter().map(String::as_str).collect::<Vec<_>>())
+                .await?;
+            if plan {
+                ctx.step("Plan");
+                ctx.ikit(&["--org", &b.org, "--wl", &b.wl, "plan"]).await?;
+                ctx.link(
+                    "Review the plan",
+                    format!("/workloads/{}/plan?org={}", b.wl, b.org),
+                );
+            }
+            Ok(())
+        },
+    );
+    started(id)
 }
 
 async fn org_new(State(app): State<Shared>) -> Response {
@@ -2080,7 +2253,11 @@ async fn ports_action(State(app): State<Shared>, AxJson(b): AxJson<PortsAction>)
                     ],
                 ));
             }
-            format!("Restrict {} port(s) of {} to this machine", calls.len(), b.wl)
+            format!(
+                "Restrict {} port(s) of {} to this machine",
+                calls.len(),
+                b.wl
+            )
         }
         _ => return bad("unknown action"),
     };
@@ -2093,13 +2270,24 @@ async fn ports_action(State(app): State<Shared>, AxJson(b): AxJson<PortsAction>)
             ctx.about(&b.org, &b.wl);
             ctx.step("Save");
             for (svc, args) in &calls {
-                let mut a = vec!["--org", b.org.as_str(), "--wl", b.wl.as_str(), "svc", "publish", svc.as_str()];
+                let mut a = vec![
+                    "--org",
+                    b.org.as_str(),
+                    "--wl",
+                    b.wl.as_str(),
+                    "svc",
+                    "publish",
+                    svc.as_str(),
+                ];
                 a.extend(args.iter().map(String::as_str));
                 ctx.ikit(&a).await?;
             }
             ctx.step("Plan");
             ctx.ikit(&["--org", &b.org, "--wl", &b.wl, "plan"]).await?;
-            ctx.link("Review and deploy", format!("/workloads/{}?org={}", b.wl, b.org));
+            ctx.link(
+                "Review and deploy",
+                format!("/workloads/{}?org={}", b.wl, b.org),
+            );
             Ok(())
         },
     );
@@ -4392,6 +4580,9 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/workloads/new", get(workload_new))
         .route("/workloads/{name}", get(workload))
         .route("/workloads/{name}/plan", get(plan_page))
+        .route("/services/security", get(service_security_page))
+        .route("/environments/security", get(env_security_page))
+        .route("/api/hardening", post(hardening_action))
         .route("/secrets/new", get(secret_new))
         .route("/orgs/edit", get(org_edit_page))
         .route("/api/orgs/edit", post(org_update))

@@ -526,6 +526,52 @@ root:
           stackBelow: 900
           label: Home
         children:
+        # Ports open to every network and containers running as root (watch::security).
+        - type: ui-tile
+          props:
+            id: security
+            title: Security
+            x: 0
+            y: 0
+            w: 12
+            h: 3
+            minW: 4
+            minH: 2
+          children:
+          - type: stack
+            props: { gap: 10 }
+            children:
+            - type: element
+              style: { display: flex, gap: 8, flex-wrap: wrap }
+              children:
+              - { type: ui-badge, props: { text: "{{ o.security.exposedCount }} exposed port{{ o.security.exposedCount == 1 ? '' : 's' }}", variant: "{{ o.security.exposedCount > 0 ? 'destructive' : 'success' }}" } }
+              - { type: ui-badge, props: { text: "{{ o.security.root }} of {{ o.security.total }} services as root", variant: "{{ o.security.root > 0 ? 'warning' : 'success' }}" } }
+            - type: list
+              props: { items: "{{ o.security.exposed }}", as: x }
+              children:
+              - type: ui-alert
+                props: { variant: destructive, title: "{{ x.title }}", description: "Open to every network, past the host firewall." }
+                children:
+                - type: element
+                  style: { display: flex, gap: 8, margin-top: 8 }
+                  children:
+                  - type: ui-button
+                    props: { label: Restrict to this machine, size: sm }
+                    'on':
+                      click:
+                      - { action: submit, endpoint: /api/ports, body: { org: "{{ x.org }}", wl: "{{ x.wl }}", op: restrict, ports: ["{{ x.key }}"] }, into: resp }
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                  - { type: ui-button, props: { label: Show me, variant: outline, size: sm, href: "{{ x.href }}" } }
+            - type: if
+              props: { when: "{{ o.security.root > 0 }}" }
+              children:
+              - type: ui-alert
+                props: { variant: warning, title: "{{ o.security.root }} of {{ o.security.total }} services run as root", description: "A service runs as root unless it sets a user of its own. Profiles add limits and drop capabilities; a user is set per service." }
+                children:
+                - type: element
+                  style: { display: flex, margin-top: 8 }
+                  children:
+                  - { type: ui-button, props: { label: Security defaults, variant: outline, size: sm, href: "{{ o.security.rootHref }}" } }
         - type: ui-tile
           props:
             id: map

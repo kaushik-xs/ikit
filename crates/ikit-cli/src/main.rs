@@ -323,7 +323,10 @@ async fn main() -> anyhow::Result<()> {
     let result = run().await;
     // Another run holds the workload's lock: exit 3, so scripts can wait and retry.
     if let Err(e) = &result
-        && matches!(e.downcast_ref::<ikit_app::AppError>(), Some(ikit_app::AppError::Locked(_)))
+        && matches!(
+            e.downcast_ref::<ikit_app::AppError>(),
+            Some(ikit_app::AppError::Locked(_))
+        )
     {
         eprintln!("Error: {e}");
         std::process::exit(3);

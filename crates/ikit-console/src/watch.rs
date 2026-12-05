@@ -70,6 +70,10 @@ impl Container {
 pub struct Service {
     pub name: String,
     pub group: String,
+    /// Host ports it publishes on every interface.
+    pub exposed: Vec<u64>,
+    /// No user of its own (profiles never set one), so it runs as the image's, root.
+    pub root: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -459,6 +463,18 @@ async fn read_workload(org: String, row: Json) -> Workload {
             .map(|s| Service {
                 name: st(&s["name"]),
                 group: st(&s["group"]),
+                exposed: s["publish"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| {
+                        ikit_core::Exposure::of(p["bind"].as_str()) == ikit_core::Exposure::All
+                    })
+                    .filter_map(|p| p["host"].as_u64())
+                    .collect(),
+                root: s["hardening"]["user"]
+                    .as_str()
+                    .is_none_or(|u| matches!(u.split(':').next(), Some("" | "0" | "root"))),
             })
             .collect(),
         gw_url: find("launchpad")
@@ -823,11 +839,51 @@ impl Watch {
             return json!({ "text": "Looking…", "tone": "mut" });
         }
         let n = self.problems().len();
+        let exposed: usize = self
+            .workloads()
+            .iter()
+            .flat_map(|w| &w.services)
+            .map(|s| s.exposed.len())
+            .sum();
         match n {
+            // Nothing broken, but a port is open to every network: not "operational".
+            0 if exposed > 0 => json!({
+                "text": format!("{exposed} port{} open on every interface", if exposed == 1 { "" } else { "s" }),
+                "tone": "warn",
+            }),
             0 => json!({ "text": "All systems operational", "tone": "ok" }),
             1 => json!({ "text": "1 thing needs you", "tone": "warn" }),
             _ => json!({ "text": format!("{n} things need you"), "tone": "warn" }),
         }
+    }
+
+    /// The Home panel's security summary: ports on every interface and services as root.
+    pub fn security(&self) -> Json {
+        let wls = self.workloads();
+        let mut exposed = Vec::new();
+        let (mut root, mut total) = (0, 0);
+        for w in &wls {
+            for s in &w.services {
+                total += 1;
+                root += usize::from(s.root);
+                for p in &s.exposed {
+                    exposed.push(json!({
+                        "id": format!("{}/{}/{}/{p}", w.org, w.name, s.name),
+                        "title": format!("{} · {} listens on 0.0.0.0:{p} + [::]:{p}", w.name, s.name),
+                        "href": format!("/workloads/{}?org={}&openTab=network", w.name, w.org),
+                        "org": w.org, "wl": w.name, "key": format!("{}:{p}", s.name),
+                    }));
+                }
+            }
+        }
+        json!({
+            "exposed": exposed,
+            "exposedCount": exposed.len(),
+            "root": root,
+            "total": total,
+            "any": total > 0,
+            "rootHref": wls.first().map(|w| format!("/environments/security?org={}&env={}", w.org, w.env)).unwrap_or_default(),
+        })
     }
 
     pub fn overview(&self, jobs: &Jobs) -> Json {
@@ -914,6 +970,7 @@ impl Watch {
                 { "icon": "layers", "label": "Deploys healthy", "value": format!("{fine} / {}", deployed.len()), "tone": tone(fine, deployed.len()) },
                 { "icon": "bell", "label": "Last problem", "value": last_bad, "tone": "" },
             ],
+            "security": self.security(),
             "rings": [ring(last.map(|s| s.cpu), "var(--k-fg)", "CPU"), ring(last.map(|s| s.mem), "var(--k-fg)", "Memory"), ring(last.map(|s| s.disk), "var(--k-fg)", "Disk")],
             "services": services,
             "events": events.into_iter().take(3).collect::<Vec<_>>(),
@@ -1373,6 +1430,8 @@ mod tests {
                 .map(|g| Service {
                     name: format!("{g}-svc"),
                     group: g.to_string(),
+                    exposed: vec![],
+                    root: true,
                 })
                 .collect(),
             ..Default::default()

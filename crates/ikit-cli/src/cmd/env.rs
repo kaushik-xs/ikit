@@ -209,10 +209,27 @@ async fn hardening(
         return Ok(());
     }
     let config = app.config()?;
-    let rows: Vec<(String, String)> = config
+    let envs: Vec<&String> = config
         .envs
         .iter()
         .filter(|e| env.as_ref().is_none_or(|x| x == *e))
+        .collect();
+    if ctx.output == Output::Json {
+        let rows: Vec<serde_json::Value> = envs
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "env": e,
+                    "profile": config.hardening.profile(e),
+                    "locked": config.hardening.locked.contains(e),
+                    "settings": config.hardening.for_env(e),
+                })
+            })
+            .collect();
+        return print_json(&rows);
+    }
+    let rows: Vec<(String, String)> = envs
+        .iter()
         .map(|e| {
             let locked = if config.hardening.locked.contains(e) {
                 " (locked)"
@@ -220,18 +237,11 @@ async fn hardening(
                 ""
             };
             (
-                e.clone(),
+                (*e).clone(),
                 format!("{}{locked}", config.hardening.profile(e)),
             )
         })
         .collect();
-    if ctx.output == Output::Json {
-        return print_json(
-            &rows
-                .into_iter()
-                .collect::<std::collections::BTreeMap<_, _>>(),
-        );
-    }
     let mut t = table(&["ENV", "PROFILE"]);
     for (e, p) in rows {
         t.add_row(vec![e, p]);

@@ -1,29 +1,61 @@
 {
  "org": "acme",
  "wl": {
-  "name": "wl-acme-qa-001",
-  "env": "qa",
-  "target": "laptop",
+  "name": "uat-wl-acme-00001",
+  "env": "uat",
+  "target": "this-machine",
   "status": "Applied",
   "created": "1 d ago",
   "updated": "3 min ago"
  },
  "services": [
   {
-   "name": "postgres",
-   "group": "data",
-   "version": "18.4.0",
-   "image": "postgres:18.4-alpine",
+   "name": "api",
+   "group": "app",
+   "version": "1.27.3",
+   "image": "nginx:1.27.3-alpine",
    "state": "Running (healthy)",
    "uptime": "Up 3 hours",
+   "publish": "127.0.0.1:18081\u219280",
+   "secrets": [],
+   "sec": {
+    "name": "api",
+    "scoreNow": "11%",
+    "scoreNext": "100%",
+    "toneNow": "destructive",
+    "toneNext": "success",
+    "root": true,
+    "exposed": false,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "2 set on api",
+    "href": "/services/security?org=acme&wl=uat-wl-acme-00001&svc=api"
+   }
+  },
+  {
+   "name": "web",
+   "group": "app",
+   "version": "3.1.0",
+   "image": "ghcr.io/acme/web:3.1.0",
+   "state": "Running",
+   "uptime": "Up 3 hours",
    "publish": "",
-   "secrets": [
-    "POSTGRES_PASSWORD"
-   ]
+   "secrets": [],
+   "sec": {
+    "name": "web",
+    "scoreNow": "11%",
+    "scoreNext": "89%",
+    "toneNow": "destructive",
+    "toneNext": "warning",
+    "root": true,
+    "exposed": false,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "inherits the profile",
+    "href": "/services/security?org=acme&wl=uat-wl-acme-00001&svc=web"
+   }
   }
  ],
- "running": 1,
- "serviceCount": 1,
+ "running": 2,
+ "serviceCount": 2,
  "secrets": [
   {
    "service": "postgres",
@@ -64,10 +96,11 @@
    "href": "/workloads"
   },
   {
-   "label": "acme"
+   "label": "acme",
+   "href": "/workloads?org=acme"
   },
   {
-   "label": "wl-acme-qa-001"
+   "label": "uat-wl-acme-00001"
   }
  ],
  "ports": [
@@ -214,8 +247,12 @@
  "refuseAll": false,
  "publishOptions": [
   {
-   "value": "postgres",
-   "label": "postgres"
+   "value": "api",
+   "label": "api"
+  },
+  {
+   "value": "web",
+   "label": "web"
   }
  ],
  "reachOptions": [
@@ -233,5 +270,57 @@
    "label": "All interfaces \u00b7 0.0.0.0 and ::",
    "disabled": false
   }
- ]
+ ],
+ "security": {
+  "known": true,
+  "env": "uat",
+  "profile": "restricted",
+  "profileLabel": "Restricted",
+  "settings": {},
+  "recommended": [
+   "no-new-privileges, so a process can't gain privileges",
+   "a limit of 512 processes",
+   "log rotation: 10 MB \u00d7 3 files",
+   "every capability dropped",
+   "a read-only root with /tmp in memory",
+   "512 MB memory and 1 CPU"
+  ],
+  "now": "11%",
+  "next": "94%",
+  "toneNow": "destructive",
+  "toneNext": "success",
+  "nowValue": 11,
+  "nextValue": 94,
+  "rootNow": 2,
+  "rootNext": 1,
+  "count": 2,
+  "exposed": 0,
+  "needsAttention": true,
+  "services": [
+   {
+    "name": "api",
+    "scoreNow": "11%",
+    "scoreNext": "100%",
+    "toneNow": "destructive",
+    "toneNext": "success",
+    "root": true,
+    "exposed": false,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "2 set on api",
+    "href": "/services/security?org=acme&wl=uat-wl-acme-00001&svc=api"
+   },
+   {
+    "name": "web",
+    "scoreNow": "11%",
+    "scoreNext": "89%",
+    "toneNow": "destructive",
+    "toneNext": "warning",
+    "root": true,
+    "exposed": false,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "inherits the profile",
+    "href": "/services/security?org=acme&wl=uat-wl-acme-00001&svc=web"
+   }
+  ]
+ }
 }

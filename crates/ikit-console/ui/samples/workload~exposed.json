@@ -17,7 +17,19 @@
    "state": "Running",
    "uptime": "Up 2 days",
    "publish": "*:18080\u219280",
-   "secrets": []
+   "secrets": [],
+   "sec": {
+    "name": "web",
+    "scoreNow": "0%",
+    "scoreNext": "44%",
+    "toneNow": "destructive",
+    "toneNext": "destructive",
+    "root": true,
+    "exposed": true,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "inherits the profile",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=web"
+   }
   },
   {
    "name": "api",
@@ -29,7 +41,19 @@
    "publish": "127.0.0.1:18081\u21928080",
    "secrets": [
     "DB_PASS"
-   ]
+   ],
+   "sec": {
+    "name": "api",
+    "scoreNow": "11%",
+    "scoreNext": "55%",
+    "toneNow": "destructive",
+    "toneNext": "warning",
+    "root": false,
+    "exposed": false,
+    "runs": "user 101, rw fs, default caps, no NNP, no limits",
+    "from": "1 set on api",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=api"
+   }
   },
   {
    "name": "postgres",
@@ -41,7 +65,19 @@
    "publish": "",
    "secrets": [
     "POSTGRES_PASSWORD"
-   ]
+   ],
+   "sec": {
+    "name": "postgres",
+    "scoreNow": "11%",
+    "scoreNext": "44%",
+    "toneNow": "destructive",
+    "toneNext": "destructive",
+    "root": true,
+    "exposed": false,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "inherits the profile",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=postgres"
+   }
   }
  ],
  "running": 3,
@@ -280,5 +316,69 @@
    "label": "All interfaces \u00b7 0.0.0.0 and ::",
    "disabled": false
   }
- ]
+ ],
+ "security": {
+  "known": true,
+  "env": "dev",
+  "profile": "baseline",
+  "profileLabel": "Baseline",
+  "settings": {},
+  "recommended": [
+   "no-new-privileges, so a process can't gain privileges",
+   "a limit of 512 processes",
+   "log rotation: 10 MB \u00d7 3 files",
+   "every capability dropped",
+   "a read-only root with /tmp in memory",
+   "512 MB memory and 1 CPU"
+  ],
+  "now": "7%",
+  "next": "48%",
+  "toneNow": "destructive",
+  "toneNext": "warning",
+  "nowValue": 7,
+  "nextValue": 48,
+  "rootNow": 2,
+  "rootNext": 2,
+  "count": 3,
+  "exposed": 1,
+  "needsAttention": true,
+  "services": [
+   {
+    "name": "web",
+    "scoreNow": "0%",
+    "scoreNext": "44%",
+    "toneNow": "destructive",
+    "toneNext": "destructive",
+    "root": true,
+    "exposed": true,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "inherits the profile",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=web"
+   },
+   {
+    "name": "api",
+    "scoreNow": "11%",
+    "scoreNext": "55%",
+    "toneNow": "destructive",
+    "toneNext": "warning",
+    "root": false,
+    "exposed": false,
+    "runs": "user 101, rw fs, default caps, no NNP, no limits",
+    "from": "1 set on api",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=api"
+   },
+   {
+    "name": "postgres",
+    "scoreNow": "11%",
+    "scoreNext": "44%",
+    "toneNow": "destructive",
+    "toneNext": "destructive",
+    "root": true,
+    "exposed": false,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "inherits the profile",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=postgres"
+   }
+  ]
+ }
 }

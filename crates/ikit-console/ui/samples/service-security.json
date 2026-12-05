@@ -1,0 +1,196 @@
+{
+ "org": "acme",
+ "svc": "web",
+ "env": "uat",
+ "profile": "Restricted",
+ "wl": {
+  "name": "uat-wl-acme-00001"
+ },
+ "crumbs": [
+  {
+   "label": "Workloads",
+   "href": "/workloads"
+  },
+  {
+   "label": "uat-wl-acme-00001",
+   "href": "/workloads/uat-wl-acme-00001?org=acme&openTab=security"
+  },
+  {
+   "label": "Security of web"
+  }
+ ],
+ "scoreNow": 11,
+ "scoreNext": 100,
+ "toneNow": "destructive",
+ "toneNext": "success",
+ "changes": 8,
+ "controls": [
+  {
+   "id": "user",
+   "label": "Run as a non-root user",
+   "now": "\u2014",
+   "next": "65532",
+   "nowMark": "\u2715",
+   "nextMark": "\u2713",
+   "badge": "changes",
+   "badgeTone": "info",
+   "from": "Set on web"
+  },
+  {
+   "id": "read_only",
+   "label": "Read-only root filesystem",
+   "now": "\u2014",
+   "next": "yes \u00b7 /tmp",
+   "nowMark": "\u2715",
+   "nextMark": "\u2713",
+   "badge": "changes",
+   "badgeTone": "info",
+   "from": "uat \u00b7 Restricted"
+  },
+  {
+   "id": "cap_drop_all",
+   "label": "Drop all capabilities",
+   "now": "\u2014",
+   "next": "yes",
+   "nowMark": "\u2715",
+   "nextMark": "\u2713",
+   "badge": "changes",
+   "badgeTone": "info",
+   "from": "uat \u00b7 Restricted"
+  },
+  {
+   "id": "no_new_privileges",
+   "label": "No new privileges",
+   "now": "\u2014",
+   "next": "yes",
+   "nowMark": "\u2715",
+   "nextMark": "\u2713",
+   "badge": "changes",
+   "badgeTone": "info",
+   "from": "uat \u00b7 Restricted"
+  },
+  {
+   "id": "pids_limit",
+   "label": "Process limit",
+   "now": "\u2014",
+   "next": "512",
+   "nowMark": "\u2715",
+   "nextMark": "\u2713",
+   "badge": "changes",
+   "badgeTone": "info",
+   "from": "uat \u00b7 Restricted"
+  },
+  {
+   "id": "memory",
+   "label": "Memory limit",
+   "now": "\u2014",
+   "next": "256M",
+   "nowMark": "\u2715",
+   "nextMark": "\u2713",
+   "badge": "changes",
+   "badgeTone": "info",
+   "from": "Set on web"
+  },
+  {
+   "id": "cpus",
+   "label": "CPU limit",
+   "now": "\u2014",
+   "next": "1.0",
+   "nowMark": "\u2715",
+   "nextMark": "\u2713",
+   "badge": "changes",
+   "badgeTone": "info",
+   "from": "uat \u00b7 Restricted"
+  },
+  {
+   "id": "logs",
+   "label": "Log rotation",
+   "now": "\u2014",
+   "next": "10m \u00b7 3",
+   "nowMark": "\u2715",
+   "nextMark": "\u2713",
+   "badge": "changes",
+   "badgeTone": "info",
+   "from": "uat \u00b7 Restricted"
+  },
+  {
+   "id": "ports",
+   "label": "No port on every interface",
+   "now": "none on every interface",
+   "next": "none on every interface",
+   "nowMark": "\u2713",
+   "nextMark": "\u2713",
+   "badge": "",
+   "badgeTone": "warning",
+   "from": "Network tab"
+  }
+ ],
+ "fields": {
+  "user": {
+   "own": true,
+   "value": "65532",
+   "profile": "\u2014",
+   "source": "Set on web"
+  },
+  "read_only": {
+   "own": false,
+   "value": "",
+   "profile": "yes",
+   "source": "From uat \u00b7 Restricted"
+  },
+  "tmpfs": {
+   "own": false,
+   "value": "",
+   "profile": "/tmp",
+   "source": "From uat \u00b7 Restricted"
+  },
+  "cap_drop_all": {
+   "own": false,
+   "value": "",
+   "profile": "yes",
+   "source": "From uat \u00b7 Restricted"
+  },
+  "cap_add": {
+   "own": false,
+   "value": "",
+   "profile": "\u2014",
+   "source": "From uat \u00b7 Restricted"
+  },
+  "no_new_privileges": {
+   "own": false,
+   "value": "",
+   "profile": "yes",
+   "source": "From uat \u00b7 Restricted"
+  },
+  "pids_limit": {
+   "own": false,
+   "value": "",
+   "profile": "512",
+   "source": "From uat \u00b7 Restricted"
+  },
+  "memory": {
+   "own": true,
+   "value": "256M",
+   "profile": "512M",
+   "source": "Set on web"
+  },
+  "cpus": {
+   "own": false,
+   "value": "",
+   "profile": "1.0",
+   "source": "From uat \u00b7 Restricted"
+  },
+  "log_max_size": {
+   "own": false,
+   "value": "",
+   "profile": "10m",
+   "source": "From uat \u00b7 Restricted"
+  },
+  "log_max_file": {
+   "own": false,
+   "value": "",
+   "profile": "3",
+   "source": "From uat \u00b7 Restricted"
+  }
+ }
+}

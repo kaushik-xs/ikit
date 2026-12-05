@@ -495,7 +495,13 @@ pub async fn environments() -> Result<Json> {
             .iter()
             .map(|s| st(&s["scope"]))
             .collect();
+        let profiles = json_or(&["--org", org.as_str(), "env", "hardening"], json!([])).await;
         for env in arr(&o["envs"]).iter().map(st) {
+            let profile = arr(&profiles)
+                .into_iter()
+                .find(|p| p["env"] == env.as_str())
+                .map(|p| st(&p["profile"]))
+                .unwrap_or_else(|| "off".into());
             let mine: Vec<&Json> = wls
                 .iter()
                 .filter(|w| w["org"] == org.as_str() && w["env"] == env.as_str())
@@ -510,6 +516,9 @@ pub async fn environments() -> Result<Json> {
                 "failed": count("Failed"),
                 "secrets": if scopes.contains(&env) { "Own file" } else { "Org file" },
                 "href": format!("/workloads?org={org}&env={env}"),
+                "security": format!("{}{}", profile[..1].to_uppercase(), &profile[1..]),
+                "securityTone": match profile.as_str() { "restricted" => "success", "off" => "outline", _ => "info" },
+                "securityHref": format!("/environments/security?org={org}&env={env}"),
             }));
         }
     }
@@ -630,7 +639,10 @@ fn kind_badge(kind: &str) -> (&'static str, &'static str) {
 /// field by field, or that another run holds the lock.
 pub async fn plan(name: &str, org: &str) -> Result<Json> {
     let w = ["--org", org, "--wl", name];
-    let (a, b) = ([&w[..], &["plan"]].concat(), [&w[..], &["status", "--drift"]].concat());
+    let (a, b) = (
+        [&w[..], &["plan"]].concat(),
+        [&w[..], &["status", "--drift"]].concat(),
+    );
     let (planned, drift) = tokio::join!(crate::ikit::json_exit(&a), crate::ikit::json_exit(&b));
     let (p, code) = planned?;
     let mut fields_changing = 0;
@@ -723,7 +735,9 @@ pub fn exposure_badge(bind: &str) -> (&'static str, &'static str, &'static str) 
     match Exposure::of(bind) {
         Exposure::All => ("all", "All interfaces · exposed", "destructive"),
         Exposure::Loopback => ("loopback", "This machine only", "success"),
-        Exposure::Private if bind == Some("172.17.0.1") => ("private", "Docker bridge (same host)", "warning"),
+        Exposure::Private if bind == Some("172.17.0.1") => {
+            ("private", "Docker bridge (same host)", "warning")
+        }
         Exposure::Private => ("private", "Private network", "warning"),
         Exposure::Public => ("public", "Public address", "warning"),
     }
@@ -885,6 +899,19 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         .iter()
         .filter(|s| st(&s["state"]).starts_with("Running"))
         .count();
+    // Each service's hardening, for the Security tab and the Services table's column.
+    let security = crate::security::workload(&org, name).await;
+    let services: Vec<Json> = services
+        .into_iter()
+        .map(|mut s| {
+            let sec = arr(&security["services"])
+                .into_iter()
+                .find(|x| x["name"] == s["name"])
+                .unwrap_or(Json::Null);
+            s["sec"] = sec;
+            s
+        })
+        .collect();
     let mut ports: Vec<Json> = Vec::new();
     for s in arr(&show["services"]) {
         for p in arr(&s["publish"]) {
@@ -953,7 +980,13 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
     // The target's private addresses, for "Reachable from: a private address".
     // shortcut: probes the target on every page load; cache per target if it gets slow.
     let target_ports = json_or(
-        &["--org", org.as_str(), "target", "ports", &st(&show["target"])],
+        &[
+            "--org",
+            org.as_str(),
+            "target",
+            "ports",
+            &st(&show["target"]),
+        ],
         json!({}),
     )
     .await;
@@ -968,6 +1001,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
     Ok(json!({
         "ports": ports,
         "exposed": exposed,
+        "security": security,
         "privateAddrs": private_addrs,
         "refuseAll": refuse_all,
         "reachOptions": reach_options(!private_addrs.is_empty(), refuse_all),

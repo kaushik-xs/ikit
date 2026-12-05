@@ -1,1 +1,96 @@
-{"orgCount": 1, "search": {"workloads": [{"label": "wl-acme-qa-001", "href": "/workloads/wl-acme-qa-001", "keywords": "acme qa"}], "targets": [], "orgs": [{"label": "acme", "href": "/targets?org=acme", "keywords": "wl-acme"}]}, "notifications": [{"id": 1, "title": "Launch qa", "body": "Finished", "when": "1 min ago", "tone": "success", "read": true}], "orgSwitch": [{"value": "acme", "label": "acme"}], "runningJobs": 1, "orgMenu": [{"name": "acme", "label": "Acme Corp", "sub": "acme \u00b7 2 workloads \u00b7 dev, qa", "initial": "A", "color": "#22c55e", "logo": "", "active": true}, {"name": "globex", "label": "globex", "sub": "0 workloads \u00b7 dev", "initial": "G", "color": "", "logo": "https://example.com/l.png", "active": false}], "orgLabel": "Acme Corp", "orgInitial": "A", "orgColor": "", "orgLogo": "", "org": "acme", "orgOptions": [{"value": "acme", "label": "acme"}], "environments": [{"key": "acme/dev", "org": "acme", "env": "dev", "workloads": 2, "applied": 1, "failed": 1, "secrets": "Org file", "href": "/workloads?org=acme&env=dev"}, {"key": "acme/prod", "org": "acme", "env": "prod", "workloads": 0, "applied": 0, "failed": 0, "secrets": "Own file", "href": "/workloads?org=acme&env=prod"}]}
+{
+ "orgCount": 1,
+ "search": {
+  "workloads": [
+   {
+    "label": "wl-acme-qa-001",
+    "href": "/workloads/wl-acme-qa-001",
+    "keywords": "acme qa"
+   }
+  ],
+  "targets": [],
+  "orgs": [
+   {
+    "label": "acme",
+    "href": "/targets?org=acme",
+    "keywords": "wl-acme"
+   }
+  ]
+ },
+ "notifications": [
+  {
+   "id": 1,
+   "title": "Launch qa",
+   "body": "Finished",
+   "when": "1 min ago",
+   "tone": "success",
+   "read": true
+  }
+ ],
+ "orgSwitch": [
+  {
+   "value": "acme",
+   "label": "acme"
+  }
+ ],
+ "runningJobs": 1,
+ "orgMenu": [
+  {
+   "name": "acme",
+   "label": "Acme Corp",
+   "sub": "acme \u00b7 2 workloads \u00b7 dev, qa",
+   "initial": "A",
+   "color": "#22c55e",
+   "logo": "",
+   "active": true
+  },
+  {
+   "name": "globex",
+   "label": "globex",
+   "sub": "0 workloads \u00b7 dev",
+   "initial": "G",
+   "color": "",
+   "logo": "https://example.com/l.png",
+   "active": false
+  }
+ ],
+ "orgLabel": "Acme Corp",
+ "orgInitial": "A",
+ "orgColor": "",
+ "orgLogo": "",
+ "org": "acme",
+ "orgOptions": [
+  {
+   "value": "acme",
+   "label": "acme"
+  }
+ ],
+ "environments": [
+  {
+   "key": "acme/dev",
+   "org": "acme",
+   "env": "dev",
+   "workloads": 2,
+   "applied": 1,
+   "failed": 1,
+   "secrets": "Org file",
+   "href": "/workloads?org=acme&env=dev",
+   "security": "Baseline",
+   "securityTone": "info",
+   "securityHref": "/environments/security?org=acme&env=dev"
+  },
+  {
+   "key": "acme/prod",
+   "org": "acme",
+   "env": "prod",
+   "workloads": 0,
+   "applied": 0,
+   "failed": 0,
+   "secrets": "Own file",
+   "href": "/workloads?org=acme&env=prod",
+   "security": "Restricted",
+   "securityTone": "success",
+   "securityHref": "/environments/security?org=acme&env=prod"
+  }
+ ]
+}

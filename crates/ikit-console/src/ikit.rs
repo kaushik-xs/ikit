@@ -118,10 +118,15 @@ pub async fn json_exit(args: &[&str]) -> Result<(Json, i32)> {
         .with_context(|| format!("running {}", bin()))?;
     let code = out.status.code().unwrap_or(1);
     if !matches!(code, 0 | 2 | 3) {
-        bail!("ikit {}: {}", args.join(" "), last_lines(&String::from_utf8_lossy(&out.stderr), 3));
+        bail!(
+            "ikit {}: {}",
+            args.join(" "),
+            last_lines(&String::from_utf8_lossy(&out.stderr), 3)
+        );
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let v = serde_json::from_str(&text).map_err(|e| anyhow!("ikit {}: not JSON ({e})", args.join(" ")))?;
+    let v = serde_json::from_str(&text)
+        .map_err(|e| anyhow!("ikit {}: not JSON ({e})", args.join(" ")))?;
     Ok((v, code))
 }
 
