@@ -120,6 +120,9 @@ pub struct PortReport {
     /// Ports ikit never hands out, with why.
     pub reserved: Vec<String>,
     pub ports: Vec<PortEntry>,
+    /// The host's private addresses (LAN, ZeroTier, Tailscale): where a port can be
+    /// published for a network but not the internet.
+    pub private_addresses: Vec<String>,
     /// Why the host's listeners are not (fully) known, if they are not.
     pub notes: Vec<String>,
 }
@@ -518,6 +521,14 @@ impl App {
             upstream_range: PortRange::new(ufirst, ulast).to_string(),
             reserved,
             ports: entries,
+            private_addresses: ports
+                .addrs
+                .iter()
+                .filter(|a| ikit_core::Exposure::of(Some(a)) == ikit_core::Exposure::Private)
+                // Docker's own bridges are not a network anyone else is on.
+                .filter(|a| !a.starts_with("172.17.") && !a.starts_with("fe80:"))
+                .cloned()
+                .collect(),
             notes: ports.notes,
         })
     }

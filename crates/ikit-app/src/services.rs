@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ikit_core::env_history::{self, EnvChangeEntry};
 use ikit_core::registry::unknown_env;
 use ikit_core::{
-    Category, Dependency, Generate, PortRequest, PublishedPort, RegistryVersion, ServiceInstance,
+    Category, Dependency, Exposure, Generate, PortRequest, PublishedPort, RegistryVersion, ServiceInstance,
     ServiceSpec, VersionConstraint,
 };
 use ikit_state::{EnvHistoryWrite, NewService, ServiceUpdate};
@@ -783,7 +783,22 @@ impl App {
             }
         }
         let mut picker: Option<HostPorts> = None;
-        for req in add {
+        let wl = self.workload_get(workload).await?;
+        let refused = self
+            .config()?
+            .ports
+            .refuse_all_interfaces
+            .contains(&wl.env);
+        for mut req in add {
+            // Secure by default: this machine only, unless an address is asked for.
+            req.bind.get_or_insert_with(|| "127.0.0.1".to_owned());
+            if refused && Exposure::of(req.bind.as_deref()) == Exposure::All {
+                return Err(AppError::Invalid(format!(
+                    "`{}` does not publish on every interface (ports.refuse_all_interfaces); \
+                     bind one address, e.g. 127.0.0.1 or a private one",
+                    wl.env
+                )));
+            }
             let p = match req.host {
                 Some(host) => req.with_host(host),
                 None => {
@@ -836,7 +851,6 @@ impl App {
                 )));
             }
         }
-        let wl = self.workload_get(workload).await?;
         let update = ServiceUpdate {
             version_id: service.version_id,
             constraint: &service.constraint,

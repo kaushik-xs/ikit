@@ -298,6 +298,63 @@ impl PublishedPort {
     }
 }
 
+/// Where a published port can be reached from, by its bind address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Exposure {
+    /// `127.0.0.0/8` or `::1`: this machine only.
+    Loopback,
+    /// A private address (RFC 1918, CGNAT `100.64/10` as Tailscale uses, `fc00::/7`,
+    /// link-local): that network only.
+    Private,
+    /// One public address.
+    Public,
+    /// No bind address, `0.0.0.0` or `::`: every interface. Docker's own iptables rules
+    /// let it past UFW and the INPUT chain.
+    All,
+}
+
+impl Exposure {
+    /// The exposure of a bind address (`None`: Docker's default, every interface).
+    pub fn of(bind: Option<&str>) -> Self {
+        use std::net::IpAddr;
+        let Some(b) = bind.map(|b| b.trim_start_matches('[').trim_end_matches(']')) else {
+            return Self::All;
+        };
+        if b == "localhost" {
+            return Self::Loopback;
+        }
+        match b.parse::<IpAddr>() {
+            Ok(ip) if ip.is_unspecified() => Self::All,
+            Ok(ip) if ip.is_loopback() => Self::Loopback,
+            Ok(IpAddr::V4(v4)) => {
+                let [a, b, ..] = v4.octets();
+                if v4.is_private() || v4.is_link_local() || (a == 100 && (64..128).contains(&b)) {
+                    Self::Private
+                } else {
+                    Self::Public
+                }
+            }
+            Ok(IpAddr::V6(v6)) => {
+                let s = v6.segments()[0];
+                if s & 0xfe00 == 0xfc00 || s & 0xffc0 == 0xfe80 {
+                    Self::Private
+                } else {
+                    Self::Public
+                }
+            }
+            // A host name: where it resolves decides, so treat it as public.
+            Err(_) => Self::Public,
+        }
+    }
+}
+
+impl PublishedPort {
+    pub fn exposure(&self) -> Exposure {
+        Exposure::of(self.bind.as_deref())
+    }
+}
+
 impl fmt::Display for PublishedPort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(bind) = &self.bind {
@@ -556,6 +613,31 @@ mod tests {
             "-x-dev-001",
         ] {
             assert!(bad.parse::<WorkloadName>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn exposure_follows_the_bind_address() {
+        use Exposure::*;
+        for (bind, want) in [
+            (None, All),
+            (Some("0.0.0.0"), All),
+            (Some("::"), All),
+            (Some("[::]"), All),
+            (Some("127.0.0.1"), Loopback),
+            (Some("127.0.0.53"), Loopback),
+            (Some("::1"), Loopback),
+            (Some("localhost"), Loopback),
+            (Some("10.147.20.5"), Private),
+            (Some("192.168.1.4"), Private),
+            (Some("172.20.0.1"), Private),
+            (Some("100.101.2.3"), Private),
+            (Some("fd7a:115c:a1e0::1"), Private),
+            (Some("100.128.0.1"), Public),
+            (Some("203.0.113.9"), Public),
+            (Some("example.com"), Public),
+        ] {
+            assert_eq!(Exposure::of(bind), want, "{bind:?}");
         }
     }
 }

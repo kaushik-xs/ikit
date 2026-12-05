@@ -88,7 +88,7 @@ pub use storage::{Backup, Storage, StorageOptions, StorageProvider};
 pub use target::{Connection, Target, TargetKind, TargetStatus, ZtRoute};
 pub use version::{Dependency, VersionConstraint, VersionError};
 pub use workload::{
-    PortRequest, PublishedPort, Run, RunAction, RunResult, ServiceInstance, Workload, WorkloadName,
+    Exposure, PortRequest, PublishedPort, Run, RunAction, RunResult, ServiceInstance, Workload, WorkloadName,
     WorkloadStatus,
 };
 

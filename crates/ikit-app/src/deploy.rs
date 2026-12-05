@@ -658,8 +658,10 @@ impl App {
                     ));
                     continue;
                 }
+                // Moving keeps where it is reachable from (no bind: every interface).
+                let bind = p.bind.clone().unwrap_or_else(|| "0.0.0.0".to_owned());
                 let req = ikit_core::PortRequest {
-                    bind: p.bind.clone(),
+                    bind: Some(bind.clone()),
                     host: None,
                     container: p.container,
                     udp: p.udp,
@@ -670,7 +672,9 @@ impl App {
                 let to = moved
                     .publish
                     .iter()
-                    .find(|q| q.container == p.container && q.udp == p.udp && q.bind == p.bind)
+                    .find(|q| {
+                        q.container == p.container && q.udp == p.udp && q.bind.as_ref() == Some(&bind)
+                    })
                     .map_or_else(|| "?".to_owned(), |q| q.host.to_string());
                 out.push(format!("`{}`: {why}; moved to {to}", s.name));
             }
@@ -727,6 +731,9 @@ impl App {
             ));
         }
         warnings.extend(port_notes);
+        let (exposed_blockers, exposed) = self.exposure_notes(&wl).await?;
+        blockers.extend(exposed_blockers);
+        warnings.extend(exposed);
         warnings.extend(self.move_auto_ports(workload, false).await?);
         warnings.extend(self.link_notes(&wl).await?);
         Ok(DeployPlan {
@@ -742,6 +749,37 @@ impl App {
             warnings,
             rendered,
         })
+    }
+
+    /// Ports `wl` publishes on every interface: blockers in envs listed in
+    /// `ports.refuse_all_interfaces`, warnings elsewhere.
+    async fn exposure_notes(&self, wl: &Workload) -> Result<(Vec<String>, Vec<String>)> {
+        let refused = self
+            .config()?
+            .ports
+            .refuse_all_interfaces
+            .contains(&wl.env);
+        let mut notes = Vec::new();
+        for s in self.store.workloads().services(wl.id).await? {
+            for p in s.publish.iter().filter(|p| p.exposure() == ikit_core::Exposure::All) {
+                let fix = format!(
+                    "ikit svc publish {} 127.0.0.1:{}:{} --remove {}",
+                    s.name, p.host, p.container, p.host
+                );
+                notes.push(if refused {
+                    format!(
+                        "`{}` is published on all interfaces (0.0.0.0:{h} and [::]:{h}), which `{}` refuses; bind it to one address: `{fix}`",
+                        s.name, wl.env, h = p.host
+                    )
+                } else {
+                    format!(
+                        "`{}` is published on all interfaces (0.0.0.0:{h} and [::]:{h}): reachable from every network, past UFW and the INPUT chain; to keep it on this machine: `{fix}`",
+                        s.name, h = p.host
+                    )
+                });
+            }
+        }
+        Ok(if refused { (notes, vec![]) } else { (vec![], notes) })
     }
 
     /// Host ports `wl` publishes that are reserved in the org config, that another workload
@@ -3436,6 +3474,51 @@ services:
     }
 
     #[tokio::test]
+    async fn every_interface_is_a_warning_and_refused_in_prod() {
+        let (_dir, app, _) = app().await;
+        let app = app.with_exec(Arc::new(FakeDocker::default()));
+        app.target_attach("box", Connection::Local).await.unwrap();
+        let svc = ServiceRequest {
+            name: None,
+            registry: "nginx".into(),
+            constraint: "*".parse().unwrap(),
+            group: Category::Platform,
+            env: BTreeMap::new(),
+            backends: Vec::new(),
+        };
+        let (dev, prod) = ("dev-wl-acme-00001", "prod-wl-acme-00001");
+        app.workload_create("dev", "box", None).await.unwrap();
+        app.workload_create("prod", "box", None).await.unwrap();
+        app.services_add(dev, vec![svc.clone()]).await.unwrap();
+        app.services_add(prod, vec![svc]).await.unwrap();
+
+        app.service_publish(dev, "nginx", vec!["0.0.0.0:18080:80".parse().unwrap()], &[])
+            .await
+            .unwrap();
+        let plan = app.deploy_plan(dev).await.unwrap();
+        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+        assert!(
+            plan.warnings.iter().any(|w| w.contains("all interfaces")
+                && w.contains("ikit svc publish nginx 127.0.0.1:18080:80 --remove 18080")),
+            "{:?}",
+            plan.warnings
+        );
+
+        let e = app
+            .service_publish(prod, "nginx", vec!["0.0.0.0:18081:80".parse().unwrap()], &[])
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("every interface"), "{e}");
+        // Loopback is fine in prod.
+        app.service_publish(prod, "nginx", vec!["18081:80".parse().unwrap()], &[])
+            .await
+            .unwrap();
+        // (prod's other blocker here is its unpinned image.)
+        let plan = app.deploy_plan(prod).await.unwrap();
+        assert!(!plan.blockers.iter().any(|b| b.contains("interfaces")), "{:?}", plan.blockers);
+    }
+
+    #[tokio::test]
     async fn ikit_picks_free_host_ports_and_keeps_them() {
         let (_dir, app, _) = app().await;
         let app = app.with_exec(Arc::new(FakeDocker::default()));
@@ -3470,16 +3553,16 @@ services:
             .service_publish(a, "nginx", vec!["80".parse().unwrap()], &[])
             .await
             .unwrap();
-        assert_eq!(hosts(&s), ["30002:80"]);
+        assert_eq!(hosts(&s), ["127.0.0.1:30002:80"], "no address: this machine only");
 
-        // Asking again keeps the host port; a bound or UDP request is a new mapping.
+        // Asking again keeps the host port; another address or UDP is a new mapping.
         let s = app
             .service_publish(
                 a,
                 "nginx",
                 vec![
                     "80".parse().unwrap(),
-                    "127.0.0.1::80".parse().unwrap(),
+                    "0.0.0.0::80".parse().unwrap(),
                     "80/udp".parse().unwrap(),
                 ],
                 &[],
@@ -3488,12 +3571,12 @@ services:
             .unwrap();
         assert_eq!(
             hosts(&s),
-            ["30002:80", "127.0.0.1:30003:80", "30000:80/udp"]
+            ["127.0.0.1:30002:80", "0.0.0.0:30003:80", "127.0.0.1:30000:80/udp"]
         );
 
         // --auto publishes the declared ports it does not publish yet.
         let s = app.service_publish_auto(b, "traefik", None).await.unwrap();
-        assert_eq!(hosts(&s), ["30000:8080", "30004:80"]);
+        assert_eq!(hosts(&s), ["127.0.0.1:30000:8080", "127.0.0.1:30004:80"]);
         let again = app.service_publish_auto(b, "traefik", None).await.unwrap();
         assert_eq!(hosts(&again), hosts(&s));
 
@@ -3503,7 +3586,7 @@ services:
             .await
             .unwrap();
         assert!(
-            hosts(&s).contains(&"30002:8443".to_owned()),
+            hosts(&s).contains(&"127.0.0.1:30002:8443".to_owned()),
             "{:?}",
             hosts(&s)
         );
@@ -3566,7 +3649,7 @@ services:
             .service_publish(wl, "nginx", vec!["80".parse().unwrap()], &[])
             .await
             .unwrap();
-        assert_eq!(s.publish[0].to_string(), "30001:80");
+        assert_eq!(s.publish[0].to_string(), "127.0.0.1:30001:80");
         let report = app.target_ports("box").await.unwrap();
         let held = report.ports.iter().find(|p| p.port == 30000).unwrap();
         assert_eq!(
@@ -3748,7 +3831,7 @@ services:
         let claims: ikit_provider::listeners::OrgClaims = serde_json::from_str(&written).unwrap();
         assert_eq!(claims.org, "acme");
         assert_eq!(claims.ports.len(), 1);
-        assert_eq!(claims.ports[0].port.to_string(), "30002:80");
+        assert_eq!(claims.ports[0].port.to_string(), "127.0.0.1:30002:80");
 
         // plan blocks a port another org claimed, even though nothing runs on it.
         app.service_publish(wl, "nginx", vec!["30001:81".parse().unwrap()], &[])
