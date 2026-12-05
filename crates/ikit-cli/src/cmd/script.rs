@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::bail;
 use clap::Subcommand;
-use ikit_app::{ImportStatus, ScriptAddRequest, ScriptPreview, ScriptRunRequest};
+use ikit_app::{App, ImportStatus, ScriptAddRequest, ScriptPreview, ScriptRunRequest};
 use ikit_core::Interpreter;
+use inquire::Select;
 
 use crate::Ctx;
 use crate::output::{Output, print_json, table};
@@ -34,6 +35,10 @@ pub enum ScriptCmd {
         /// `PGPASS=@service.postgres.env.POSTGRES_PASSWORD` (repeatable).
         #[arg(long = "param", value_name = "NAME=VALUE")]
         params: Vec<String>,
+        /// Let ikit set the env vars the script sets itself (e.g. `DATABASE_URL=`) without
+        /// asking: the file gets them as header params.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// List the org's scripts.
     #[command(alias = "ls")]
@@ -172,6 +177,105 @@ fn print_preview(p: &ScriptPreview) {
     }
 }
 
+/// Env vars the script sets in its body that ikit should set (a `DATABASE_URL=` line, a
+/// password written into the file): shows the header params and body lines that hand them to
+/// ikit and, once agreed (or with --yes), edits the file. Without a prompt it only warns.
+async fn offer_params(
+    ctx: &Ctx,
+    app: &App,
+    file: &Path,
+    interpreter: Option<Interpreter>,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let found = app.script_suggestions(file, interpreter).await?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let ask = ctx.interactive && !yes && ctx.output != Output::Json;
+    let at = |line: usize| format!("{}:{line}", file.display());
+    let mut params = Vec::new();
+    let mut lines = Vec::new();
+    let mut notes = Vec::new();
+    for s in &found {
+        if s.declared {
+            lines.push((s.line, s.name.clone()));
+            notes.push(format!(
+                "{} overwrote the {} param ikit sets",
+                at(s.line),
+                s.name
+            ));
+            continue;
+        }
+        let source = match s.sources.as_slice() {
+            [] => {
+                let why = if s.literal_secret {
+                    "writes a password into the file; keep it in ikit and read it with a param"
+                } else {
+                    "sets it to nothing, and no service declares it"
+                };
+                crate::warn(format!("{} {} {why}", at(s.line), s.name));
+                continue;
+            }
+            [one] => one.clone(),
+            many if ask => Select::new(
+                &format!("{} ({}): whose value should it get?", s.name, at(s.line)),
+                many.to_vec(),
+            )
+            .prompt()?,
+            many => {
+                crate::warn(format!(
+                    "{} {} is declared by several services ({}); declare it in the header as `{}: <source>`",
+                    at(s.line),
+                    s.name,
+                    many.join(", "),
+                    s.name
+                ));
+                continue;
+            }
+        };
+        if s.literal_secret {
+            notes.push(format!(
+                "{} the value written for {} is dropped: make sure ikit holds it ({source})",
+                at(s.line),
+                s.name
+            ));
+        }
+        params.push((s.name.clone(), source));
+        lines.push((s.line, s.name.clone()));
+    }
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let body = std::fs::read_to_string(file)?;
+    let new = App::script_rewrite(&body, &params, &lines)?;
+    // On stderr, so `-o json` output stays clean.
+    eprintln!("ikit can set these instead of {}:", file.display());
+    for (name, source) in &params {
+        eprintln!("  + #     {name}: {source}   (header param)");
+    }
+    let old: Vec<&str> = body.lines().collect();
+    for (n, name) in &lines {
+        eprintln!("  - {}", old[n - 1]);
+        eprintln!("  + : \"${{{name}:?set by ikit ...}}\"   (line {n}, fails the run if unset)");
+    }
+    for note in &notes {
+        eprintln!("  note: {note}");
+    }
+    let apply = if yes {
+        true
+    } else if ask {
+        ctx.confirm(&format!("Update {}?", file.display()), false)?
+    } else {
+        crate::warn("not applied: run `ikit script add` in a terminal, or with --yes");
+        false
+    };
+    if apply {
+        std::fs::write(file, new)?;
+        eprintln!("Updated {}.", file.display());
+    }
+    Ok(())
+}
+
 pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
     let app = ctx.app().await?;
     match cmd {
@@ -182,7 +286,9 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
             interpreter,
             description,
             params,
+            yes,
         } => {
+            offer_params(ctx, &app, &file, interpreter, yes).await?;
             let report = app
                 .script_add_by(
                     ScriptAddRequest {

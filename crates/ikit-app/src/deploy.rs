@@ -555,6 +555,12 @@ impl App {
 
     /// The workload's compose files, with secret values read from the keychain.
     pub async fn render_workload(&self, workload: &str) -> Result<Rendered> {
+        let input = self.workload_input(workload).await?;
+        compose::render(&input).map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
+    /// Everything the renderer needs about a workload, with secret values from the keychain.
+    pub(crate) async fn workload_input(&self, workload: &str) -> Result<WorkloadInput> {
         let detail = self.workload_show(workload).await?;
         let services = self.service_inputs(workload, true).await?;
         let zerotier = self.zt_sidecar_network(workload).await?.map(|n| ZtSidecar {
@@ -586,7 +592,7 @@ impl App {
         }
         host_aliases.sort();
         host_aliases.dedup();
-        let input = WorkloadInput {
+        Ok(WorkloadInput {
             org: self.org.name.clone(),
             workload: workload.to_owned(),
             env: detail.workload.env.clone(),
@@ -596,8 +602,7 @@ impl App {
             linked,
             offers_link: !consumers.is_empty(),
             host_aliases,
-        };
-        compose::render(&input).map_err(|e| AppError::Invalid(e.to_string()))
+        })
     }
 
     /// Everything the renderer needs about a workload's services. `publish` adds the

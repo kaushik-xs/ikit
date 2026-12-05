@@ -630,6 +630,23 @@ impl From<String> for Resolved {
     }
 }
 
+/// The value `service`'s env var `var` gets in its container (instance value, keychain,
+/// `from:` reference or template, registry default) and whether it is secret. `Ok(None)` when
+/// the service doesn't declare it or it has no value.
+pub fn resolve_env(
+    input: &WorkloadInput,
+    service: &str,
+    var: &str,
+) -> Result<Option<(String, bool)>, String> {
+    let Some(s) = input.services.iter().find(|s| s.instance.name == service) else {
+        return Ok(None);
+    };
+    let Some(v) = s.spec.env.iter().find(|v| v.name == var) else {
+        return Ok(None);
+    };
+    Ok(resolve_var(s, v, input, 0)?.map(|r| (r.value, r.secret || v.secret)))
+}
+
 pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
     if input.services.is_empty() {
         return Err(RenderError::Empty(input.workload.clone()));

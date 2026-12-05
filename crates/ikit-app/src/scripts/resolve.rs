@@ -290,7 +290,22 @@ impl App {
                             cache.insert(key.clone(), env);
                         }
                         let secret = svc.secret_env.contains(var);
-                        Ok(cache[&key].get(var).map(|v| (v.clone(), secret)))
+                        if let Some(v) = cache[&key].get(var) {
+                            return Ok(Some((v.clone(), secret)));
+                        }
+                        // A `from:` reference or template (e.g. a DATABASE_URL built from
+                        // postgres's password): the value its container gets.
+                        // shortcut: a `from:` var that also has a registry default reads the
+                        // default above; resolve it here first if a registry ever does that.
+                        let input = self.workload_input(&wl_name).await?;
+                        ikit_provider::compose::resolve_env(&input, &svc.name, var)
+                            .map(|v| v.map(|(v, s)| (v, s || secret)))
+                            .map_err(|e| {
+                                AppError::Invalid(format!(
+                                    "service `{}` env var {var}: {e}",
+                                    svc.name
+                                ))
+                            })
                     }
                 }
             }

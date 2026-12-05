@@ -112,7 +112,7 @@ pub use hardening::{HardeningReport, ServiceHardening, from_compose as hardening
 pub use routes::{RouteList, RouteRequest};
 pub use scripts::{
     ImportStatus, InputPreview, ResolvedParam, ScriptAddReport, ScriptAddRequest, ScriptPreview,
-    ScriptReport, ScriptRunRequest,
+    ScriptReport, ScriptRunRequest, ScriptSuggestion,
 };
 pub use secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
 pub use services::{

@@ -951,6 +951,7 @@ The file's `# ikit:` header names it, says where it runs and maps the env vars i
 - `--interpreter` sh, bash, python3 or sql (default: sql for .sql files, else from the #! line)
 - `--description`
 - `--param` An env var the script reads: `NAME=value`, or `NAME=@source` to resolve it, e.g. `PGPASS=@service.postgres.env.POSTGRES_PASSWORD` (repeatable)
+- `-y`, `--yes` Let ikit set the env vars the script sets itself (e.g. `DATABASE_URL=`) without asking: the file gets them as header params
 
 ### `ikit script list`
 

@@ -156,7 +156,7 @@ params:
 | `service.<svc>.host` | `<svc>`, its DNS name inside the workload's networks; `<workload>-<svc>` for a service of a linked workload. |
 | `service.<svc>.internal_url` | `http://<host>:<first registry port>`. |
 | `service.<svc>.image`, `.version` | Its image and resolved version. |
-| `service.<svc>.env.<VAR>` | Its env value: registry default, instance value or secret. `from:` references in the registry are not resolved, so read the underlying var. |
+| `service.<svc>.env.<VAR>` | The value its container gets: instance value, secret, registry default, or a `from:` reference or template (e.g. a `DATABASE_URL` built from postgres's password). A value built from a secret is masked. |
 | `service.<svc>.port.<port>` | The host port its container port is published on (unset if unpublished). |
 
 A `<svc>` the workload does not run is looked up in the workloads it links to (`ikit wl
@@ -238,7 +238,7 @@ CREATE DATABASE :"APP_USER" OWNER :"APP_USER";
 ## Commands
 
 ```bash
-ikit script add FILE [--name N] [--runs-on WHERE] [--interpreter I] [--description D] [--param NAME=VALUE|NAME=@source]...
+ikit script add FILE [--name N] [--runs-on WHERE] [--interpreter I] [--description D] [--param NAME=VALUE|NAME=@source]... [-y]
 ```
 
 ```bash
@@ -271,6 +271,15 @@ ikit hook add HOOK --script NAME [--param K=V|K=@source]... [--phase pre-apply|p
 
 - **`--param`** on the command line takes a plain value, or `@source` to resolve one. It adds a
   param or replaces a declared one for that run (or that hook).
+- **`add`** looks for env vars a shell script sets in its body (`DATABASE_URL=`, or
+  `export DB_PASSWORD=s3cret` at the top level) that a service of the org declares. ikit
+  exports params before the body runs, so such a line would undo them. `add` shows the fix
+  and asks once: the var becomes a header param (`DATABASE_URL: service.core.env.DATABASE_URL`;
+  when several services declare it, you pick one), and the line becomes
+  `: "${DATABASE_URL:?...}"`, which fails the run if the value is missing. A body line that
+  overwrites a header param gets the same line fix. `-y` applies it without asking; without a
+  terminal `add` only warns. Passwords written into the file, and vars set to nothing that no
+  service declares, are warned about.
 - **`run`** prints the preview and asks before running. Without a terminal it needs `-y`.
   `--dry-run` only prints the preview and needs no lock. `-o json` prints the preview or report.
   A script that exits non-zero makes `ikit` exit non-zero, after printing its output.

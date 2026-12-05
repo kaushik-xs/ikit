@@ -1,12 +1,13 @@
 //! The org's script library: shell (or Python) scripts imported once and run against any
 //! workload, with their env resolved from ikit's state. See `docs/scripts.md`.
 
+mod bind;
 mod engine;
 mod front_matter;
 mod resolve;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ikit_core::script::DEFAULT_TIMEOUT_SECS;
@@ -55,6 +56,22 @@ pub struct ScriptAddReport {
     pub status: ImportStatus,
     #[serde(flatten)]
     pub script: Script,
+}
+
+/// An env var a shell script sets in its body that ikit could set instead, found on add.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScriptSuggestion {
+    pub name: String,
+    /// The body line setting it (1-based).
+    pub line: usize,
+    /// The org's services whose env declares it, as sources (`service.<svc>.env.<NAME>`).
+    pub sources: Vec<String>,
+    /// The header already declares it as a param, so the line undoes what ikit sets.
+    pub declared: bool,
+    /// The line writes a password into the file.
+    pub literal_secret: bool,
+    /// The line sets it to nothing.
+    pub empty: bool,
 }
 
 /// `ikit script run`.
@@ -235,6 +252,83 @@ impl App {
     /// Imports a script file (or updates the script of the same name).
     pub async fn script_add(&self, req: ScriptAddRequest) -> Result<ScriptAddReport> {
         self.script_add_by(req, "").await
+    }
+
+    /// What a shell script sets in its body that ikit should set: vars the org's services
+    /// declare, header params the body overwrites, passwords written into the file and vars
+    /// set to nothing. Empty for other interpreters and for a header that doesn't parse
+    /// (adding the script reports that).
+    pub async fn script_suggestions(
+        &self,
+        file: &Path,
+        interpreter: Option<Interpreter>,
+    ) -> Result<Vec<ScriptSuggestion>> {
+        let body = std::fs::read_to_string(file)
+            .map_err(|e| AppError::Invalid(format!("cannot read {}: {e}", file.display())))?;
+        let file_name = file
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let interpreter = interpreter.unwrap_or_else(|| Interpreter::guess(&file_name, &body));
+        if !matches!(interpreter, Interpreter::Sh | Interpreter::Bash) {
+            return Ok(Vec::new());
+        }
+        let Ok(header) = front_matter::parse(&body) else {
+            return Ok(Vec::new());
+        };
+        let declared: Vec<String> = header
+            .unwrap_or_default()
+            .params
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        let registry = self.store.registry().list().await?;
+        let mut out = Vec::new();
+        for a in bind::assignments(&body) {
+            let mut sources: Vec<String> = registry
+                .iter()
+                .filter(|e| {
+                    e.versions
+                        .iter()
+                        .any(|v| v.spec.env.iter().any(|x| x.name == a.name))
+                })
+                .map(|e| format!("service.{}.env.{}", e.service.name, a.name))
+                .collect();
+            sources.sort();
+            let s = ScriptSuggestion {
+                declared: declared.contains(&a.name),
+                literal_secret: bind::literal_secret(&a.name, &a.value),
+                empty: matches!(a.value.as_str(), "" | "\"\"" | "''"),
+                name: a.name,
+                line: a.line,
+                sources,
+            };
+            if s.declared || !s.sources.is_empty() || s.literal_secret || s.empty {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `body` with `params` (`NAME -> source`) added to its header and the body lines of
+    /// `lines` (1-based, with the var they set) replaced by a check that ikit set the var.
+    pub fn script_rewrite(
+        body: &str,
+        params: &[(String, String)],
+        lines: &[(usize, String)],
+    ) -> Result<String> {
+        let new = bind::rewrite(body, params, lines).map_err(invalid)?;
+        // The new header must still parse, with every param in it.
+        let header = front_matter::parse(&new)
+            .map_err(invalid)?
+            .unwrap_or_default();
+        if let Some((n, _)) = params
+            .iter()
+            .find(|(n, _)| !header.params.iter().any(|p| &p.name == n))
+        {
+            return Err(invalid(format!("could not add {n} to the script's header")));
+        }
+        Ok(new)
     }
 
     /// [`Self::script_add`], noting who added it on the version it makes.
@@ -1093,6 +1187,7 @@ services:
           - {name: DB_NAME}
           - {name: DB_USER}
           - {name: DB_PASSWORD, secret: true}
+          - {name: DATABASE_URL, from: 'template:postgresql://{{env.DB_USER}}:{{env.DB_PASSWORD}}@db/{{env.DB_NAME}}'}
   - name: web
     category: app
     versions:
@@ -1287,6 +1382,71 @@ echo "creating in $PGCONTAINER"
             .await
             .unwrap_err();
         assert!(e.to_string().contains("CRLF"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn suggests_registry_sources_for_vars_the_body_sets() {
+        let (dir, app, _) = setup().await;
+        let path = dir.path().join("seed.sh");
+        std::fs::write(&path, "#!/usr/bin/env bash\n# ikit:\n#   name: seed\n#   runs_on: target\n#   params:\n#     DB_NAME: service.core.env.DB_NAME\nDATABASE_URL=\nDB_NAME=core\nADMIN_PASSWORD=hunter2\nOTHER=1\n").unwrap();
+        let s = app.script_suggestions(&path, None).await.unwrap();
+        let got: Vec<_> = s
+            .iter()
+            .map(|s| {
+                (
+                    s.name.as_str(),
+                    s.sources.clone(),
+                    s.declared,
+                    s.literal_secret,
+                    s.empty,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "DATABASE_URL",
+                    vec!["service.core.env.DATABASE_URL".to_owned()],
+                    false,
+                    false,
+                    true
+                ),
+                (
+                    "DB_NAME",
+                    vec!["service.core.env.DB_NAME".to_owned()],
+                    true,
+                    false,
+                    false
+                ),
+                ("ADMIN_PASSWORD", vec![], false, true, false),
+            ]
+        );
+        let py = dir.path().join("seed.py");
+        std::fs::write(&py, "DATABASE_URL=\n").unwrap();
+        assert!(app.script_suggestions(&py, None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn templated_env_resolves_like_the_container_and_stays_secret() {
+        let (dir, app, rec) = setup().await;
+        let body = "#!/usr/bin/env bash\n# ikit:\n#   name: seed\n#   runs_on: target\n#   params:\n#     CORE_URL: service.core.env.DATABASE_URL\necho hi\n";
+        add(&app, &dir, "seed.sh", body).await;
+        let preview = app.script_preview(&run_req("seed")).await.unwrap();
+        let p = preview
+            .params
+            .iter()
+            .find(|p| p.name == "CORE_URL")
+            .unwrap();
+        assert!(p.secret && p.value == "<secret>", "{p:?}");
+        app.script_run(&run_req("seed"), "test").await.unwrap();
+        let (_, args, stdin) = &rec.calls()[0];
+        let url = "postgresql://core_user:core-s3cret@db/core";
+        assert!(
+            stdin.contains(&format!("export CORE_URL='{url}'")),
+            "{stdin}"
+        );
+        assert!(!args.iter().any(|a| a.contains(url)), "{args:?}");
     }
 
     #[tokio::test]
