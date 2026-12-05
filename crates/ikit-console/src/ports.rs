@@ -15,6 +15,7 @@ pub async fn page(org: &str, name: &str) -> Json {
         "org-route" | "org-claim" => "Another org",
         "container" => "Other container",
         "process" => "Host process",
+        "proxy" => "Caddy config",
         _ => "Other",
     };
     let rows: Vec<Json> = arr(&report["ports"])

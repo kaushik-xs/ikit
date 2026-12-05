@@ -10,7 +10,7 @@ use ikit_core::edge::{
     parse_upstream_url,
 };
 use ikit_core::{
-    AutoRoutes, Category, PublishedPort, Redirect, Route, RouteBackend, RouteOrigin,
+    AutoRoutes, Category, Connection, PublishedPort, Redirect, Route, RouteBackend, RouteOrigin,
     ServiceInstance, ServiceSpec, TlsMode, Workload,
 };
 use ikit_state::{NewRedirect, NewRoute};
@@ -600,6 +600,28 @@ impl App {
                     what: host.to_owned(),
                     by: vec![format!("a redirect of {owner}")],
                 });
+            }
+        }
+        // Caddy refuses one host defined twice, so a hand-written site would fail apply.
+        let t = self.target_show(&wl.target).await?;
+        if self.config()?.ports.probe && !matches!(t.connection, Connection::K8s { .. }) {
+            match self.edge_probe(&wl.target).await {
+                Ok(p) if p.hand_written_hosts().contains(host) => {
+                    return Err(AppError::InUse {
+                        what: host.to_owned(),
+                        by: vec![format!(
+                            "a site in the hand-written Caddy config on `{}` ({} or a file it \
+                             imports); remove it there first, or use another domain",
+                            wl.target,
+                            ikit_provider::edge::CADDY_MAIN_CONFIG,
+                        )],
+                    });
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    "could not read the reverse proxy on `{}` to check {host}: {e}",
+                    wl.target
+                ),
             }
         }
         Ok(())

@@ -762,6 +762,7 @@ impl App {
         };
         let ports = self.host_ports(&wl.target, scope).await?;
         let mut clashes = Vec::new();
+        let mut notes = ports.notes.clone();
         for s in &mine {
             for p in &s.publish {
                 if let Some(r) = ports.policy.reserved_by_org(p.host) {
@@ -787,6 +788,13 @@ impl App {
                     continue;
                 }
                 let Some(c) = ports.clash(p) else {
+                    if let Some(c) = ports.proxy_upstream(p).filter(|_| !p.auto) {
+                        notes.push(format!(
+                            "`{}` publishes {p}; host port {} on `{}` is {}: fine if that \
+                             route is meant for this service",
+                            s.name, p.host, ports.target, c.owner
+                        ));
+                    }
                     continue;
                 };
                 // ikit's own pick: apply moves it (`move_auto_ports`).
@@ -813,7 +821,7 @@ impl App {
                 ));
             }
         }
-        Ok((clashes, ports.notes))
+        Ok((clashes, notes))
     }
 
     pub(crate) async fn lock(&self, wl: &Workload, holder: &str) -> Result<()> {
@@ -1433,6 +1441,8 @@ mod tests {
         claims: Mutex<Vec<String>>,
         /// Whether `compose pull` ran: `compose images` then reports a newer image.
         pulled: Mutex<bool>,
+        /// What the edge probe prints (`@@adapt` …), empty: no proxy on the host.
+        edge: Mutex<String>,
     }
 
     impl FakeDocker {
@@ -1519,6 +1529,13 @@ mod tests {
                     .push(String::from_utf8_lossy(stdin.unwrap_or_default()).into_owned());
                 return Ok(ExecOutput {
                     code: Some(0),
+                    ..Default::default()
+                });
+            }
+            if line.contains("caddy adapt") {
+                return Ok(ExecOutput {
+                    code: Some(0),
+                    stdout: self.edge.lock().unwrap().clone(),
                     ..Default::default()
                 });
             }
@@ -3508,6 +3525,88 @@ services:
             "{e}"
         );
         assert!(app.deploy_plan(a).await.unwrap().blockers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hand_written_caddy_config_holds_its_ports_and_domains() {
+        let (_dir, app, _) = app().await;
+        let fake = Arc::new(FakeDocker::default());
+        // legacy.foo.com → localhost:30000 (its backend is down), plus app:8080, a Docker
+        // name that holds no host port.
+        *fake.edge.lock().unwrap() = r#"@@adapt
+{"apps":{"http":{"servers":{"srv0":{"listen":[":443"],"routes":[{"match":[{"host":["legacy.foo.com"]}],"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"localhost:30000"},{"dial":"app:30001"}]}]}]}}}}}
+@@end
+"#
+        .into();
+        let app = app.with_exec(fake);
+        app.target_attach("box", Connection::Local).await.unwrap();
+        let wl = "dev-wl-acme-00001";
+        app.workload_create("dev", "box", None).await.unwrap();
+        app.services_add(
+            wl,
+            vec![ServiceRequest {
+                name: None,
+                registry: "nginx".into(),
+                constraint: "*".parse().unwrap(),
+                group: Category::Platform,
+                env: BTreeMap::new(),
+                backends: Vec::new(),
+            }],
+        )
+        .await
+        .unwrap();
+        std::fs::write(
+            app.org.config_file(),
+            "envs: [dev, prod]\nprefix: wl-acme\nports:\n  range: [30000, 30010]\n",
+        )
+        .unwrap();
+
+        // Auto-picks skip the hand-written upstream.
+        let s = app
+            .service_publish(wl, "nginx", vec!["80".parse().unwrap()], &[])
+            .await
+            .unwrap();
+        assert_eq!(s.publish[0].to_string(), "30001:80");
+        let report = app.target_ports("box").await.unwrap();
+        let held = report.ports.iter().find(|p| p.port == 30000).unwrap();
+        assert_eq!(
+            (held.kind.as_str(), held.holder.as_str()),
+            ("proxy", "caddy config: legacy.foo.com")
+        );
+
+        // Chosen by hand it only warns: the route may be meant for this very service.
+        app.service_publish(wl, "nginx", vec!["30000:8080".parse().unwrap()], &[])
+            .await
+            .unwrap();
+        let w = app.workload_get(wl).await.unwrap();
+        let (blockers, notes) = app.port_clashes(&w).await.unwrap();
+        assert!(blockers.is_empty(), "{blockers:?}");
+        assert!(
+            notes.iter().any(|n| n.contains("legacy.foo.com")),
+            "{notes:?}"
+        );
+
+        // Its domain can't get an ikit route: Caddy would refuse the host twice.
+        let route = |host: &str| crate::RouteRequest {
+            service: "nginx".into(),
+            port: Some("80".into()),
+            host: Some(host.into()),
+            path: None,
+            tls: None,
+            static_dir: None,
+            spa: false,
+            to: None,
+            keep_prefix: false,
+        };
+        let err = app
+            .route_add(wl, route("legacy.foo.com"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("hand-written Caddy config"),
+            "{err}"
+        );
+        app.route_add(wl, route("new.foo.com")).await.unwrap();
     }
 
     #[tokio::test]

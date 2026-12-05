@@ -92,6 +92,8 @@ pub struct EdgeStatus {
     /// Sockets on 80/443.
     pub listeners: Vec<String>,
     pub sites: Vec<EdgeSite>,
+    /// Domains in the Caddy config that ikit did not write; ikit won't route them.
+    pub hand_written: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -589,6 +591,11 @@ impl App {
             manifest,
             problem,
             server,
+            hand_written: probe
+                .hand_written_hosts()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             listeners: probe.listeners,
             sites,
         })
