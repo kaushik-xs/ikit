@@ -146,8 +146,22 @@ struct ComposeService {
     network_mode: Option<&'static str>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     networks: BTreeMap<String, ServiceNetwork>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    cap_add: Vec<&'static str>,
+    tmpfs: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cap_drop: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cap_add: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    security_opt: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pids_limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logging: Option<Logging>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     devices: Vec<&'static str>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -167,6 +181,12 @@ struct ComposeService {
     #[serde(skip_serializing_if = "Option::is_none")]
     deploy: Option<Deploy>,
     labels: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct Logging {
+    driver: &'static str,
+    options: BTreeMap<&'static str, String>,
 }
 
 #[derive(Serialize)]
@@ -749,16 +769,20 @@ pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
             retries: h.retries,
         });
 
-        let resources = s.spec.resources.as_ref().and_then(|r| {
+        // `inst.hardening` is what applies: the service's own settings over its env's
+        // profile (the app merges them before rendering).
+        let h = &inst.hardening;
+        let resources = {
+            let r = s.spec.resources.as_ref();
             let mut limits = BTreeMap::new();
-            if let Some(cpu) = &r.cpu {
+            if let Some(cpu) = h.cpus.as_ref().or(r.and_then(|r| r.cpu.as_ref())) {
                 limits.insert("cpus", cpu.clone());
             }
-            if let Some(mem) = &r.memory {
+            if let Some(mem) = h.memory.as_ref().or(r.and_then(|r| r.memory.as_ref())) {
                 limits.insert("memory", mem.clone());
             }
             (!limits.is_empty()).then_some(DeployResources { limits })
-        });
+        };
         // One container is compose's default; only write replicas when there are more.
         let replicas = s.spec.replicas.filter(|&n| n > 1);
         if let Some(n) = replicas
@@ -839,7 +863,35 @@ pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
                 command: s.spec.command.iter().map(|c| escape(c)).collect(),
                 network_mode: None,
                 networks: service_networks,
-                cap_add: vec![],
+                user: h.user.clone(),
+                read_only: h.read_only == Some(true),
+                tmpfs: if h.read_only == Some(true) {
+                    h.tmpfs.clone().unwrap_or_default()
+                } else {
+                    vec![]
+                },
+                cap_drop: if h.cap_drop_all == Some(true) {
+                    vec!["ALL".into()]
+                } else {
+                    vec![]
+                },
+                cap_add: h.cap_add.clone().unwrap_or_default(),
+                security_opt: if h.no_new_privileges == Some(true) {
+                    vec!["no-new-privileges:true".into()]
+                } else {
+                    vec![]
+                },
+                pids_limit: h.pids_limit,
+                logging: (h.log_max_size.is_some() || h.log_max_file.is_some()).then(|| Logging {
+                    driver: "json-file",
+                    options: [
+                        h.log_max_size.clone().map(|v| ("max-size", v)),
+                        h.log_max_file.map(|v| ("max-file", v.to_string())),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                }),
                 devices: vec![],
                 environment,
                 ports,
@@ -869,7 +921,14 @@ pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
                 command: vec![zt.network_id.clone()],
                 network_mode: Some("host"),
                 networks: BTreeMap::new(),
-                cap_add: vec!["NET_ADMIN", "SYS_ADMIN"],
+                user: None,
+                read_only: false,
+                tmpfs: vec![],
+                cap_drop: vec![],
+                cap_add: vec!["NET_ADMIN".into(), "SYS_ADMIN".into()],
+                security_opt: vec![],
+                pids_limit: None,
+                logging: None,
                 devices: vec!["/dev/net/tun"],
                 environment: BTreeMap::new(),
                 ports: vec![],
@@ -947,6 +1006,7 @@ pub(crate) mod tests {
             env: BTreeMap::new(),
             secret_env: vec![],
             publish: vec![],
+            hardening: Default::default(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -1663,5 +1723,31 @@ pub(crate) mod tests {
         });
         let err = render(&input).unwrap_err().to_string();
         assert!(err.contains("--generate KEY"), "{err}");
+    }
+
+    #[test]
+    fn hardening_becomes_compose_keys() {
+        let mut input = sample();
+        input.services[1].instance.hardening = ikit_core::hardening::Hardening {
+            user: Some("101".into()),
+            tmpfs: Some(vec!["/var/run".into()]),
+            cap_add: Some(vec!["NET_BIND_SERVICE".into()]),
+            ..ikit_core::hardening::Profile::Restricted.settings(&Default::default())
+        };
+        let r = render(&input).unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&r.compose).unwrap();
+        let api = &doc["services"]["orders-api"];
+        assert_eq!(api["user"], "101");
+        assert_eq!(api["read_only"], true);
+        assert_eq!(api["tmpfs"][0], "/var/run");
+        assert_eq!(api["cap_drop"][0], "ALL");
+        assert_eq!(api["cap_add"][0], "NET_BIND_SERVICE");
+        assert_eq!(api["security_opt"][0], "no-new-privileges:true");
+        assert_eq!(api["pids_limit"], 512);
+        assert_eq!(api["logging"]["options"]["max-file"], "3");
+        assert_eq!(api["deploy"]["resources"]["limits"]["memory"], "512M");
+        // Off: nothing written.
+        let pg = &doc["services"]["postgres"];
+        assert!(pg.get("user").is_none() && pg.get("security_opt").is_none());
     }
 }

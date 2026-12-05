@@ -64,7 +64,10 @@ pub struct DriftItem {
 /// Fields of a running container (`docker inspect`) that differ from its service in the
 /// applied compose file: image, user, read-only root, capabilities, security options, pids
 /// limit, restart policy and the plain env the file sets.
-pub fn field_drift(applied: &serde_yaml_ng::Value, inspect: &serde_json::Value) -> Vec<FieldChange> {
+pub fn field_drift(
+    applied: &serde_yaml_ng::Value,
+    inspect: &serde_json::Value,
+) -> Vec<FieldChange> {
     use serde_json::Value as J;
     use serde_yaml_ng::Value as Y;
     let y = |k: &str| applied.get(k).filter(|v| !v.is_null());
@@ -86,15 +89,30 @@ pub fn field_drift(applied: &serde_yaml_ng::Value, inspect: &serde_json::Value) 
     let jlist = |v: &J| -> Vec<String> {
         let mut l: Vec<String> = v
             .as_array()
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default();
         l.sort();
         l
     };
     let none = |s: Option<String>| s.filter(|s| !s.is_empty() && s != "false" && s != "0");
     let shown = |s: &Option<String>| s.clone().unwrap_or_else(|| "—".to_owned());
-    let list = |l: &[String]| if l.is_empty() { "—".to_owned() } else { l.join(", ") };
-    let restart = match (host["RestartPolicy"]["Name"].as_str().unwrap_or(""), host["RestartPolicy"]["MaximumRetryCount"].as_u64().unwrap_or(0)) {
+    let list = |l: &[String]| {
+        if l.is_empty() {
+            "—".to_owned()
+        } else {
+            l.join(", ")
+        }
+    };
+    let restart = match (
+        host["RestartPolicy"]["Name"].as_str().unwrap_or(""),
+        host["RestartPolicy"]["MaximumRetryCount"]
+            .as_u64()
+            .unwrap_or(0),
+    ) {
         ("" | "no", _) => None,
         ("on-failure", n) if n > 0 => Some(format!("on-failure:{n}")),
         (name, _) => Some(name.to_owned()),
@@ -102,17 +120,61 @@ pub fn field_drift(applied: &serde_yaml_ng::Value, inspect: &serde_json::Value) 
     let mut out = Vec::new();
     let mut one = |field: &str, ikit: String, running: String| {
         if ikit != running {
-            out.push(FieldChange { field: field.to_owned(), from: ikit, to: running, kind: FieldKind::of(field) });
+            out.push(FieldChange {
+                field: field.to_owned(),
+                from: ikit,
+                to: running,
+                kind: FieldKind::of(field),
+            });
         }
     };
-    one("image", shown(&ystr(y("image"))), cfg["Image"].as_str().unwrap_or("—").to_owned());
-    one("user", shown(&none(ystr(y("user")))), shown(&none(cfg["User"].as_str().map(str::to_owned))));
-    one("read_only", shown(&none(ystr(y("read_only")))), shown(&none(host["ReadonlyRootfs"].as_bool().map(|b| b.to_string()))));
-    one("cap_add", list(&ylist(y("cap_add"))), list(&jlist(&host["CapAdd"])));
-    one("cap_drop", list(&ylist(y("cap_drop"))), list(&jlist(&host["CapDrop"])));
-    one("security_opt", list(&ylist(y("security_opt"))), list(&jlist(&host["SecurityOpt"])));
-    one("pids_limit", shown(&none(ystr(y("pids_limit")))), shown(&none(host["PidsLimit"].as_i64().filter(|n| *n > 0).map(|n| n.to_string()))));
-    one("restart", shown(&none(ystr(y("restart")).filter(|r| r != "no"))), shown(&restart));
+    one(
+        "image",
+        shown(&ystr(y("image"))),
+        cfg["Image"].as_str().unwrap_or("—").to_owned(),
+    );
+    one(
+        "user",
+        shown(&none(ystr(y("user")))),
+        shown(&none(cfg["User"].as_str().map(str::to_owned))),
+    );
+    one(
+        "read_only",
+        shown(&none(ystr(y("read_only")))),
+        shown(&none(
+            host["ReadonlyRootfs"].as_bool().map(|b| b.to_string()),
+        )),
+    );
+    one(
+        "cap_add",
+        list(&ylist(y("cap_add"))),
+        list(&jlist(&host["CapAdd"])),
+    );
+    one(
+        "cap_drop",
+        list(&ylist(y("cap_drop"))),
+        list(&jlist(&host["CapDrop"])),
+    );
+    one(
+        "security_opt",
+        list(&ylist(y("security_opt"))),
+        list(&jlist(&host["SecurityOpt"])),
+    );
+    one(
+        "pids_limit",
+        shown(&none(ystr(y("pids_limit")))),
+        shown(&none(
+            host["PidsLimit"]
+                .as_i64()
+                .filter(|n| *n > 0)
+                .map(|n| n.to_string()),
+        )),
+    );
+    one(
+        "restart",
+        shown(&none(ystr(y("restart")).filter(|r| r != "no"))),
+        shown(&restart),
+    );
     // Plain env only: what the applied file sets, so secrets (another file) never show.
     let running: std::collections::BTreeMap<&str, &str> = cfg["Env"]
         .as_array()
@@ -122,11 +184,20 @@ pub fn field_drift(applied: &serde_yaml_ng::Value, inspect: &serde_json::Value) 
         .collect();
     if let Some(env) = y("environment").and_then(Y::as_mapping) {
         for (k, v) in env {
-            let (Some(k), Some(v)) = (k.as_str(), ystr(Some(v))) else { continue };
+            let (Some(k), Some(v)) = (k.as_str(), ystr(Some(v))) else {
+                continue;
+            };
             let v = v.replace("$$", "$");
-            let now = running.get(k).map_or_else(|| "—".to_owned(), |r| (*r).to_owned());
+            let now = running
+                .get(k)
+                .map_or_else(|| "—".to_owned(), |r| (*r).to_owned());
             if now != v {
-                out.push(FieldChange { field: format!("env {k}"), from: v, to: now, kind: FieldKind::Env });
+                out.push(FieldChange {
+                    field: format!("env {k}"),
+                    from: v,
+                    to: now,
+                    kind: FieldKind::Env,
+                });
             }
         }
     }
@@ -287,11 +358,9 @@ impl App {
                 continue;
             };
             let fields = field_drift(&applied["services"][service.as_str()], &inspect);
-            if let Some(i) = report
-                .items
-                .iter_mut()
-                .find(|i| i.service == service && i.kind == DriftKind::Modified && i.fields.is_empty())
-            {
+            if let Some(i) = report.items.iter_mut().find(|i| {
+                i.service == service && i.kind == DriftKind::Modified && i.fields.is_empty()
+            }) {
                 i.fields = fields;
             }
         }
@@ -323,11 +392,17 @@ mod tests {
             "HostConfig": { "CapDrop": ["ALL"], "RestartPolicy": { "Name": "always", "MaximumRetryCount": 0 }, "PidsLimit": null, "ReadonlyRootfs": false }
         });
         let f = field_drift(&applied, &inspect);
-        let got: Vec<(&str, &str, &str)> =
-            f.iter().map(|c| (c.field.as_str(), c.from.as_str(), c.to.as_str())).collect();
+        let got: Vec<(&str, &str, &str)> = f
+            .iter()
+            .map(|c| (c.field.as_str(), c.from.as_str(), c.to.as_str()))
+            .collect();
         assert_eq!(
             got,
-            [("user", "101", "—"), ("restart", "unless-stopped", "always"), ("env LOG_LEVEL", "info", "debug")]
+            [
+                ("user", "101", "—"),
+                ("restart", "unless-stopped", "always"),
+                ("env LOG_LEVEL", "info", "debug")
+            ]
         );
         assert!(!format!("{f:?}").contains("s3cret"));
     }

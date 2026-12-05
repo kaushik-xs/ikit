@@ -44,6 +44,7 @@ pub mod config;
 pub mod dotenv;
 pub mod edge;
 pub mod env_history;
+pub mod hardening;
 pub mod hook;
 pub mod network;
 pub mod ports;
@@ -88,8 +89,8 @@ pub use storage::{Backup, Storage, StorageOptions, StorageProvider};
 pub use target::{Connection, Target, TargetKind, TargetStatus, ZtRoute};
 pub use version::{Dependency, VersionConstraint, VersionError};
 pub use workload::{
-    Exposure, PortRequest, PublishedPort, Run, RunAction, RunResult, ServiceInstance, Workload, WorkloadName,
-    WorkloadStatus,
+    Exposure, PortRequest, PublishedPort, Run, RunAction, RunResult, ServiceInstance, Workload,
+    WorkloadName, WorkloadStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

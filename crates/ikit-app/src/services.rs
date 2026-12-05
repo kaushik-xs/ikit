@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use ikit_core::env_history::{self, EnvChangeEntry};
 use ikit_core::registry::unknown_env;
 use ikit_core::{
-    Category, Dependency, Exposure, Generate, PortRequest, PublishedPort, RegistryVersion, ServiceInstance,
-    ServiceSpec, VersionConstraint,
+    Category, Dependency, Exposure, Generate, PortRequest, PublishedPort, RegistryVersion,
+    ServiceInstance, ServiceSpec, VersionConstraint,
 };
 use ikit_state::{EnvHistoryWrite, NewService, ServiceUpdate};
 use semver::Version;
@@ -784,11 +784,7 @@ impl App {
         }
         let mut picker: Option<HostPorts> = None;
         let wl = self.workload_get(workload).await?;
-        let refused = self
-            .config()?
-            .ports
-            .refuse_all_interfaces
-            .contains(&wl.env);
+        let refused = self.config()?.ports.refuse_all_interfaces.contains(&wl.env);
         for mut req in add {
             // Secure by default: this machine only, unless an address is asked for.
             req.bind.get_or_insert_with(|| "127.0.0.1".to_owned());

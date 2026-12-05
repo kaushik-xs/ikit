@@ -140,6 +140,50 @@ pub enum ServiceCmd {
         #[arg(long = "env-file", value_name = "FILE")]
         env_file: Option<std::path::PathBuf>,
     },
+    /// Harden a service over its env's profile: run as a user, a read-only root with tmpfs
+    /// paths, drop every capability (and add some back), no-new-privileges, limits and log
+    /// rotation. Unset fields take the profile's value. Takes effect on the next apply, e.g.
+    /// `ikit svc harden nginx --user 101 --tmpfs /var/cache/nginx --tmpfs /var/run`.
+    Harden {
+        name: String,
+        /// uid[:gid] or a user name the image knows.
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long, value_name = "BOOL")]
+        read_only: Option<bool>,
+        /// A writable in-memory path (repeatable; replaces the list).
+        #[arg(long = "tmpfs", value_name = "PATH")]
+        tmpfs: Vec<String>,
+        #[arg(long, value_name = "BOOL")]
+        cap_drop_all: Option<bool>,
+        /// A capability added back, e.g. NET_BIND_SERVICE (repeatable; replaces the list).
+        #[arg(long = "cap-add", value_name = "CAP")]
+        cap_add: Vec<String>,
+        #[arg(long, value_name = "BOOL")]
+        no_new_privileges: Option<bool>,
+        #[arg(long, value_name = "N")]
+        pids_limit: Option<u32>,
+        /// e.g. 512M.
+        #[arg(long)]
+        memory: Option<String>,
+        /// e.g. 1.0.
+        #[arg(long)]
+        cpus: Option<String>,
+        /// Size of each log file, e.g. 10m.
+        #[arg(long)]
+        log_max_size: Option<String>,
+        #[arg(long, value_name = "N")]
+        log_max_file: Option<u32>,
+        /// Clear a field so the profile's value applies, e.g. --unset user (repeatable).
+        #[arg(long, value_name = "FIELD")]
+        unset: Vec<String>,
+    },
+    /// Each service's hardening: its score now and after the next deploy, and what it runs
+    /// with, its own settings marked.
+    Security {
+        /// One service (default: every one).
+        name: Option<String>,
+    },
     /// Print the service's env as a .env file. The values set in this workload are lines;
     /// the image's defaults, vars filled at deploy (`from:`) and unset ones are comments.
     /// Secret values are left out unless --secrets, which asks first.
@@ -534,6 +578,86 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                 ports.join(", ")
             };
             println!("{name} publishes {ports}. Run `ikit apply` to make it take effect.");
+        }
+        ServiceCmd::Harden {
+            name,
+            user,
+            read_only,
+            tmpfs,
+            cap_drop_all,
+            cap_add,
+            no_new_privileges,
+            pids_limit,
+            memory,
+            cpus,
+            log_max_size,
+            log_max_file,
+            unset,
+        } => {
+            let set = ikit_core::hardening::Hardening {
+                user,
+                read_only,
+                tmpfs: (!tmpfs.is_empty()).then_some(tmpfs),
+                cap_drop_all,
+                cap_add: (!cap_add.is_empty()).then_some(cap_add),
+                no_new_privileges,
+                pids_limit,
+                memory,
+                cpus,
+                log_max_size,
+                log_max_file,
+            };
+            if set.is_empty() && unset.is_empty() {
+                bail!("nothing to change: pass a setting such as --user 101, or --unset <field>");
+            }
+            let h = app.service_harden(&wl, &name, set, &unset).await?;
+            if ctx.output == Output::Json {
+                return print_json(&h);
+            }
+            let own = h.set_fields();
+            if own.is_empty() {
+                println!("{name} takes every hardening setting from its env's profile.");
+            } else {
+                println!("{name} sets {} itself.", own.join(", "));
+            }
+            println!("Run `ikit plan` to review, then `ikit apply`.");
+        }
+        ServiceCmd::Security { name } => {
+            let mut r = app.hardening_report(&wl).await?;
+            if let Some(n) = &name {
+                r.services.retain(|s| &s.service == n);
+                if r.services.is_empty() {
+                    bail!("no service `{n}` in {wl}");
+                }
+            }
+            if ctx.output == Output::Json {
+                return print_json(&r);
+            }
+            println!(
+                "{wl}: `{}` uses the {} hardening profile.",
+                r.env, r.profile
+            );
+            let mut t = table(&["SERVICE", "NOW", "NEXT DEPLOY", "MISSING", "SET ON SERVICE"]);
+            for s in &r.services {
+                let missing: Vec<&str> =
+                    s.checks.iter().filter(|c| !c.pass).map(|c| c.id).collect();
+                t.add_row(vec![
+                    s.service.clone(),
+                    format!("{}%", s.score_now),
+                    format!("{}%", s.score_next),
+                    if missing.is_empty() {
+                        "—".into()
+                    } else {
+                        missing.join(", ")
+                    },
+                    if s.own.is_empty() {
+                        "—".into()
+                    } else {
+                        s.own.join(", ")
+                    },
+                ]);
+            }
+            println!("{t}");
         }
         ServiceCmd::Env { name, secrets, yes } => {
             let (service, version) = app.service_show(&wl, &name).await?;

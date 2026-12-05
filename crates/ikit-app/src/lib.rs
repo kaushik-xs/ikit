@@ -24,6 +24,7 @@ mod env_compare;
 mod env_history;
 pub mod exec;
 mod expose;
+mod hardening;
 mod hooks;
 mod hooks_sql;
 mod init;
@@ -107,6 +108,7 @@ pub use resources::{
     BackendChanges, IdentityAction, IdentityPlan, IdentityPolicies, NeedBackend, NewBackendRequest,
     PENDING_VALUE, Replaced, ResourceInfo, ResourcePlan, UNBOUND_VALUE, parse_address,
 };
+pub use hardening::{HardeningReport, ServiceHardening, from_compose as hardening_from_compose};
 pub use routes::{RouteList, RouteRequest};
 pub use scripts::{
     ImportStatus, InputPreview, ResolvedParam, ScriptAddReport, ScriptAddRequest, ScriptPreview,

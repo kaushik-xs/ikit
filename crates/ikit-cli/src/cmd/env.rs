@@ -23,6 +23,14 @@ use crate::output::{Output, print_json, table};
 
 #[derive(Debug, Subcommand)]
 pub enum EnvCmd {
+    /// Show each env's hardening profile, or set one: off, baseline (no-new-privileges, a
+    /// pids limit, log rotation), restricted (also every capability dropped, a read-only
+    /// root, memory and CPU limits) or custom (config.yaml `hardening.custom`). Services
+    /// change on their next apply; `ikit plan` shows each field.
+    Hardening {
+        env: Option<String>,
+        profile: Option<ikit_core::hardening::Profile>,
+    },
     /// List environments: each app with its platform, state and address, and launches that
     /// didn't finish.
     #[command(alias = "ls")]
@@ -175,6 +183,7 @@ impl Ikit {
 pub async fn run(ctx: &Ctx, cmd: EnvCmd) -> anyhow::Result<()> {
     match cmd {
         EnvCmd::List => list(ctx).await,
+        EnvCmd::Hardening { env, profile } => hardening(ctx, env, profile).await,
         EnvCmd::Check(args) => check_cmd(ctx, args).await,
         EnvCmd::New(args) => new(ctx, args).await,
         EnvCmd::Connect {
@@ -186,6 +195,49 @@ pub async fn run(ctx: &Ctx, cmd: EnvCmd) -> anyhow::Result<()> {
         EnvCmd::Retry { name, yes } => retry(ctx, &name, yes).await,
         EnvCmd::Undo { name, yes } => undo(ctx, &name, yes).await,
     }
+}
+
+async fn hardening(
+    ctx: &Ctx,
+    env: Option<String>,
+    profile: Option<ikit_core::hardening::Profile>,
+) -> anyhow::Result<()> {
+    let app = ctx.app().await?;
+    if let (Some(env), Some(p)) = (&env, profile) {
+        app.hardening_set_profile(env, p)?;
+        println!("`{env}` now uses the {p} profile. Run `ikit plan` on its workloads to review.");
+        return Ok(());
+    }
+    let config = app.config()?;
+    let rows: Vec<(String, String)> = config
+        .envs
+        .iter()
+        .filter(|e| env.as_ref().is_none_or(|x| x == *e))
+        .map(|e| {
+            let locked = if config.hardening.locked.contains(e) {
+                " (locked)"
+            } else {
+                ""
+            };
+            (
+                e.clone(),
+                format!("{}{locked}", config.hardening.profile(e)),
+            )
+        })
+        .collect();
+    if ctx.output == Output::Json {
+        return print_json(
+            &rows
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        );
+    }
+    let mut t = table(&["ENV", "PROFILE"]);
+    for (e, p) in rows {
+        t.add_row(vec![e, p]);
+    }
+    println!("{t}");
+    Ok(())
 }
 
 fn org_of(ctx: &Ctx) -> anyhow::Result<String> {

@@ -396,6 +396,7 @@ mod tests {
             env: Default::default(),
             secret_env: vec![],
             publish: vec![],
+            hardening: Default::default(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

@@ -621,6 +621,9 @@ impl App {
             instance
                 .publish
                 .extend(route_publishes.remove(&instance.name).unwrap_or_default());
+            // What renders is the service's own hardening over its env's profile.
+            instance.hardening =
+                self.effective_hardening(&detail.workload.env, &instance.hardening)?;
             let secrets: BTreeMap<String, String> = if instance.secret_env.is_empty() {
                 BTreeMap::new()
             } else {

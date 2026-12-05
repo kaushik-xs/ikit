@@ -47,6 +47,12 @@ pub struct Config {
     /// Host ports ikit hands out to services, and ports it never uses.
     #[serde(default, skip_serializing_if = "PortDefaults::is_default")]
     pub ports: PortDefaults,
+    /// Each env's hardening profile (user, read-only root, capabilities, limits).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::hardening::HardeningDefaults::is_default"
+    )]
+    pub hardening: crate::hardening::HardeningDefaults,
 }
 
 /// The `edge:` section of `config.yaml`.
@@ -130,6 +136,7 @@ impl Default for Config {
             require_digest_envs: default_digest_envs(),
             edge: EdgeDefaults::default(),
             ports: PortDefaults::default(),
+            hardening: Default::default(),
         }
     }
 }

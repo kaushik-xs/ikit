@@ -227,6 +227,9 @@ pub struct ServiceInstance {
     pub secret_env: Vec<String>,
     /// Container ports published on the target's host.
     pub publish: Vec<PublishedPort>,
+    /// Hardening set on this service, over its env's profile.
+    #[serde(default, skip_serializing_if = "crate::hardening::Hardening::is_empty")]
+    pub hardening: crate::hardening::Hardening,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

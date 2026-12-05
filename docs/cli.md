@@ -1469,6 +1469,30 @@ Set or unset env values
 - `--generate` Generate (or regenerate) a secret the registry marks `generate:` (repeatable). Services that read it pick the new value up on their next apply
 - `--env-file` Set every value in a .env file, secrets included (vars the image marks secret go to the keychain). Empty values are skipped; KEY=VALUE arguments win over the file. A name the image doesn't declare is refused: declare it first with `ikit registry version set <service> <version> --onward --optional-env NAME`
 
+### `ikit svc harden`
+
+Harden a service over its env's profile: run as a user, a read-only root with tmpfs paths, drop every capability (and add some back), no-new-privileges, limits and log rotation. Unset fields take the profile's value. Takes effect on the next apply, e.g. `ikit svc harden nginx --user 101 --tmpfs /var/cache/nginx --tmpfs /var/run`
+
+- `<NAME>`
+- `--user` uid[:gid] or a user name the image knows
+- `--read-only`
+- `--tmpfs` A writable in-memory path (repeatable; replaces the list)
+- `--cap-drop-all`
+- `--cap-add` A capability added back, e.g. NET_BIND_SERVICE (repeatable; replaces the list)
+- `--no-new-privileges`
+- `--pids-limit`
+- `--memory` e.g. 512M
+- `--cpus` e.g. 1.0
+- `--log-max-size` Size of each log file, e.g. 10m
+- `--log-max-file`
+- `--unset` Clear a field so the profile's value applies, e.g. --unset user (repeatable)
+
+### `ikit svc security`
+
+Each service's hardening: its score now and after the next deploy, and what it runs with, its own settings marked
+
+- `<NAME>` One service (default: every one)
+
 ### `ikit svc env`
 
 Print the service's env as a .env file. The values set in this workload are lines; the image's defaults, vars filled at deploy (`from:`) and unset ones are comments. Secret values are left out unless --secrets, which asks first.
@@ -1565,6 +1589,13 @@ Answer a question from what ikit knows, e.g. `ikit ask what is broken`. No AI is
 ## `ikit env`
 
 Whole environments: an app workload and the platform workload it uses
+
+### `ikit env hardening`
+
+Show each env's hardening profile, or set one: off, baseline (no-new-privileges, a pids limit, log rotation), restricted (also every capability dropped, a read-only root, memory and CPU limits) or custom (config.yaml `hardening.custom`). Services change on their next apply; `ikit plan` shows each field
+
+- `<ENV>`
+- `<PROFILE>`
 
 ### `ikit env list`
 

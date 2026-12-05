@@ -158,6 +158,13 @@ pub trait WorkloadRepo: Send + Sync {
     /// Adds services in one transaction, creating their groups as needed.
     /// Fails with [`StateError::Conflict`] if a name is already used in the workload.
     async fn add_services(&self, workload_id: i64, new: &[NewService<'_>]) -> Result<()>;
+    /// Replaces a service's own hardening settings; false when there is no such service.
+    async fn set_service_hardening(
+        &self,
+        workload_id: i64,
+        name: &str,
+        hardening: &ikit_core::hardening::Hardening,
+    ) -> Result<bool>;
     async fn update_service(
         &self,
         workload_id: i64,

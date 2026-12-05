@@ -164,6 +164,7 @@ impl Command {
                 | ServiceCmd::Show { .. }
                 | ServiceCmd::Env { secrets: false, .. }
                 | ServiceCmd::EnvHistory { .. }
+                | ServiceCmd::Security { .. }
                 | ServiceCmd::EnvRestore { dry_run: true, .. } => Read,
                 // Showing a secret is recorded in the env history.
                 ServiceCmd::Env { secrets: true, .. } | ServiceCmd::Secret(_) => Write,
@@ -174,6 +175,7 @@ impl Command {
                 | ServiceCmd::Deploy { .. }
                 | ServiceCmd::Set { .. }
                 | ServiceCmd::Publish { .. }
+                | ServiceCmd::Harden { .. }
                 | ServiceCmd::Rm { .. } => Write,
             },
             Command::Hook(c) => match c {

@@ -246,7 +246,11 @@ fn service_details(old: &Value, new: &Value, env: &[EnvChange]) -> Vec<String> {
 fn field_changes(old: &Value, new: &Value) -> Vec<FieldChange> {
     let keys = |v: &Value| -> BTreeSet<String> {
         v.as_mapping()
-            .map(|m| m.keys().filter_map(|k| k.as_str().map(str::to_owned)).collect())
+            .map(|m| {
+                m.keys()
+                    .filter_map(|k| k.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let shown = |v: Option<&Value>| match v {
@@ -286,8 +290,16 @@ fn all_fields(old: &Value, new: &Value, env: &[EnvChange]) -> Vec<FieldChange> {
         };
         out.push(FieldChange {
             field: format!("env {}", e.name),
-            from: if e.change == EnvChangeKind::Added { "—".into() } else { v(&e.from) },
-            to: if e.change == EnvChangeKind::Removed { "—".into() } else { v(&e.to) },
+            from: if e.change == EnvChangeKind::Added {
+                "—".into()
+            } else {
+                v(&e.from)
+            },
+            to: if e.change == EnvChangeKind::Removed {
+                "—".into()
+            } else {
+                v(&e.to)
+            },
             kind: FieldKind::Env,
         });
     }
@@ -476,8 +488,12 @@ mod tests {
             ..before.clone()
         };
         let plan = diff(Some((&before.compose, &before.secrets)), &after).unwrap();
-        let Some(Change::Update { fields, before: b, after: a, .. }) =
-            plan.changes.iter().find(|c| c.service() == "orders-api")
+        let Some(Change::Update {
+            fields,
+            before: b,
+            after: a,
+            ..
+        }) = plan.changes.iter().find(|c| c.service() == "orders-api")
         else {
             panic!("{plan:?}")
         };
@@ -487,6 +503,9 @@ mod tests {
         assert_eq!(kind("labels"), Some(FieldKind::Metadata));
         let shm = fields.iter().find(|x| x.field == "shm_size").unwrap();
         assert_eq!((shm.from.as_str(), shm.to.as_str()), ("—", "\"256m\""));
-        assert!(b.starts_with("orders-api:") && a.contains("shm_size: 256m"), "{a}");
+        assert!(
+            b.starts_with("orders-api:") && a.contains("shm_size: 256m"),
+            "{a}"
+        );
     }
 }
