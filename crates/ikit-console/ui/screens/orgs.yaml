@@ -33,7 +33,7 @@ root:
                       children:
                         - type: element
                           class: [k-ico]
-                          style: { background: "{{ row.color == '' ? '#0b2236' : row.color }}" }
+                          style: { background: "{{ row.color == '' ? 'var(--k-bg3)' : row.color }}" }
                           children:
                             - type: if
                               props: { when: "{{ row.logo != '' }}" }

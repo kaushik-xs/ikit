@@ -280,41 +280,16 @@ fn rgb(hex: &str) -> Option<(u8, u8, u8)> {
     Some((p(1)?, p(3)?, p(5)?))
 }
 
-/// `c` moved `t` (0..1) of the way to white.
-fn lighten((r, g, b): (u8, u8, u8), t: f32) -> String {
-    let m = |c: u8| (f32::from(c) + (255.0 - f32::from(c)) * t).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", m(r), m(g), m(b))
-}
-
-/// The theme of an org with `color` (`#rrggbb`): the kit's primary, hover, ring and
-/// on-primary colors and the console's accents. `:root:root` outranks the theme's own
-/// `:root` rules in every mode. `None` for anything that isn't a hex color, so nothing
+/// The theme of an org with `color` (`#rrggbb`): the focus ring and links only; actions
+/// stay black / white (signed off 2026-12-05). Mixed toward the text color so a pale org
+/// color still reads on white and a dark one on black. `:root:root` outranks the theme's
+/// own `:root` rules in every mode. `None` for anything that isn't a hex color, so nothing
 /// else can get into the page.
 pub fn org_theme(color: &str) -> Option<String> {
-    let c = rgb(color)?;
-    let (r, g, b) = c;
-    // Relative luminance.
-    let lin = |v: u8| {
-        let v = f32::from(v) / 255.0;
-        if v <= 0.03928 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let l = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-    // Whichever text has more contrast: white (L 1) or near-black #0b1220 (L ≈ 0.006).
-    let on = if (l + 0.05) / 0.056 > 1.05 / (l + 0.05) {
-        "#0b1220"
-    } else {
-        "#ffffff"
-    };
-    let (hover, ring, bright) = (lighten(c, 0.15), lighten(c, 0.3), lighten(c, 0.2));
+    rgb(color)?;
+    let link = format!("color-mix(in srgb,{color} 75%,var(--k-fg))");
     Some(format!(
-        ":root:root{{--color-primary:{color};--color-primary-hover:{hover};--color-ring:{ring};\
-         --color-on-primary:{on};--color-accent:color-mix(in srgb,{color} 22%,#061623);\
-         --k-accent:{color};--k-accent-2:{ring};--k-accent-3:{bright};--k-accent-strong:{color};\
-         --k-on-accent:{on}}}"
+        ":root:root{{--color-ring:{color};--k-accent:{link};--k-accent-2:{link}}}"
     ))
 }
 
@@ -325,19 +300,8 @@ mod tests {
     #[test]
     fn org_themes_come_only_from_hex_colors() {
         let css = org_theme("#22c55e").unwrap();
-        assert!(
-            css.starts_with(":root:root{--color-primary:#22c55e;"),
-            "{css}"
-        );
-        assert!(
-            css.contains("--color-on-primary:#0b1220"),
-            "light green gets dark text"
-        );
-        assert!(
-            org_theme("#1e3a8a")
-                .unwrap()
-                .contains("--color-on-primary:#ffffff")
-        );
+        assert!(css.starts_with(":root:root{--color-ring:#22c55e;"), "{css}");
+        assert!(!css.contains("--color-primary"), "actions stay monochrome");
         for bad in ["red", "#12345", "#12345g", "#123456;}body{x:y", ""] {
             assert_eq!(org_theme(bad), None, "{bad}");
         }

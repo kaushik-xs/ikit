@@ -4169,7 +4169,7 @@ async fn favicon() -> impl IntoResponse {
             (header::CONTENT_TYPE, "image/svg+xml"),
             (header::CACHE_CONTROL, "public, max-age=86400"),
         ],
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#051827"/><path d="m16 7 9 5-9 5-9-5zM7 17l9 5 9-5" fill="none" stroke="#1ea0ff" stroke-width="2.5" stroke-linecap="round"/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#171717"/><path d="m16 7 9 5-9 5-9-5zM7 17l9 5 9-5" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/></svg>"##,
     )
 }
 

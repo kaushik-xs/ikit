@@ -9,25 +9,53 @@
 # action is in the top bar's + Create menu and in the search palette.
 version: 1
 theme:
+  # After vercel.com/design.md (signed off 2026-12-05): light and dark follow the OS.
   tokens:
-    color: &id001
-      primary: '#0d8af0'
-      primary-hover: '#2a9bf7'
+    color:
+      primary: '#171717'
+      primary-hover: '#383838'
       on-primary: '#ffffff'
-      ring: '#3fa4ff'
-      surface: '#061623'
-      text: '#e8f1fa'
-      muted: '#8aa0b5'
-      border: '#0f2a40'
-      destructive: '#ff5563'
+      ring: '#0068d6'
+      surface: '#ffffff'
+      text: '#171717'
+      muted: '#4d4d4d'
+      border: '#eaeaea'
+      destructive: '#d0201d'
       on-destructive: '#ffffff'
-      secondary: '#0a1f31'
-      on-secondary: '#cfe3f5'
-      accent: '#0a2b47'
-      subtle: '#0a1f31'
+      secondary: '#ffffff'
+      on-secondary: '#171717'
+      accent: '#f2f2f2'
+      subtle: '#fafafa'
+    radius:
+      sm: 6px
+      md: 6px
+      lg: 8px
+    font:
+      body: '"Geist", system-ui, sans-serif'
+      heading: '"Geist", system-ui, sans-serif'
+      sans: '"Geist", system-ui, sans-serif'
+      mono: '"Geist Mono", ui-monospace, monospace'
+      weight:
+        medium: 500
+        semibold: 600
+        bold: 600
   modes:
     dark:
-      color: *id001
+      color:
+        primary: '#ededed'
+        primary-hover: '#cccccc'
+        on-primary: '#000000'
+        ring: '#52a8ff'
+        surface: '#000000'
+        text: '#ededed'
+        muted: '#a1a1a1'
+        border: '#2e2e2e'
+        destructive: '#ff6166'
+        on-destructive: '#000000'
+        secondary: '#0a0a0a'
+        on-secondary: '#ededed'
+        accent: '#1a1a1a'
+        subtle: '#0a0a0a'
 state:
   toast: null
   resp: null
@@ -90,7 +118,7 @@ fragments:
         - type: ui-input
           props:
             bind: color
-            placeholder: '#0d8af0'
+            placeholder: '#171717'
           style:
             width: 110px
             font-family: ui-monospace, monospace
@@ -117,12 +145,12 @@ fragments:
     - type: element
       class: [k-org-preview]
       style:
-        border-color: '{{ color == '''' ? ''#16344d'' : color }}'
+        border-color: '{{ color == '''' ? ''#eaeaea'' : color }}'
       children:
       - type: element
         class: [k-ico, lg]
         style:
-          background: '{{ color == '''' ? ''#0b2236'' : color }}'
+          background: '{{ color == '''' ? ''#f2f2f2'' : color }}'
         children:
         - type: if
           props:
@@ -346,7 +374,7 @@ root:
         - type: element
           class: [k-org-ico]
           style:
-            background: '{{ orgColor != "" ? orgColor : "#0b2236" }}'
+            background: '{{ orgColor != "" ? orgColor : "#f2f2f2" }}'
           children:
           - type: if
             props:
@@ -437,7 +465,7 @@ root:
             - type: element
               class: [k-org-ico]
               style:
-                background: '{{ o.color != "" ? o.color : "#0b2236" }}'
+                background: '{{ o.color != "" ? o.color : "#f2f2f2" }}'
               children:
               - type: if
                 props:

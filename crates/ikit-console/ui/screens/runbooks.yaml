@@ -44,4 +44,4 @@ root:
                     - { type: text, props: { value: "{{ c.name }}", tag: b } }
                     - { type: text, props: { value: "{{ c.runsOn }}", tag: small }, style: { margin-left: auto, color: $color.muted } }
                 - { type: text, props: { value: "{{ c.description }}", tag: small }, style: { color: $color.muted } }
-                - { type: text, props: { value: "{{ 'Last: ' + c.last }}", tag: small }, style: { color: "{{ c.lastBad ? '#ff5563' : '#8aa0b5' }}" } }
+                - { type: text, props: { value: "{{ 'Last: ' + c.last }}", tag: small }, style: { color: "{{ c.lastBad ? 'var(--k-bad)' : 'var(--k-fg2)' }}" } }

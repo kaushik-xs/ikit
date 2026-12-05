@@ -896,8 +896,9 @@ impl Watch {
         let last = samples.last().copied();
         let ring = |v: Option<f64>, color: &str, label: &str| {
             let p = v.map(|v| v.round()).unwrap_or(0.0);
-            let color = if p >= 90.0 { "#ff5563" } else { color };
-            json!({ "label": label, "text": v.map(|_| format!("{p}%")).unwrap_or_else(|| "…".into()), "dash": format!("{:.1} 213.6", p * 2.136), "color": color, "track": format!("{color}33") })
+            // Monochrome; red only at 90 % and over.
+            let color = if p >= 90.0 { "var(--k-bad)" } else { color };
+            json!({ "label": label, "text": v.map(|_| format!("{p}%")).unwrap_or_else(|| "…".into()), "dash": format!("{:.1} 213.6", p * 2.136), "color": color, "track": "var(--k-line)" })
         };
         json!({
             "ready": self.ready(),
@@ -913,7 +914,7 @@ impl Watch {
                 { "icon": "layers", "label": "Deploys healthy", "value": format!("{fine} / {}", deployed.len()), "tone": tone(fine, deployed.len()) },
                 { "icon": "bell", "label": "Last problem", "value": last_bad, "tone": "" },
             ],
-            "rings": [ring(last.map(|s| s.cpu), "#22e06a", "CPU"), ring(last.map(|s| s.mem), "#1ea0ff", "Memory"), ring(last.map(|s| s.disk), "#8b5cf6", "Disk")],
+            "rings": [ring(last.map(|s| s.cpu), "var(--k-fg)", "CPU"), ring(last.map(|s| s.mem), "var(--k-fg)", "Memory"), ring(last.map(|s| s.disk), "var(--k-fg)", "Disk")],
             "services": services,
             "events": events.into_iter().take(3).collect::<Vec<_>>(),
             "envs": environments(&wls, &reachable),
