@@ -404,6 +404,14 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   secret store, so passwords, keys and peppers are never pasted. `svc set <svc> --generate
   <VAR>` creates or rotates one.
 - `shm_size` in a version's spec sets the container's `/dev/shm`.
+- Saving a workload as a stack (`ikit wl save-stack`) turns what a person supplies into the
+  stack's questions instead of copying this env's values: every var that is required without a
+  default, or carries `ask:` or `ask_key:` (`from:` and generated ones excepted), and one
+  domain question per route to a service. A plain value keeps this env's value as an `example`
+  hint only. `ask_key: smtp_pass` names the question, so every var with that key (each
+  service's SMTP password) is asked once; `ask_scope: org` asks it once for every env of the
+  org. `ask:` gives the prompt, but it also puts the var on the console's First login form, so
+  use `ask_key` alone for anything else.
 
 ### Drift
 

@@ -341,6 +341,9 @@ async fn ask(app: &App, q: &UpQuestion) -> anyhow::Result<String> {
             if let Some(s) = &q.suggestion {
                 t = t.with_default(s);
             }
+            if let Some(e) = &q.example {
+                t = t.with_placeholder(e);
+            }
             t.prompt()?
         }
     })

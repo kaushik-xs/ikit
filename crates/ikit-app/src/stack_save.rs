@@ -12,7 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use ikit_core::recipe::{Ask, AskKind, AskScope, Recipe, RecipeHook, RecipeWorkload};
+use ikit_core::RouteOrigin;
+use ikit_core::recipe::{Ask, AskKind, AskScope, Recipe, RecipeHook, RecipeRoute, RecipeWorkload};
+use ikit_core::registry::EnvVar;
 use ikit_core::registry::{Category, RegistryFile};
 use ikit_core::{HookAction, Script};
 use serde::Serialize;
@@ -99,6 +101,45 @@ fn ask_name(service: &str, var: &str) -> String {
         .collect()
 }
 
+/// Whether a saved stack asks for `var`: everything a person supplies (required without a
+/// default, or marked with `ask`/`ask_key`), never copied, since a value from this env (a URL,
+/// a host) would be wrong in the next. ikit fills `from:` and generated vars itself.
+fn asked(var: &EnvVar) -> bool {
+    if var.from.is_some() || var.generate.is_some() {
+        return false;
+    }
+    // `ask_key` alone also marks one: `ask` would put it on the console's First login form.
+    (var.required && var.default.is_none()) || var.ask.is_some() || var.ask_key.is_some()
+}
+
+/// The question for `service`'s `var`: its registry `ask_key` (shared by every var that takes
+/// the same answer), else `<service>_<var>`. Kept a valid, non-reserved ask name.
+fn ask_name_for(service: &str, var: &EnvVar) -> String {
+    let name = match &var.ask_key {
+        Some(k) => ask_name(k, "").trim_end_matches('_').to_owned(),
+        None => ask_name(service, &var.name),
+    };
+    let name = match name.starts_with(|c: char| c.is_ascii_lowercase()) {
+        true => name,
+        false => format!("v_{name}"),
+    };
+    match ["scheme", "port", "secure", "egress"].contains(&name.as_str()) {
+        true => format!("{name}_value"),
+        false => name,
+    }
+}
+
+/// The word in `host` that names this domain, used to suggest the others from one answer:
+/// `ui` for `qa-ui.acme.dev`, `api` for `api.acme.dev`; else the service.
+fn domain_label(host: &str, service: &str) -> String {
+    host.split('.')
+        .next()
+        .and_then(|first| first.rsplit('-').next())
+        .filter(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or(service)
+        .to_ascii_lowercase()
+}
+
 fn script_file(s: &Script) -> String {
     format!("scripts/{}.{}", s.name, s.interpreter.extension())
 }
@@ -156,37 +197,103 @@ impl App {
                     .insert(s.version.clone());
                 let (_, version) = self.service_show(wl, &s.name).await?;
                 for var in &version.spec.env {
-                    let needed = var.required
-                        && var.default.is_none()
-                        && var.from.is_none()
-                        && var.generate.is_none();
-                    if !needed {
+                    if !asked(var) {
                         continue;
                     }
-                    let value = if var.secret {
-                        let ask = ask_name(&s.name, &var.name);
-                        if !asks.iter().any(|a| a.name == ask) {
-                            asks.push(Ask {
-                                name: ask.clone(),
-                                kind: AskKind::Secret,
-                                prompt: format!("{} {}", s.name, var.name),
-                                scope: AskScope::Env,
-                                default: None,
-                                role: None,
-                                label: None,
-                                reuse: vec![format!("{}.{}", s.name, var.name)],
-                            });
+                    let name = ask_name_for(&s.name, var);
+                    let used = format!("{}.{}", s.name, var.name);
+                    let current = s.env.get(&var.name).filter(|v| !v.is_empty());
+                    match asks.iter_mut().find(|a| a.name == name) {
+                        Some(a) => {
+                            if var.secret {
+                                a.kind = AskKind::Secret;
+                                a.example = None;
+                            }
+                            // The var that says how to ask wins over one that doesn't.
+                            if let Some(p) = &var.ask {
+                                a.prompt = p.clone();
+                            }
+                            if let Some(scope) = var.ask_scope {
+                                a.scope = scope;
+                            }
+                            a.reuse.push(used);
                         }
-                        format!("{{{{{ask}}}}}")
-                    } else if let Some(v) = s.env.get(&var.name) {
-                        v.clone()
-                    } else {
-                        continue;
-                    };
+                        None => asks.push(Ask {
+                            name: name.clone(),
+                            kind: if var.secret {
+                                AskKind::Secret
+                            } else {
+                                AskKind::Text
+                            },
+                            prompt: var
+                                .ask
+                                .clone()
+                                .unwrap_or_else(|| format!("{} {}", s.name, var.name)),
+                            scope: var.ask_scope.unwrap_or_default(),
+                            default: None,
+                            role: None,
+                            label: None,
+                            reuse: vec![used],
+                            example: current.filter(|_| !var.secret).cloned(),
+                        }),
+                    }
                     env.entry(s.name.clone())
                         .or_default()
-                        .insert(var.name.clone(), value);
+                        .insert(var.name.clone(), format!("{{{{{name}}}}}"));
                 }
+            }
+            // Each domain becomes a question; the routes read the answer.
+            let mut routes = Vec::new();
+            let mut hosts: BTreeMap<String, String> = BTreeMap::new();
+            for r in self.route_list(wl).await?.routes {
+                let what = format!("{wl}: route {}{}", r.host, r.path.as_deref().unwrap_or(""));
+                if !r.is_service() {
+                    skipped.push(format!("{what} (only routes to a service go into a stack)"));
+                    continue;
+                }
+                if r.origin == RouteOrigin::Auto {
+                    skipped.push(format!(
+                        "{what} (made by `ikit route auto`; turn that on where the stack runs)"
+                    ));
+                    continue;
+                }
+                if r.path.is_some() && !r.keep_prefix {
+                    skipped.push(format!(
+                        "{what} (strips its path; a stack's path routes pass it on)"
+                    ));
+                    continue;
+                }
+                let name = match hosts.get(&r.host) {
+                    Some(n) => n.clone(),
+                    None => {
+                        let label = domain_label(&r.host, &r.service);
+                        let mut name = ask_name(&label, "domain");
+                        let mut n = 2;
+                        while asks.iter().any(|a| a.name == name) {
+                            name = format!("{}_{n}", ask_name(&label, "domain"));
+                            n += 1;
+                        }
+                        asks.push(Ask {
+                            name: name.clone(),
+                            kind: AskKind::Domain,
+                            prompt: format!("Domain for {}", r.service),
+                            scope: AskScope::Env,
+                            default: None,
+                            role: Some(role.clone()),
+                            label: Some(label),
+                            reuse: Vec::new(),
+                            example: Some(r.host.clone()),
+                        });
+                        hosts.insert(r.host.clone(), name.clone());
+                        name
+                    }
+                };
+                routes.push(RecipeRoute {
+                    service: r.service.clone(),
+                    host: format!("{{{{{name}}}}}"),
+                    path: r.path.clone(),
+                    port: Some(r.port.to_string()),
+                });
             }
             let mut hooks = Vec::new();
             for h in self.hook_list(wl).await? {
@@ -214,8 +321,14 @@ impl App {
                 groups,
                 env,
                 hooks,
-                routes: Vec::new(),
+                routes,
             });
+        }
+
+        // `ikit up` fills an ask with `reuse` from any env's workloads: fine for a shared
+        // secret, wrong for a URL or host, which differs per env.
+        for a in asks.iter_mut().filter(|a| a.kind != AskKind::Secret) {
+            a.reuse.clear();
         }
 
         // A version on `:latest` without a digest isn't pinned: pin it to the image as it
@@ -301,6 +414,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use ikit_core::Connection;
+    use ikit_core::recipe::{AskKind, AskScope};
     use ikit_core::registry::Category;
 
     use crate::ServiceRequest;
@@ -318,6 +432,155 @@ mod tests {
                 .collect(),
             backends: Vec::new(),
         }
+    }
+
+    const APPS: &str = r#"
+services:
+  - name: web
+    category: app
+    versions:
+      - version: 1.0.0
+        image: ghcr.io/acme/web:1.0.0
+        ports: [{container: 3000, name: http}]
+        env:
+          - {name: GW_URL, required: true}
+          - {name: SMTP_PASS, required: true, secret: true, ask: SMTP password, ask_key: smtp_pass, ask_scope: org}
+          - {name: LOG_LEVEL, default: info}
+          - {name: TOKEN, secret: true, generate: password}
+  - name: mail
+    category: app
+    versions:
+      - version: 1.0.0
+        image: ghcr.io/acme/mail:1.0.0
+        env:
+          - {name: MAIL_PASSWORD, required: true, secret: true, ask_key: smtp_pass}
+"#;
+
+    #[tokio::test]
+    async fn asks_for_what_a_person_supplies_and_each_domain() {
+        let (_dir, app, _) = app().await;
+        let file: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(APPS).unwrap();
+        app.registry_import(&file, ikit_core::registry::ImportMode::Merge)
+            .await
+            .unwrap();
+        app.target_attach("laptop", Connection::Local)
+            .await
+            .unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        let wl = "dev-wl-acme-00001";
+        let mut web = req(
+            "web",
+            &[
+                ("GW_URL", "https://gw.dev.acme.io"),
+                ("SMTP_PASS", "s3cret"),
+            ],
+        );
+        web.group = Category::App;
+        let mut mail = req("mail", &[("MAIL_PASSWORD", "s3cret")]);
+        mail.group = Category::App;
+        app.services_add(wl, vec![web, mail]).await.unwrap();
+        app.route_add(
+            wl,
+            crate::RouteRequest {
+                service: "web".into(),
+                host: Some("dev-ui.acme.io".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let s = app
+            .stack_from_workload(wl, "demo", "", false, false)
+            .await
+            .unwrap();
+        let ask = |n: &str| {
+            s.recipe
+                .ask(n)
+                .unwrap_or_else(|| panic!("no ask {n}: {:?}", s.recipe.asks))
+        };
+        let url = ask("web_gw_url");
+        assert_eq!(url.kind, AskKind::Text);
+        assert_eq!(
+            url.example.as_deref(),
+            Some("https://gw.dev.acme.io"),
+            "a hint, not the value"
+        );
+        assert!(url.reuse.is_empty(), "never filled from another env");
+        let smtp = ask("smtp_pass");
+        assert_eq!(
+            (smtp.kind, smtp.scope, smtp.prompt.as_str()),
+            (AskKind::Secret, AskScope::Org, "SMTP password")
+        );
+        assert_eq!(
+            smtp.reuse,
+            ["mail.MAIL_PASSWORD", "web.SMTP_PASS"],
+            "asked once for both"
+        );
+        assert_eq!(smtp.example, None);
+        let domain = ask("ui_domain");
+        assert_eq!(
+            (domain.kind, domain.label.as_deref()),
+            (AskKind::Domain, Some("ui"))
+        );
+        assert_eq!(domain.example.as_deref(), Some("dev-ui.acme.io"));
+        assert_eq!(
+            s.recipe.asks.len(),
+            3,
+            "LOG_LEVEL has a default, TOKEN is generated"
+        );
+
+        let w = &s.recipe.workloads[0];
+        assert_eq!(w.env["web"]["GW_URL"], "{{web_gw_url}}");
+        assert_eq!(w.env["mail"]["MAIL_PASSWORD"], "{{smtp_pass}}");
+        let text = serde_yaml_ng::to_string(&s.recipe).unwrap();
+        assert!(!text.contains("s3cret"), "{text}");
+        assert_eq!(w.routes.len(), 1);
+        assert_eq!(
+            (w.routes[0].service.as_str(), w.routes[0].host.as_str()),
+            ("web", "{{ui_domain}}")
+        );
+        assert_eq!(w.routes[0].port.as_deref(), Some("3000"));
+    }
+
+    /// The hand-written regere-app stack: every value it asks a person for (not a domain,
+    /// no default) is one a stack saved from those services asks for too, or ikit fills.
+    #[test]
+    fn saved_stacks_ask_what_regere_app_asks() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy");
+        let reg: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(
+            &std::fs::read_to_string(format!("{root}/regere/registry.yaml")).unwrap(),
+        )
+        .unwrap();
+        let recipe = ikit_core::recipe::Recipe::parse(
+            &std::fs::read_to_string(format!("{root}/regere-app/recipe.yaml")).unwrap(),
+        )
+        .unwrap();
+        let mut missed = Vec::new();
+        for w in &recipe.workloads {
+            for (svc, vars) in &w.env {
+                let entry = reg.services.iter().find(|s| &s.name == svc).unwrap();
+                let spec = entry.versions.last().unwrap().spec();
+                for (var, value) in vars {
+                    let person = ikit_core::template::template_refs(value)
+                        .unwrap()
+                        .into_iter()
+                        .filter_map(|r| recipe.ask(r))
+                        .any(|a| a.kind != AskKind::Domain && a.default.is_none());
+                    let Some(v) = spec.env.iter().find(|e| &e.name == var) else {
+                        continue;
+                    };
+                    let filled = v.from.is_some() || v.generate.is_some();
+                    if person && !filled && !super::asked(v) {
+                        missed.push(format!("{svc}.{var}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "a saved stack wouldn't ask for {missed:?}"
+        );
     }
 
     #[tokio::test]

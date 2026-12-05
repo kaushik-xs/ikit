@@ -1736,6 +1736,8 @@ pub(crate) mod tests {
             secret: true,
             generate: Some(ikit_core::Generate::Hex32),
             ask: None,
+            ask_key: None,
+            ask_scope: None,
             ..Default::default()
         });
         let err = render(&input).unwrap_err().to_string();

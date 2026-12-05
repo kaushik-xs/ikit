@@ -83,6 +83,10 @@ pub struct Ask {
     /// Secrets: `service.VAR`s that may already hold it in one of the org's workloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reuse: Vec<String>,
+    /// Shown as a hint, never used as the answer: e.g. the value the workload a stack was
+    /// saved from had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

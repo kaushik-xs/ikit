@@ -53,6 +53,8 @@ services:
     - name: SMTP_PASS
       required: true
       secret: true
+      ask_key: smtp_pass
+      ask_scope: org
     - name: SMTP_FROM
       default: noreply@regere.ai
     - name: FRONTEND_URL
@@ -201,9 +203,11 @@ services:
       description: "Launchpad's URL as browsers see it (its public_url); seed-app registers it"
     - name: PLATFORM_GW_URL
       description: platform-gw proxy URL. Services registered under it are called with X-Api-Key (needs Regere-AI/launchpad#2)
+      ask_key: platform_gw_url
     - name: PLATFORM_GW_API_KEY
       secret: true
       description: The platform-gw key sent to services under PLATFORM_GW_URL (env-up.sh derives it from the platform's APP_KEY_SEED)
+      ask_key: platform_gw_key
     depends_on:
     - postgres@latest
     - authrs@latest
@@ -332,6 +336,8 @@ services:
     - name: SMTP_PASS
       required: true
       secret: true
+      ask_key: smtp_pass
+      ask_scope: org
     - name: STORAGE_PROVIDER
       default: s3
     - name: STORAGE_BUCKET
@@ -544,6 +550,8 @@ services:
     - name: MF_CHANNELS__EMAIL__PASSWORD
       required: true
       secret: true
+      ask_key: smtp_pass
+      ask_scope: org
     - name: MF_CHANNELS__EMAIL__FROM_ADDRESS
       default: noreply@regere.ai
     - name: MF_CHANNELS__EMAIL__FROM_NAME

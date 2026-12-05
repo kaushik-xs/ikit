@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>ikit mock: stack questions</title>
+<!-- Mockup only (step 6 of "stacks ask for their own inputs"): not wired to anything.
+     Tokens copied from crates/ikit-console/ui/console.css (signed-off vercel-style look). -->
+<style>
+@font-face{font-family:"Geist";src:url(../../crates/ikit-console/ui/fonts/geist-variable.woff2) format("woff2");font-weight:100 900}
+@font-face{font-family:"Geist Mono";src:url(../../crates/ikit-console/ui/fonts/geist-mono-variable.woff2) format("woff2");font-weight:100 900}
+:root{--bg:#fff;--bg2:#fafafa;--bg3:#f2f2f2;--fg:#171717;--fg2:#4d4d4d;--fg3:#8f8f8f;--line:#eaeaea;--line2:#e0e0e0;--line3:#c9c9c9;
+--ok:#107d32;--ok-bg:#ebfaef;--warn:#a35200;--warn-bg:#fff6e5;--warn-line:#ffd28a;--info:#0068d6;--info-bg:#ebf5ff;--strong:#171717;--on:#fff}
+.dark{--bg:#000;--bg2:#0a0a0a;--bg3:#1a1a1a;--fg:#ededed;--fg2:#a1a1a1;--fg3:#878787;--line:#2e2e2e;--line2:#333;--line3:#454545;
+--ok:#3dd468;--ok-bg:#0b2611;--warn:#f5a524;--warn-bg:#2a1b05;--warn-line:#6b4507;--info:#52a8ff;--info-bg:#0a1f3a;--strong:#ededed;--on:#000}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/20px "Geist",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+code,.mono{font-family:"Geist Mono",ui-monospace,monospace;font-size:12.5px}
+.top{height:64px;display:flex;align-items:center;gap:16px;padding:0 20px;border-bottom:1px solid var(--line)}
+.logo b{font-size:19px;display:block}.logo small{color:var(--fg2);font-size:12px}
+.org{border:1px solid var(--line2);border-radius:6px;padding:6px 12px;display:flex;gap:10px;align-items:center}
+.av{width:28px;height:28px;border-radius:6px;background:var(--strong);color:var(--on);display:grid;place-items:center;font-weight:600}
+.shell{display:flex;min-height:calc(100vh - 64px)}
+.side{width:220px;border-right:1px solid var(--line);padding:16px 12px;flex:none}
+.side .h{color:var(--fg3);font-size:11px;letter-spacing:.06em;text-transform:uppercase;margin:16px 10px 6px}
+.side a{display:block;padding:7px 10px;border-radius:6px;color:var(--fg2)}.side a.on{background:var(--bg3);color:var(--fg);font-weight:500}
+main{flex:1;padding:24px 32px;max-width:1240px}
+.crumb{color:var(--fg2);font-size:13px}.crumb b{color:var(--fg);font-weight:500}
+h1{font-size:28px;line-height:36px;letter-spacing:-.02em;margin:8px 0 4px;font-weight:600}
+.sub{color:var(--fg2);margin:0 0 20px}
+.grid{display:grid;grid-template-columns:1fr 300px;gap:24px;align-items:start}
+.card{border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.sec{padding:20px 24px;border-top:1px solid var(--line)}.sec:first-child{border-top:0}
+.sec h3{margin:0 0 2px;font-size:15px;font-weight:600;display:flex;gap:8px;align-items:center}
+.sec .d{color:var(--fg2);font-size:13px;margin:0 0 14px}
+.count{font-size:12px;color:var(--fg2);border:1px solid var(--line2);border-radius:999px;padding:0 8px;font-weight:400}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:16px 20px}
+label{display:block;font-weight:500;margin-bottom:6px;font-size:13px}
+.in{height:38px;border:1px solid var(--line2);border-radius:6px;padding:0 12px;display:flex;align-items:center;color:var(--fg);background:var(--bg)}
+.in.ph{color:var(--fg3)}.in.done{border-color:var(--line3)}
+.help{color:var(--fg2);font-size:12px;margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.chip{font-family:"Geist Mono",monospace;font-size:11.5px;border:1px solid var(--line2);background:var(--bg2);border-radius:4px;padding:0 6px;color:var(--fg2)}
+.tag{font-size:11.5px;border-radius:999px;padding:1px 8px;border:1px solid var(--line2);color:var(--fg2)}
+.tag.scope{color:var(--info);background:var(--info-bg);border-color:transparent}
+.tag.secret{color:var(--fg);background:var(--bg3);border-color:transparent}
+.ok{color:var(--ok)}.warn{color:var(--warn)}
+.sum .sec{padding:16px 20px}.sum dt{color:var(--fg2);font-size:12px}.sum dd{margin:2px 0 12px;font-weight:500}
+.bar{height:6px;border-radius:3px;background:var(--bg3);overflow:hidden;margin:8px 0 4px}.bar i{display:block;height:100%;background:var(--strong);width:44%}
+.btns{display:flex;gap:10px}.btn{flex:1;height:38px;border-radius:6px;display:grid;place-items:center;font-weight:500;border:1px solid var(--line2)}
+.btn.p{background:var(--strong);color:var(--on);border-color:var(--strong)}.btn.dis{opacity:.45}
+.note{border:1px solid var(--warn-line);background:var(--warn-bg);border-radius:8px;padding:12px 14px;font-size:13px;display:flex;gap:10px}
+table{width:100%;border-collapse:collapse}th{text-align:left;font-size:12px;color:var(--fg2);font-weight:500;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--bg2)}
+td{padding:12px;border-bottom:1px solid var(--line);vertical-align:top}tr:last-child td{border-bottom:0}
+td .in{height:34px}.cb{width:16px;height:16px;border:1px solid var(--line3);border-radius:4px;display:inline-block;vertical-align:middle}.cb.on{background:var(--strong);border-color:var(--strong)}
+.sel{height:34px;border:1px solid var(--line2);border-radius:6px;padding:0 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:92px}
+.toolbar{display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.tb{height:32px;border:1px solid var(--line2);border-radius:6px;padding:0 12px;display:flex;align-items:center;font-weight:500;font-size:13px}
+.steps{display:flex;align-items:center;gap:12px;padding:18px 24px;border-bottom:1px solid var(--line)}
+.st{display:flex;gap:10px;align-items:center}.dot{width:26px;height:26px;border-radius:50%;border:1px solid var(--line3);display:grid;place-items:center;font-size:12px}
+.dot.on{background:var(--strong);color:var(--on);border-color:var(--strong)}.ln{flex:1;height:1px;background:var(--line2)}
+.svc{border:1px solid var(--line);border-radius:8px;margin-bottom:10px}.svc summary{list-style:none;display:flex;gap:10px;align-items:center;padding:12px 16px;font-weight:500}
+.svc .body{padding:4px 16px 16px;border-top:1px solid var(--line)}
+.pager{display:flex;justify-content:space-between;align-items:center;padding:14px 24px;border-top:1px solid var(--line);color:var(--fg2);font-size:13px}
+.screen{display:none}.screen.show{display:block}
+</style></head>
+<body>
+<div class="top"><div class="logo" style="width:200px"><b>ikit</b><small>Infrastructure console</small></div>
+<div class="org"><div class="av">A</div><div><div style="font-weight:500">acme</div><div style="font-size:12px;color:var(--fg2)">1 org · switch</div></div></div></div>
+<div class="shell"><nav class="side">
+<a>Home</a><div class="h">Operate</div><a>Operations</a><a>Runbooks</a><a>Timeline</a>
+<div class="h">Build</div><a>Environments</a><a id="nav-wl">Workloads</a><a>Services</a><a>Targets</a><a id="nav-st">Stacks</a>
+<div class="h">Run</div><a>Activity</a><a>Backups</a><a>Scripts</a></nav>
+<main>
+
+<!-- A: Launch a stack, every question, grouped; no 12-field limit -->
+<section class="screen" id="launch">
+<div class="crumb">Stacks › <b>shop-1-4</b></div>
+<h1>Launch shop-1-4</h1><p class="sub">Saved from dev-wl-acme-00001 · 9 services, every one pinned</p>
+<div class="grid"><div class="card">
+ <div class="sec"><div class="row2">
+  <div><label>Org</label><div class="in">acme</div></div><div><label>Environment</label><div class="in">prod</div></div>
+  <div style="grid-column:1/3"><label>Server for app</label><div class="in">Automatic</div><div class="help">Runs web, api, worker, postgres, redis.</div></div></div></div>
+ <div class="sec"><h3>Domains <span class="count">2</span></h3><p class="d">One per route the workload had. Answer one and ikit suggests the rest.</p>
+  <div class="row2"><div><label>Domain for web</label><div class="in done">shop.acme.com</div><div class="help">Was <span class="chip">dev-ui.acme.io</span></div></div>
+  <div><label>Domain for api</label><div class="in ph">api.acme.com</div><div class="help">Suggested from the first · was <span class="chip">dev-api.acme.io</span></div></div></div></div>
+ <div class="sec"><h3>Values <span class="count">3</span></h3><p class="d">What a person supplies. Last env's value is only a hint; nothing is copied.</p>
+  <div class="row2"><div><label>api GW_URL</label><div class="in ph">e.g. https://gw.dev.acme.io</div><div class="help">Used by <span class="chip">api.GW_URL</span></div></div>
+  <div><label>web TENANT</label><div class="in done">acme_prod</div><div class="help">Used by <span class="chip">web.TENANT</span></div></div>
+  <div><label>worker REGION</label><div class="in ph">e.g. ap-south-1</div><div class="help">Used by <span class="chip">worker.REGION</span></div></div></div></div>
+ <div class="sec"><h3>Secrets <span class="count">4</span></h3><p class="d">Kept in the org's secret store. Ones another env of this org already holds are filled in.</p>
+  <div class="row2"><div><label>SMTP password <span class="tag scope">Every env of the org</span></label><div class="in">••••••••••••</div><div class="help ok">✓ Reused from qa · asked once for <span class="chip">web.SMTP_PASS</span><span class="chip">mail.MAIL_PASSWORD</span><span class="chip">api.SMTP_PASS</span></div></div>
+  <div><label>Gateway key</label><div class="in ph"></div><div class="help">Used by <span class="chip">api.GW_KEY</span></div></div>
+  <div><label>api STRIPE_KEY</label><div class="in ph"></div><div class="help">Used by <span class="chip">api.STRIPE_KEY</span></div></div>
+  <div><label>worker S3_SECRET</label><div class="in ph"></div><div class="help">Used by <span class="chip">worker.S3_SECRET</span></div></div></div></div>
+</div>
+<div class="card sum"><div class="sec"><h3 style="font-size:16px;margin-bottom:12px">Summary</h3>
+ <dl style="margin:0"><dt>Stack</dt><dd>shop-1-4</dd><dt>Environment</dt><dd>prod</dd><dt>Questions</dt><dd>4 of 9 answered</dd></dl>
+ <div class="bar"><i></i></div><div style="font-size:12px;color:var(--fg2)">5 left: 1 domain, 2 values, 2 secrets</div></div>
+ <div class="sec"><div class="btns"><div class="btn">Check</div><div class="btn p dis">Launch</div></div>
+ <p style="font-size:12px;color:var(--fg2);margin:10px 0 0">Launch unlocks once every question has an answer. Check shows what would change.</p></div></div>
+</div></section>
+
+<!-- B: Save as stack → Stack questions step -->
+<section class="screen" id="save">
+<div class="crumb">Workloads › dev-wl-acme-00001 › <b>Save as stack</b></div>
+<h1>Save as stack</h1><p class="sub">Every service pinned to the version it runs now. Check the questions it will ask where it launches.</p>
+<div class="card">
+ <div class="steps"><div class="st"><div class="dot" style="color:var(--ok)">✓</div><div><b>Name</b><div style="font-size:12px;color:var(--fg2)">shop-1-4</div></div></div><div class="ln"></div>
+ <div class="st"><div class="dot on">2</div><div><b>Questions</b><div style="font-size:12px;color:var(--fg2)">6 found</div></div></div><div class="ln"></div>
+ <div class="st"><div class="dot">3</div><div><b>Review</b><div style="font-size:12px;color:var(--fg2)">files to write</div></div></div></div>
+ <div class="toolbar"><div class="tb">Merge selected</div><div class="tb">Split</div><span style="color:var(--fg2);font-size:13px">2 selected</span><span style="flex:1"></span><span style="color:var(--fg2);font-size:13px">Changes here also go into the registry as <code>ask_key</code> / <code>ask_scope</code>, so the next save asks the same.</span></div>
+ <table><thead><tr><th style="width:36px"></th><th>Question</th><th style="width:96px">Kind</th><th>Asked for</th><th style="width:150px">Asked</th><th>Hint</th></tr></thead><tbody>
+ <tr><td><span class="cb"></span></td><td><div class="in">Domain for web</div></td><td><span class="tag">Domain</span></td><td><span class="chip">route web</span></td><td><div class="sel">Per env <span>▾</span></div></td><td class="mono" style="color:var(--fg2)">dev-ui.acme.io</td></tr>
+ <tr><td><span class="cb"></span></td><td><div class="in">Domain for api</div></td><td><span class="tag">Domain</span></td><td><span class="chip">route api</span></td><td><div class="sel">Per env <span>▾</span></div></td><td class="mono" style="color:var(--fg2)">dev-api.acme.io</td></tr>
+ <tr><td><span class="cb"></span></td><td><div class="in">api GW_URL</div></td><td><span class="tag">Value</span></td><td><span class="chip">api.GW_URL</span></td><td><div class="sel">Per env <span>▾</span></div></td><td class="mono" style="color:var(--fg2)">https://gw.dev.acme.io</td></tr>
+ <tr><td><span class="cb on"></span></td><td><div class="in">SMTP password</div></td><td><span class="tag secret">Secret</span></td><td><span class="chip">web.SMTP_PASS</span> <span class="chip">mail.MAIL_PASSWORD</span></td><td><div class="sel">Once per org <span>▾</span></div></td><td style="color:var(--fg3)">—</td></tr>
+ <tr><td><span class="cb on"></span></td><td><div class="in">api SMTP_PASS</div></td><td><span class="tag secret">Secret</span></td><td><span class="chip">api.SMTP_PASS</span></td><td><div class="sel">Per env <span>▾</span></div></td><td style="color:var(--fg3)">—</td></tr>
+ <tr><td><span class="cb"></span></td><td><div class="in">Gateway key</div></td><td><span class="tag secret">Secret</span></td><td><span class="chip">api.GW_KEY</span></td><td><div class="sel">Per env <span>▾</span></div></td><td style="color:var(--fg3)">—</td></tr>
+ </tbody></table>
+ <div class="sec"><div class="note"><span class="warn">⚠</span><div><b>Not in the stack (2)</b><div style="color:var(--fg2)">route <code>shop.acme.io/legacy</code>: strips its path, a stack's path routes pass it on · <code>worker-2</code>: a second copy of worker, stacks run each service once</div></div></div></div>
+ <div class="pager"><span>6 questions · nothing secret is written to the stack</span><div class="btns" style="width:260px"><div class="btn">Back</div><div class="btn p">Review files</div></div></div>
+</div></section>
+
+<!-- C: Create a workload: values grouped by service, paged; no 16-value refusal -->
+<section class="screen" id="create">
+<div class="crumb">Workloads › <b>Create a workload</b></div>
+<h1>Create a workload</h1><p class="sub">Choose where it runs and which services it has. You'll only be asked for the values those services need.</p>
+<div class="card">
+ <div class="steps"><div class="st"><div class="dot" style="color:var(--ok)">✓</div><div><b>Where</b><div style="font-size:12px;color:var(--fg2)">dev · vm-1</div></div></div><div class="ln"></div>
+ <div class="st"><div class="dot" style="color:var(--ok)">✓</div><div><b>What</b><div style="font-size:12px;color:var(--fg2)">9 picked</div></div></div><div class="ln"></div>
+ <div class="st"><div class="dot on">3</div><div><b>Values</b><div style="font-size:12px;color:var(--fg2)">22 needed · 8 done</div></div></div></div>
+ <div class="sec"><p class="d" style="margin-bottom:12px">Grouped by service. A value several services share is asked once, under the first.</p>
+ <details class="svc" open><summary><span class="ok">●</span> authrs <span class="count">5</span><span style="flex:1"></span><span style="color:var(--fg2);font-weight:400;font-size:13px">3 of 5</span></summary><div class="body"><div class="row2" style="margin-top:12px">
+  <div><label>SMTP_PASS <span class="tag secret">Secret</span></label><div class="in">••••••••</div><div class="help">Also used by <span class="chip">message-flow</span><span class="chip">common-services</span></div></div>
+  <div><label>TENANT</label><div class="in done">acme</div></div>
+  <div><label>FRONTEND_URL</label><div class="in ph">filled from the web route</div><div class="help">ikit sets this</div></div>
+  <div><label>KV_STORE_ENCRYPTION_KEY <span class="tag secret">Secret</span></label><div class="in ph"></div></div></div></div></details>
+ <details class="svc"><summary><span style="color:var(--fg3)">○</span> dwigital-shell <span class="count">8</span><span style="flex:1"></span><span style="color:var(--fg2);font-weight:400;font-size:13px">0 of 8</span></summary></details>
+ <details class="svc"><summary><span style="color:var(--fg3)">○</span> service-kit <span class="count">8</span><span style="flex:1"></span><span style="color:var(--fg2);font-weight:400;font-size:13px">0 of 8</span></summary></details>
+ <details class="svc"><summary><span class="ok">●</span> decision-hub, launchpad, workflow-engine <span class="count">6</span><span style="flex:1"></span><span style="color:var(--fg2);font-weight:400;font-size:13px">5 of 6</span></summary></details>
+ </div>
+ <div class="pager"><span>Leave a value empty to set it later on the workload; required ones block Apply, not Create.</span><div class="btns" style="width:260px"><div class="btn">Back</div><div class="btn p">Create workload</div></div></div>
+</div></section>
+
+</main></div>
+<script>
+const [screen,theme]=(location.hash.slice(1)||'launch').split(',');
+document.getElementById(screen).classList.add('show');
+if(theme==='dark')document.documentElement.classList.add('dark');
+document.getElementById(screen==='launch'?'nav-st':'nav-wl').classList.add('on');
+</script>
+</body></html>

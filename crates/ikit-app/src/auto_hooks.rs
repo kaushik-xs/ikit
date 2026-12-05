@@ -202,6 +202,8 @@ mod tests {
             description: None,
             generate: None,
             ask: None,
+            ask_key: None,
+            ask_scope: None,
         }
     }
 

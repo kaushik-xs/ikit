@@ -117,6 +117,14 @@ pub struct EnvVar {
     /// applies until someone answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<String>,
+    /// In a saved stack: the question's name, shared by every var that takes the same answer
+    /// (e.g. `smtp_pass` on each service's SMTP password), so it's asked once. Default:
+    /// `<service>_<var>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_key: Option<String>,
+    /// In a saved stack: asked once per org, or per env (the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_scope: Option<crate::recipe::AskScope>,
 }
 
 string_enum! {

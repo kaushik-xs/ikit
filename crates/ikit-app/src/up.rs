@@ -102,6 +102,9 @@ pub struct UpQuestion {
     pub prompt: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    /// A hint only, never the answer: e.g. what the env the stack was saved from had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
 }
@@ -399,6 +402,7 @@ impl App {
                 kind: UpQuestionKind::Target,
                 prompt: format!("VM for the {role} services"),
                 suggestion,
+                example: None,
                 options: targets,
             }));
         }
@@ -423,6 +427,7 @@ impl App {
                 },
                 prompt: ask.prompt.clone(),
                 suggestion: self.up_suggest(recipe, a, &ask.name)?,
+                example: ask.example.clone(),
                 options: Vec::new(),
             }));
         }
@@ -435,6 +440,7 @@ impl App {
                     kind: UpQuestionKind::Login,
                     prompt: format!("Login for {host} (private images)"),
                     suggestion: None,
+                    example: None,
                     options: Vec::new(),
                 }));
             }
@@ -445,6 +451,7 @@ impl App {
                 kind: UpQuestionKind::Aws,
                 prompt: "AWS profile for buckets and queues".into(),
                 suggestion: None,
+                example: None,
                 options: crate::aws_shared::names(),
             }));
         }
@@ -461,6 +468,7 @@ impl App {
                         kind: UpQuestionKind::Text,
                         prompt: "Email for HTTPS certificates (expiry notices)".into(),
                         suggestion: None,
+                        example: None,
                         options: Vec::new(),
                     }));
                 }

@@ -48,6 +48,9 @@ struct AskHead {
     scope: Option<String>,
     #[serde(default)]
     reuse: Vec<String>,
+    /// A hint only (e.g. the value the stack was saved from), shown as the placeholder.
+    #[serde(default)]
+    example: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -203,7 +206,7 @@ impl Stack {
                 },
                 label: a.prompt.clone(),
                 help: help.join(" "),
-                placeholder: a.default.clone().unwrap_or_default(),
+                placeholder: a.default.clone().or(a.example.clone()).unwrap_or_default(),
             }
         };
         out.extend(

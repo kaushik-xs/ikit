@@ -839,6 +839,8 @@ mod tests {
                 secret: true,
                 generate: Some(ikit_core::Generate::Hex32),
                 ask: None,
+                ask_key: None,
+                ask_scope: None,
                 ..Default::default()
             }],
             ..Default::default()
