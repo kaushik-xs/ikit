@@ -320,6 +320,18 @@ fn version(ctx: &Ctx) -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let result = run().await;
+    // Another run holds the workload's lock: exit 3, so scripts can wait and retry.
+    if let Err(e) = &result
+        && matches!(e.downcast_ref::<ikit_app::AppError>(), Some(ikit_app::AppError::Locked(_)))
+    {
+        eprintln!("Error: {e}");
+        std::process::exit(3);
+    }
+    result
+}
+
+async fn run() -> anyhow::Result<()> {
     // Exit quietly when stdout is closed early (e.g. `ikit registry export | head`)
     // instead of panicking on a broken pipe.
     #[cfg(unix)]

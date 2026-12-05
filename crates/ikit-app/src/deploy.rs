@@ -56,6 +56,10 @@ pub struct DeployPlan {
     /// Things that won't stop the apply but likely need attention.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Another run (an apply or destroy) holds the lock: the target is changing, so this
+    /// plan may be out of date the moment it finishes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked_by: Option<String>,
     #[serde(skip)]
     pub rendered: Rendered,
 }
@@ -87,6 +91,9 @@ pub struct ContainerStatus {
     /// Compose's hash of the service config the container was created from.
     #[serde(skip)]
     pub config_hash: String,
+    /// The container's name, for `docker inspect`.
+    #[serde(skip)]
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -327,6 +334,8 @@ pub(crate) fn parse_ps(stdout: &str) -> Vec<ContainerStatus> {
         status: String,
         #[serde(default)]
         publishers: Option<Vec<Publisher>>,
+        #[serde(default)]
+        name: String,
     }
     let trimmed = stdout.trim();
     let rows: Vec<Ps> = if trimmed.starts_with('[') {
@@ -358,6 +367,7 @@ pub(crate) fn parse_ps(stdout: &str) -> Vec<ContainerStatus> {
                 .find_map(|l| l.strip_prefix("com.docker.compose.config-hash="))
                 .unwrap_or_default()
                 .to_owned(),
+            name: r.name,
             service: r.service,
             image: r.image,
             state: r.state,
@@ -394,6 +404,23 @@ impl App {
         let mut all = args.to_vec();
         all.push(script.to_owned());
         Ok(self.exec.run("ssh", &all, stdin, timeout).await?)
+    }
+
+    /// `docker <args>` on the target: here, or over ssh.
+    pub(crate) async fn docker(&self, place: &Place, args: &[&str]) -> Result<ExecOutput> {
+        match place {
+            Place::Local(_) => {
+                let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+                Ok(self.exec.run("docker", &args, None, QUICK).await?)
+            }
+            Place::Ssh { args: ssh, .. } => {
+                let script = std::iter::once("docker".to_owned())
+                    .chain(args.iter().map(|a| sh_word(a)))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.ssh(ssh, &script, None, QUICK).await
+            }
+        }
     }
 
     pub(crate) async fn read_file(&self, place: &Place, name: &str) -> Result<Option<String>> {
@@ -747,6 +774,7 @@ impl App {
             resources,
             identities,
             warnings,
+            locked_by: self.lock_holder(&wl).await?,
             rendered,
         })
     }
@@ -881,10 +909,18 @@ impl App {
                 Some(other) => by = other,
             }
         }
-        Err(AppError::Invalid(format!(
+        Err(AppError::Locked(format!(
             "{} is locked by another run ({by}); try again when it finishes",
             wl.name
         )))
+    }
+
+    /// Who holds `wl`'s lock, unless that run was killed (its process is gone).
+    pub async fn lock_holder(&self, wl: &Workload) -> Result<Option<String>> {
+        let by = self.store.workloads().lock_holder(wl.id).await?;
+        Ok(by.filter(|by| {
+            org_remote_path(&self.org).is_some() || holder_pid(by).is_none_or(process_alive)
+        }))
     }
 
     /// Applies `expected` (from [`App::deploy_plan`]). Refused if the plan changed since.
@@ -1447,6 +1483,8 @@ mod tests {
         let dead = format!("cli:me (pid {})", i32::MAX);
         let mine = format!("cli:me (pid {})", std::process::id());
         app.lock(&wl, &dead).await.unwrap();
+        // A killed run's lock doesn't count as a run in progress.
+        assert_eq!(app.lock_holder(&wl).await.unwrap(), None);
         // Shared state: the process may be on another machine.
         let remote = app.org.dir.join("remote.yaml");
         std::fs::write(&remote, "").unwrap();
@@ -1455,7 +1493,8 @@ mod tests {
         app.lock(&wl, &mine).await.unwrap();
         // A live one keeps it, and the workload can't be removed under it.
         let err = app.lock(&wl, &dead).await.unwrap_err();
-        assert!(err.to_string().contains("locked by another run"), "{err}");
+        assert!(matches!(err, AppError::Locked(_)), "{err}");
+        assert_eq!(app.lock_holder(&wl).await.unwrap(), Some(mine.clone()));
         let err = app
             .workload_remove(&wl.name, Default::default())
             .await

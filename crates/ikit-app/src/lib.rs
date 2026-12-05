@@ -251,6 +251,9 @@ pub enum AppError {
     InUse { what: String, by: Vec<String> },
     #[error("{0}")]
     Invalid(String),
+    /// Another run holds the workload's lock (the CLI exits 3).
+    #[error("{0}")]
+    Locked(String),
     #[error("no workload selected: pass --wl <name> or run `ikit wl use <name>`")]
     NoWorkloadSelected,
     #[error(

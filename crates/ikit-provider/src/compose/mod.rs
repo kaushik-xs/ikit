@@ -1,7 +1,7 @@
 mod diff;
 mod render;
 
-pub use diff::{Change, EnvChange, EnvChangeKind, Plan, diff};
+pub use diff::{Change, EnvChange, EnvChangeKind, FieldChange, FieldKind, Plan, diff};
 pub use render::{
     LinkedWorkload, RenderError, Rendered, ResourceValues, ServiceInput, WorkloadInput, ZT_SIDECAR,
     ZT_SIDECAR_IMAGE, ZtSidecar, browser_url, image_registry, link_network_name, render,

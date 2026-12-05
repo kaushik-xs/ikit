@@ -24,7 +24,59 @@ pub enum Change {
         details: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         env: Vec<EnvChange>,
+        /// Every compose field that differs, env vars one by one; secret values never.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<FieldChange>,
+        /// The service's compose YAML on the target now and after the apply (the plain
+        /// compose file only: secrets live in another file).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        before: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        after: String,
     },
+}
+
+/// One compose field of a service that the apply changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FieldChange {
+    /// e.g. `cap_drop`, `deploy.resources.limits` or `env LOG_LEVEL`.
+    pub field: String,
+    /// What it is now, compact; `—` when unset, `(secret)` for a secret.
+    pub from: String,
+    pub to: String,
+    pub kind: FieldKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldKind {
+    Image,
+    Env,
+    Security,
+    Resources,
+    Network,
+    Storage,
+    Runtime,
+    Metadata,
+}
+
+impl FieldKind {
+    /// The kind of a compose service key.
+    pub fn of(field: &str) -> Self {
+        match field {
+            "image" | "build" | "platform" | "pull_policy" => Self::Image,
+            "environment" | "env_file" => Self::Env,
+            "user" | "read_only" | "tmpfs" | "cap_add" | "cap_drop" | "security_opt"
+            | "privileged" | "userns_mode" | "group_add" | "devices" | "sysctls" => Self::Security,
+            "deploy" | "pids_limit" | "mem_limit" | "memswap_limit" | "cpus" | "cpu_shares"
+            | "ulimits" | "shm_size" | "oom_score_adj" => Self::Resources,
+            "ports" | "expose" | "networks" | "network_mode" | "extra_hosts" | "dns"
+            | "hostname" | "links" => Self::Network,
+            "volumes" | "volumes_from" | "working_dir" => Self::Storage,
+            "labels" | "container_name" | "profiles" => Self::Metadata,
+            _ => Self::Runtime,
+        }
+    }
 }
 
 /// How one env var of a service differs from what was last applied.
@@ -183,27 +235,71 @@ fn service_details(old: &Value, new: &Value, env: &[EnvChange]) -> Vec<String> {
         out.push(format!("secret env changed: {}", secrets.join(", ")));
     }
 
-    for field in [
-        "command",
-        "network_mode",
-        "networks",
-        "cap_add",
-        "devices",
-        "ports",
-        "volumes",
-        "healthcheck",
-        "depends_on",
-        "deploy",
-    ] {
-        if old.get(field) != new.get(field) {
-            out.push(format!(
-                "{field} {} → {}",
-                compact(old.get(field)),
-                compact(new.get(field))
-            ));
-        }
+    for f in field_changes(old, new) {
+        out.push(format!("{} {} → {}", f.field, f.from, f.to));
     }
     out
+}
+
+/// Every key of the service (but `image` and `environment`, which have their own lines)
+/// whose value differs, in key order.
+fn field_changes(old: &Value, new: &Value) -> Vec<FieldChange> {
+    let keys = |v: &Value| -> BTreeSet<String> {
+        v.as_mapping()
+            .map(|m| m.keys().filter_map(|k| k.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    };
+    let shown = |v: Option<&Value>| match v {
+        None | Some(Value::Null) => "—".to_owned(),
+        Some(v) => compact(Some(v)),
+    };
+    let mut all = keys(old);
+    all.extend(keys(new));
+    all.into_iter()
+        .filter(|k| k != "image" && k != "environment")
+        .filter(|k| old.get(k) != new.get(k))
+        .map(|k| FieldChange {
+            from: shown(old.get(&k)),
+            to: shown(new.get(&k)),
+            kind: FieldKind::of(&k),
+            field: k,
+        })
+        .collect()
+}
+
+/// All of a service's field changes: image, env vars, then the other keys.
+fn all_fields(old: &Value, new: &Value, env: &[EnvChange]) -> Vec<FieldChange> {
+    let mut out = Vec::new();
+    if old.get("image") != new.get("image") {
+        out.push(FieldChange {
+            field: "image".into(),
+            from: compact(old.get("image")),
+            to: compact(new.get("image")),
+            kind: FieldKind::Image,
+        });
+    }
+    for e in env {
+        let v = |x: &Option<String>| match (e.secret, x) {
+            (true, _) => "(secret)".to_owned(),
+            (false, Some(x)) => x.clone(),
+            (false, None) => "—".to_owned(),
+        };
+        out.push(FieldChange {
+            field: format!("env {}", e.name),
+            from: if e.change == EnvChangeKind::Added { "—".into() } else { v(&e.from) },
+            to: if e.change == EnvChangeKind::Removed { "—".into() } else { v(&e.to) },
+            kind: FieldKind::Env,
+        });
+    }
+    out.extend(field_changes(old, new));
+    out
+}
+
+/// One service as compose YAML (`<name>:` and its body), for showing side by side.
+fn service_yaml(name: &str, v: &Value) -> String {
+    let mut m = serde_yaml_ng::Mapping::new();
+    m.insert(Value::String(name.to_owned()), v.clone());
+    serde_yaml_ng::to_string(&m).unwrap_or_default()
 }
 
 /// Diffs `desired` against the files last applied (`None` when nothing was applied).
@@ -245,7 +341,10 @@ pub fn diff(
                     changes.push(Change::Update {
                         service: name.clone(),
                         details,
+                        fields: all_fields(prev, svc, &env),
                         env,
+                        before: service_yaml(name, prev),
+                        after: service_yaml(name, svc),
                     });
                 }
             }
@@ -361,5 +460,33 @@ mod tests {
                 service: "orders-api".into()
             }]
         );
+    }
+
+    #[test]
+    fn every_field_is_compared_and_classified() {
+        let before = render(&sample()).unwrap();
+        let old: Value = serde_yaml_ng::from_str(&before.compose).unwrap();
+        let mut doc = old.clone();
+        let api = doc["services"]["orders-api"].as_mapping_mut().unwrap();
+        api.insert("shm_size".into(), "256m".into());
+        api.insert("cap_drop".into(), serde_yaml_ng::from_str("[ALL]").unwrap());
+        api.insert("labels".into(), serde_yaml_ng::from_str("{x: y}").unwrap());
+        let after = Rendered {
+            compose: serde_yaml_ng::to_string(&doc).unwrap(),
+            ..before.clone()
+        };
+        let plan = diff(Some((&before.compose, &before.secrets)), &after).unwrap();
+        let Some(Change::Update { fields, before: b, after: a, .. }) =
+            plan.changes.iter().find(|c| c.service() == "orders-api")
+        else {
+            panic!("{plan:?}")
+        };
+        let kind = |f: &str| fields.iter().find(|x| x.field == f).map(|x| x.kind);
+        assert_eq!(kind("shm_size"), Some(FieldKind::Resources));
+        assert_eq!(kind("cap_drop"), Some(FieldKind::Security));
+        assert_eq!(kind("labels"), Some(FieldKind::Metadata));
+        let shm = fields.iter().find(|x| x.field == "shm_size").unwrap();
+        assert_eq!((shm.from.as_str(), shm.to.as_str()), ("—", "\"256m\""));
+        assert!(b.starts_with("orders-api:") && a.contains("shm_size: 256m"), "{a}");
     }
 }

@@ -75,8 +75,8 @@ ikit wl show
 
 ikit registry login ghcr.io --username octocat     # token from a prompt or IKIT_REGISTRY_PASSWORD
 ikit render                                        # the compose file (secret values not shown)
-ikit plan                                          # what apply would change on the target
-ikit apply                                         # docker compose up --wait, locally or over SSH
+ikit plan                                          # every compose field apply would change; exits 3 while another run holds the lock
+ikit apply                                         # docker compose up --wait, locally or over SSH; exits 3 when locked
 ikit status
 ikit status --drift [--all]                        # containers vs the applied files; exits 2 on drift
 ikit apply --force                                 # re-apply with no plan changes (repairs drift)
@@ -410,8 +410,12 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
 `ikit status --drift` compares what runs on the target with the files last applied there:
 missing, stopped and unhealthy containers, containers created from a different config (Compose's
 `config-hash` label against `docker compose config --hash`), and extra containers in the project.
-Definition changes that were never applied are counted separately (`ikit plan` shows them). It
-exits 2 on drift, so cron or CI can alert; `ikit apply --force` recreates the containers.
+For a modified container it names the fields that differ (image, user, read-only root,
+capabilities, security options, pids limit, restart policy, plain env), as in ikit and as
+running; secret values never show. Definition changes that were never applied are counted
+separately (`ikit plan` shows them, every field with its kind, and the service's compose before
+and after in its JSON). It exits 2 on drift, so cron or CI can alert; `ikit apply --force`
+recreates the containers.
 
 ### Hooks
 

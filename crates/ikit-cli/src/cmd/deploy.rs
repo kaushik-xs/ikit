@@ -75,6 +75,14 @@ pub async fn open(ctx: &Ctx, bind: Option<&str>, status: bool) -> anyhow::Result
 pub async fn plan(ctx: &Ctx) -> anyhow::Result<()> {
     let (app, wl) = workload(ctx).await?;
     let plan = app.deploy_plan(&wl).await?;
+    if let Some(by) = &plan.locked_by {
+        // The target is changing under another run: a plan now could say "up to date".
+        if ctx.output == Output::Json {
+            print_json(&plan)?;
+        }
+        eprintln!("{wl} is being changed by another run ({by}); plan again when it finishes.");
+        std::process::exit(3);
+    }
     if ctx.output == Output::Json {
         return print_json(&plan);
     }
@@ -202,6 +210,13 @@ fn print_drift(r: &DriftReport) {
             i.kind.to_string(),
             i.detail.clone(),
         ]);
+        for f in &i.fields {
+            t.add_row(vec![
+                String::new(),
+                String::new(),
+                format!("{}: ikit {} · running {}", f.field, f.from, f.to),
+            ]);
+        }
     }
     println!("{t}");
     println!("`ikit apply --force` recreates the containers from the applied files.");
