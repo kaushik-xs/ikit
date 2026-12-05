@@ -1345,10 +1345,15 @@ pub fn resolve_instances(
                 .map(|(d, _)| d)
                 .filter(|d| !provided.contains(d)),
         );
-        let needs: Vec<Json> = spec_vars(&v)
-            .iter()
+        let vars: Vec<Json> = spec_vars(&v)
+            .into_iter()
             .filter(|x| x["needed"] == true)
-            .map(|x| json!({ "service": i.name, "key": x["key"], "secret": x["secret"], "description": x["description"], "id": format!("{}.{}", i.name, st(&x["key"])) }))
+            .collect();
+        // `first` and `count`: the screen heads each service's values with its name.
+        let needs: Vec<Json> = vars
+            .iter()
+            .enumerate()
+            .map(|(n, x)| json!({ "service": i.name, "key": x["key"], "secret": x["secret"], "description": x["description"], "id": format!("{}.{}", i.name, st(&x["key"])), "first": n == 0, "count": vars.len() }))
             .collect();
         let shown = e["display_name"]
             .as_str()
@@ -1581,8 +1586,9 @@ pub async fn getting_started(org: &str) -> Json {
     })
 }
 
-/// Most values Create workload asks for at once (state keys v0…v15 in its screen).
-pub const MAX_NEEDS: usize = 16;
+/// Most values Create workload and Add services ask for at once (state keys v0…v63 in their
+/// screens; state keys are top-level only).
+pub const MAX_NEEDS: usize = 64;
 
 /// The services picked and everything they depend on (`depends_on`, followed through),
 /// data first, then platform, then app, and the values they need, in the order the

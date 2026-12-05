@@ -4,7 +4,7 @@
 #     which answers with this page's address for them.
 #  2. (`chosen` set) Values and Review, asked for only the services picked and what they
 #     depend on; Create posts to /api/workloads.
-# Values go in fixed state keys v0…v15 (state keys are top-level only); `needs[i]` says
+# Values go in fixed state keys v0…v63 (state keys are top-level only); `needs[i]` says
 # which service and variable slot i is for, and the server reads them in the same order.
 # The name is a template `ikit wl create --name` fills in: nameVars [{ key, about, value }]
 # lists its placeholders, and the preview fills them from the picks, prefix and nextNnn
@@ -50,6 +50,54 @@ state:
   v13: ''
   v14: ''
   v15: ''
+  v16: ''
+  v17: ''
+  v18: ''
+  v19: ''
+  v20: ''
+  v21: ''
+  v22: ''
+  v23: ''
+  v24: ''
+  v25: ''
+  v26: ''
+  v27: ''
+  v28: ''
+  v29: ''
+  v30: ''
+  v31: ''
+  v32: ''
+  v33: ''
+  v34: ''
+  v35: ''
+  v36: ''
+  v37: ''
+  v38: ''
+  v39: ''
+  v40: ''
+  v41: ''
+  v42: ''
+  v43: ''
+  v44: ''
+  v45: ''
+  v46: ''
+  v47: ''
+  v48: ''
+  v49: ''
+  v50: ''
+  v51: ''
+  v52: ''
+  v53: ''
+  v54: ''
+  v55: ''
+  v56: ''
+  v57: ''
+  v58: ''
+  v59: ''
+  v60: ''
+  v61: ''
+  v62: ''
+  v63: ''
   # The Access step (part 2): logins for up to three private registries, and where the
   # env's buckets and queues go (setup.rs). Asked only for what's missing.
   lu0: ''
@@ -136,9 +184,17 @@ fragments:
     type: if
     props: { when: "{{ needs.length > i }}" }
     children:
+      - type: if
+        props: { when: "{{ needs[i].first }}" }
+        children:
+          - type: element
+            style: { display: flex, gap: 8, align-items: baseline, border-top: "1px solid var(--k-line)", padding-top: 12, margin-top: 4 }
+            children:
+              - { type: text, props: { tag: b, value: "{{ needs[i].service }}" } }
+              - { type: text, props: { tag: span, value: "{{ needs[i].count + (needs[i].count == 1 ? ' value' : ' values') }}" }, attrs: { class: mut }, style: { font-size: 12 } }
       - type: ui-field
         props:
-          label: "{{ needs[i].service + ' · ' + needs[i].key + (needs[i].secret ? ' (secret)' : '') }}"
+          label: "{{ needs[i].key + (needs[i].secret ? ' (secret)' : '') }}"
           description: "{{ needs[i].description == '' ? (needs[i].secret ? 'Kept in the encrypted org secrets file, never shown again.' : 'Required by the service.') : needs[i].description }}"
         children:
           - type: ui-input
@@ -259,7 +315,7 @@ root:
                     finish:
                       - action: submit
                         endpoint: /api/workloads
-                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", instances: "{{ instancesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", logins: [ { user: "{{ lu0 }}", token: "{{ lp0 }}" }, { user: "{{ lu1 }}", token: "{{ lp1 }}" }, { user: "{{ lu2 }}", token: "{{ lp2 }}" } ], public: "{{ lPublic }}", openMode: "{{ openMode }}", openBind: "{{ openBind }}", backends: { mode: "{{ bMode }}", s3: "{{ bS3 }}", sqs: "{{ bSqs }}", awsProfile: "{{ awsProfile }}", region: "{{ region }}", s3Endpoint: "{{ s3Endpoint }}", sqsEndpoint: "{{ sqsEndpoint }}", accessKey: "{{ accessKey }}", secretKey: "{{ secretKey }}" } }
+                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", instances: "{{ instancesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", v16: "{{ v16 }}", v17: "{{ v17 }}", v18: "{{ v18 }}", v19: "{{ v19 }}", v20: "{{ v20 }}", v21: "{{ v21 }}", v22: "{{ v22 }}", v23: "{{ v23 }}", v24: "{{ v24 }}", v25: "{{ v25 }}", v26: "{{ v26 }}", v27: "{{ v27 }}", v28: "{{ v28 }}", v29: "{{ v29 }}", v30: "{{ v30 }}", v31: "{{ v31 }}", v32: "{{ v32 }}", v33: "{{ v33 }}", v34: "{{ v34 }}", v35: "{{ v35 }}", v36: "{{ v36 }}", v37: "{{ v37 }}", v38: "{{ v38 }}", v39: "{{ v39 }}", v40: "{{ v40 }}", v41: "{{ v41 }}", v42: "{{ v42 }}", v43: "{{ v43 }}", v44: "{{ v44 }}", v45: "{{ v45 }}", v46: "{{ v46 }}", v47: "{{ v47 }}", v48: "{{ v48 }}", v49: "{{ v49 }}", v50: "{{ v50 }}", v51: "{{ v51 }}", v52: "{{ v52 }}", v53: "{{ v53 }}", v54: "{{ v54 }}", v55: "{{ v55 }}", v56: "{{ v56 }}", v57: "{{ v57 }}", v58: "{{ v58 }}", v59: "{{ v59 }}", v60: "{{ v60 }}", v61: "{{ v61 }}", v62: "{{ v62 }}", v63: "{{ v63 }}", logins: [ { user: "{{ lu0 }}", token: "{{ lp0 }}" }, { user: "{{ lu1 }}", token: "{{ lp1 }}" }, { user: "{{ lu2 }}", token: "{{ lp2 }}" } ], public: "{{ lPublic }}", openMode: "{{ openMode }}", openBind: "{{ openBind }}", backends: { mode: "{{ bMode }}", s3: "{{ bS3 }}", sqs: "{{ bSqs }}", awsProfile: "{{ awsProfile }}", region: "{{ region }}", s3Endpoint: "{{ s3Endpoint }}", sqsEndpoint: "{{ sqsEndpoint }}", accessKey: "{{ accessKey }}", secretKey: "{{ secretKey }}" } }
                         into: resp
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                   children:
@@ -295,6 +351,54 @@ root:
                             - { type: include, props: { name: need-slot, with: { i: 13, slot: v13 } } }
                             - { type: include, props: { name: need-slot, with: { i: 14, slot: v14 } } }
                             - { type: include, props: { name: need-slot, with: { i: 15, slot: v15 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 16, slot: v16 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 17, slot: v17 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 18, slot: v18 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 19, slot: v19 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 20, slot: v20 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 21, slot: v21 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 22, slot: v22 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 23, slot: v23 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 24, slot: v24 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 25, slot: v25 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 26, slot: v26 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 27, slot: v27 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 28, slot: v28 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 29, slot: v29 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 30, slot: v30 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 31, slot: v31 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 32, slot: v32 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 33, slot: v33 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 34, slot: v34 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 35, slot: v35 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 36, slot: v36 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 37, slot: v37 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 38, slot: v38 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 39, slot: v39 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 40, slot: v40 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 41, slot: v41 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 42, slot: v42 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 43, slot: v43 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 44, slot: v44 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 45, slot: v45 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 46, slot: v46 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 47, slot: v47 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 48, slot: v48 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 49, slot: v49 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 50, slot: v50 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 51, slot: v51 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 52, slot: v52 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 53, slot: v53 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 54, slot: v54 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 55, slot: v55 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 56, slot: v56 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 57, slot: v57 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 58, slot: v58 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 59, slot: v59 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 60, slot: v60 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 61, slot: v61 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 62, slot: v62 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 63, slot: v63 } } }
                     - type: ui-step
                       props: { value: access, label: Access, description: "{{ !access.needed ? 'Nothing missing' : 'Logins and buckets' }}", valid: "{{ (openMode != 'network' || openBind != '') && (!access.needed || ((lPublic || ((access.registries.length < 1 || lp0 != '') && (access.registries.length < 2 || lp1 != '') && (access.registries.length < 3 || lp2 != ''))) && (access.apis.length == 0 || bMode == 'aws' || bMode == 'local' || (bMode == 'existing' && (!includes(access.apis, 's3') || bS3 != '') && (!includes(access.apis, 'sqs') || bSqs != '')) || (bMode == 'endpoint' && accessKey != '' && secretKey != '' && (!includes(access.apis, 's3') || s3Endpoint != '') && (!includes(access.apis, 'sqs') || sqsEndpoint != ''))))) }}" }
                       children:

@@ -715,6 +715,8 @@ Save the selected workload as a stack: a folder `ikit up` deploys again, anywher
 - `--replace` Replace a stack already in the folder
 - `--dry-run` Show the stack without writing it
 - `--pin-digests` Pin versions on a moving image tag (`:latest`) to the image's current digest first, so the stack deploys exactly that image (`registry version pin`)
+- `--ask-prompt` Ask a question with this prompt instead: `NAME=TEXT`, NAME as in the recipe's asks (repeatable)
+- `--ask-scope` Ask a question once for every env of the org (`NAME=org`) or per env (`NAME=env`) (repeatable)
 
 ## `ikit sg`
 

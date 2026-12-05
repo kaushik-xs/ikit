@@ -38,6 +38,35 @@ pub struct SavedStack {
 }
 
 impl SavedStack {
+    /// Changes how the question `name` is asked: its prompt and whether it's asked once for
+    /// every env of the org. An unknown name is an error.
+    pub fn edit_ask(
+        &mut self,
+        name: &str,
+        prompt: Option<&str>,
+        scope: Option<AskScope>,
+    ) -> Result<()> {
+        let ask = self
+            .recipe
+            .asks
+            .iter_mut()
+            .find(|a| a.name == name)
+            .ok_or_else(|| AppError::NotFound(format!("question `{name}` in the stack")))?;
+        if let Some(p) = prompt {
+            let p = p.trim();
+            if p.is_empty() || p.len() > 120 || p.contains(|c: char| c.is_control()) {
+                return Err(AppError::Invalid(format!(
+                    "question `{name}`: a prompt is one line of up to 120 characters"
+                )));
+            }
+            ask.prompt = p.to_owned();
+        }
+        if let Some(s) = scope {
+            ask.scope = s;
+        }
+        Ok(())
+    }
+
     /// `(file, text)` of everything the folder holds.
     pub fn files(&self) -> Result<Vec<(String, String)>> {
         let bad = |e: serde_yaml_ng::Error| AppError::Invalid(e.to_string());
@@ -541,6 +570,15 @@ services:
             ("web", "{{ui_domain}}")
         );
         assert_eq!(w.routes[0].port.as_deref(), Some("3000"));
+
+        let mut s = s;
+        s.edit_ask("web_gw_url", Some("Gateway URL"), Some(AskScope::Org))
+            .unwrap();
+        let a = s.recipe.ask("web_gw_url").unwrap();
+        assert_eq!((a.prompt.as_str(), a.scope), ("Gateway URL", AskScope::Org));
+        assert!(s.edit_ask("nope", Some("x"), None).is_err());
+        assert!(s.edit_ask("web_gw_url", Some("two\nlines"), None).is_err());
+        assert!(s.files().unwrap()[0].1.contains("Gateway URL"));
     }
 
     /// The hand-written regere-app stack: every value it asks a person for (not a domain,

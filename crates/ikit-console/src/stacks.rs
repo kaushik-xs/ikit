@@ -19,8 +19,13 @@ use std::path::{Path, PathBuf};
 /// `IKIT_SECRET_<NAME>` variables for `ikit up`.
 pub type SecretEnv = Vec<(String, String)>;
 
-/// How many fields the page can show (`in0`…`in11` in `ui/screens/stack.yaml`).
-pub const SLOTS: usize = 12;
+/// How many fields the page can show (`in0`…`in47` in `ui/screens/stack.yaml`).
+// shortcut: fixed slots (the page's state keys are top-level only); raise SLOTS and the
+// screen's in0…inN together if a stack ever asks more.
+pub const SLOTS: usize = 48;
+
+/// How many questions Save as stack lets you edit (`qp0`/`qs0`… in `stack-save.yaml`).
+pub const QUESTION_SLOTS: usize = 24;
 
 /// The stack with its own guided page.
 const GUIDED: &str = "regere";
@@ -60,6 +65,9 @@ struct WorkloadHead {
     groups: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default)]
     routes: Vec<serde_yaml_ng::Value>,
+    /// `service -> VAR -> value`: which vars read an answer (`{{name}}`).
+    #[serde(default)]
+    env: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +79,7 @@ pub struct Stack {
 }
 
 /// One form field, in slot order.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Field {
     /// `target.<role>`, an ask's name, or `acme_email`.
     pub name: String,
@@ -80,6 +88,73 @@ pub struct Field {
     pub label: String,
     pub help: String,
     pub placeholder: String,
+    /// The heading above the first field of its group (Servers, Domains, Values, Secrets,
+    /// Optional); empty on the others.
+    pub group: String,
+    #[serde(rename = "groupCount")]
+    pub group_count: usize,
+    #[serde(rename = "groupHelp")]
+    pub group_help: String,
+    /// `service.VAR`s that take this answer.
+    pub uses: Vec<String>,
+}
+
+/// Groups in form order: (key, heading, help).
+const GROUPS: &[(&str, &str, &str)] = &[
+    ("target", "Servers", "Where each workload runs."),
+    (
+        "domain",
+        "Domains",
+        "One per route. Answer one and the rest are suggested.",
+    ),
+    (
+        "text",
+        "Values",
+        "What a person supplies; a hint shows what the saved env had, nothing is copied.",
+    ),
+    (
+        "secret",
+        "Secrets",
+        "Kept in the org's secret store. Ones the org already holds are filled in.",
+    ),
+    ("email", "Certificates", "For HTTPS on the domains above."),
+    (
+        "optional",
+        "Optional",
+        "These have a default; change one only if you need to.",
+    ),
+];
+
+/// The `service.VAR`s of `recipe` whose value reads the answer `name`.
+fn uses_in(recipe: &RecipeHead, name: &str) -> Vec<String> {
+    let needle = format!("{{{{{name}}}}}");
+    recipe
+        .workloads
+        .iter()
+        .flat_map(|w| &w.env)
+        .flat_map(|(svc, vars)| {
+            vars.iter()
+                .filter(|(_, v)| v.contains(&needle))
+                .map(move |(var, _)| format!("{svc}.{var}"))
+        })
+        .collect()
+}
+
+/// The Summary's line for the form's questions, e.g. `9: 2 domains, 3 values, 4 secrets`.
+fn questions(fields: &[Field]) -> String {
+    let mut parts = Vec::new();
+    let mut total = 0;
+    for f in fields
+        .iter()
+        .filter(|f| !f.group.is_empty() && !["target", "email"].contains(&f.kind.as_str()))
+    {
+        total += f.group_count;
+        parts.push(format!("{} {}", f.group_count, f.group.to_lowercase()));
+    }
+    match total {
+        0 => "None".into(),
+        _ => format!("{total}: {}", parts.join(", ")),
+    }
 }
 
 /// The stacks folder: `IKIT_STACKS_DIR`, else the parent of the regere deploy folder.
@@ -178,6 +253,7 @@ impl Stack {
                     w.role
                 ),
                 placeholder: String::new(),
+                ..Field::default()
             })
             .collect();
         let ask = |a: &AskHead| {
@@ -207,15 +283,20 @@ impl Stack {
                 label: a.prompt.clone(),
                 help: help.join(" "),
                 placeholder: a.default.clone().or(a.example.clone()).unwrap_or_default(),
+                uses: self.uses(&a.name),
+                ..Field::default()
             }
         };
-        out.extend(
-            self.recipe
-                .asks
-                .iter()
-                .filter(|a| a.default.is_none())
-                .map(ask),
-        );
+        let needed: Vec<Field> = self
+            .recipe
+            .asks
+            .iter()
+            .filter(|a| a.default.is_none())
+            .map(ask)
+            .collect();
+        for kind in ["domain", "text", "secret"] {
+            out.extend(needed.iter().filter(|f| f.kind == kind).cloned());
+        }
         if self.has_routes() {
             out.push(Field {
                 name: "acme_email".into(),
@@ -224,8 +305,10 @@ impl Stack {
                 help: "Let's Encrypt sends expiry notices here. Leave empty to use the org's."
                     .into(),
                 placeholder: "ops@example.com".into(),
+                ..Field::default()
             });
         }
+        let optional = out.len();
         out.extend(
             self.recipe
                 .asks
@@ -233,7 +316,36 @@ impl Stack {
                 .filter(|a| a.default.is_some())
                 .map(ask),
         );
+        // Headings: the first field of each group carries its group's name and size.
+        let group_of = |i: usize, f: &Field| {
+            if i >= optional {
+                "optional"
+            } else {
+                f.kind.as_str()
+            }
+            .to_owned()
+        };
+        let keys: Vec<String> = out
+            .iter()
+            .enumerate()
+            .map(|(i, f)| group_of(i, f))
+            .collect();
+        for (i, f) in out.iter_mut().enumerate() {
+            if i > 0 && keys[i - 1] == keys[i] {
+                continue;
+            }
+            if let Some((_, heading, help)) = GROUPS.iter().find(|g| g.0 == keys[i]) {
+                f.group = (*heading).to_owned();
+                f.group_help = (*help).to_owned();
+                f.group_count = keys.iter().filter(|k| **k == keys[i]).count();
+            }
+        }
         out
+    }
+
+    /// The `service.VAR`s whose value reads the answer `name`.
+    fn uses(&self, name: &str) -> Vec<String> {
+        uses_in(&self.recipe, name)
     }
 
     fn is_secret(&self, name: &str) -> bool {
@@ -397,6 +509,7 @@ pub async fn page(id: &str, wanted: Option<&str>) -> Result<Json> {
         },
         "count": fields.len(),
         "tooMany": fields.len() > SLOTS,
+        "questions": questions(&fields),
         "fields": fields,
         "crumbs": [
             { "label": "Stacks", "href": format!("/stacks?org={org}") },
@@ -626,6 +739,39 @@ pub async fn save_page(
             .collect::<Vec<_>>()
             .join(", ")
     );
+    // The questions it will ask, each editable (prompt, asked per env or once per org).
+    let route_of = |name: &str| {
+        let needle = format!("{{{{{name}}}}}");
+        head.workloads
+            .iter()
+            .flat_map(|w| &w.routes)
+            .filter(|r| r["host"].as_str().is_some_and(|h| h.contains(&needle)))
+            .filter_map(|r| r["service"].as_str().map(|s| format!("route {s}")))
+            .collect::<Vec<_>>()
+    };
+    let questions: Vec<Json> = head
+        .asks
+        .iter()
+        .map(|a| {
+            let mut uses = uses_in(&head, &a.name);
+            uses.extend(route_of(&a.name));
+            json!({
+                "name": a.name,
+                "kind": match a.kind.as_str() { "domain" => "Domain", "secret" => "Secret", _ => "Value" },
+                "prompt": a.prompt,
+                "scope": a.scope.as_deref().unwrap_or("env"),
+                "uses": uses,
+                "hint": a.example.clone().or(a.default.clone()).unwrap_or_default(),
+            })
+        })
+        .collect();
+    // State can only read top-level keys: each editable row's prompt and scope, flat.
+    for (i, q) in questions.iter().take(QUESTION_SLOTS).enumerate() {
+        d[format!("ip{i}")] = q["prompt"].clone();
+        d[format!("is{i}")] = q["scope"].clone();
+    }
+    d["tooManyQuestions"] = json!(questions.len() > QUESTION_SLOTS);
+    d["questions"] = json!(questions);
     d["files"] = json!(files);
     d["skipped"] = preview["skipped"].clone();
     d["moving"] = json!(moving.join(", "));
@@ -649,6 +795,52 @@ pub struct SaveRequest {
     /// Pin versions on a moving image tag to the image's current digest first.
     #[serde(default)]
     pub pin_digests: bool,
+    /// The Questions table: how each question is asked. Rows with no name are empty slots.
+    #[serde(default)]
+    pub asks: Vec<AskEdit>,
+}
+
+/// One row of the Questions table.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct AskEdit {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub prompt: String,
+    /// `env` or `org`.
+    #[serde(default)]
+    pub scope: String,
+}
+
+/// `ikit wl save-stack` flags for the Questions table's rows.
+fn ask_args(asks: &[AskEdit]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for a in asks.iter().filter(|a| !a.name.is_empty()) {
+        let plain = a
+            .name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !plain {
+            bail!("question `{}`: not a question name", a.name);
+        }
+        // Empty: keep the prompt ikit made.
+        let prompt = a.prompt.trim();
+        if prompt.len() > 120 || prompt.contains(|c: char| c.is_control()) {
+            bail!(
+                "question `{}`: a prompt is one line of up to 120 characters",
+                a.name
+            );
+        }
+        if !prompt.is_empty() {
+            out.push(format!("--ask-prompt={}={prompt}", a.name));
+        }
+        match a.scope.as_str() {
+            "org" | "env" => out.push(format!("--ask-scope={}={}", a.name, a.scope)),
+            "" => {}
+            other => bail!("question `{}`: asked `{other}`? use env or org", a.name),
+        }
+    }
+    Ok(out)
 }
 
 /// Starts the save job (`ikit wl save-stack` into the stacks folder); its id.
@@ -666,6 +858,7 @@ pub fn save_start(jobs: &crate::jobs::Jobs, key: u64, r: SaveRequest) -> Result<
             r.name
         );
     }
+    let asks = ask_args(&r.asks)?;
     let title = format!("Save {} as the stack {}", r.wl, r.name);
     let step = format!("ikit wl save-stack {}", r.name);
     Ok(jobs.start(
@@ -700,6 +893,7 @@ pub fn save_start(jobs: &crate::jobs::Jobs, key: u64, r: SaveRequest) -> Result<
             if r.pin_digests {
                 args.push("--pin-digests");
             }
+            args.extend(asks.iter().map(String::as_str));
             ctx.ikit(&args).await?;
             ctx.fact("Stack", r.name.clone());
             ctx.fact("Folder", target);
@@ -716,6 +910,32 @@ mod tests {
 
     fn repo() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy")
+    }
+
+    #[test]
+    fn question_edits_become_flags() {
+        let row = |n: &str, p: &str, s: &str| AskEdit {
+            name: n.into(),
+            prompt: p.into(),
+            scope: s.into(),
+        };
+        let args =
+            ask_args(&[row("smtp_pass", " SMTP password ", "org"), row("", "", "")]).unwrap();
+        assert_eq!(
+            args,
+            [
+                "--ask-prompt=smtp_pass=SMTP password",
+                "--ask-scope=smtp_pass=org"
+            ]
+        );
+        assert!(ask_args(&[row("x", "two\nlines", "env")]).is_err());
+        assert_eq!(
+            ask_args(&[row("x", " ", "env")]).unwrap(),
+            ["--ask-scope=x=env"],
+            "empty keeps ikit's"
+        );
+        assert!(ask_args(&[row("x; rm", "p", "env")]).is_err());
+        assert!(ask_args(&[row("x", "p", "everywhere")]).is_err());
     }
 
     #[test]
@@ -751,14 +971,49 @@ mod tests {
                 "ui_domain",
                 "api_domain",
                 "platform_gw_url",
-                "platform_gw_key",
                 "sockudo_url",
+                "platform_gw_key",
                 "smtp_pass",
                 "acme_email",
                 "tenant",
                 "tenant_name",
                 "logo_url",
             ]
+        );
+    }
+
+    #[test]
+    fn fields_are_grouped_with_what_uses_them() {
+        let app = list_in(&repo())
+            .into_iter()
+            .find(|s| s.id == "regere-app")
+            .unwrap();
+        let f = app.fields();
+        let heads: Vec<(&str, usize)> = f
+            .iter()
+            .filter(|f| !f.group.is_empty())
+            .map(|f| (f.group.as_str(), f.group_count))
+            .collect();
+        assert_eq!(
+            heads,
+            [
+                ("Servers", 1),
+                ("Domains", 2),
+                ("Values", 2),
+                ("Secrets", 2),
+                ("Certificates", 1),
+                ("Optional", 3)
+            ]
+        );
+        let smtp = f.iter().find(|f| f.name == "smtp_pass").unwrap();
+        assert!(
+            smtp.uses.contains(&"authrs.SMTP_PASS".to_owned()),
+            "{:?}",
+            smtp.uses
+        );
+        assert_eq!(
+            super::questions(&f),
+            "9: 2 domains, 2 values, 2 secrets, 3 optional"
         );
     }
 
@@ -771,7 +1026,12 @@ mod tests {
         let mut values = vec![String::new(); app.fields().len()];
         values[0] = "vm1".into();
         values[1] = "ui.acme.dev".into();
-        values[4] = "pgw_secret".into();
+        let key = app
+            .fields()
+            .iter()
+            .position(|f| f.name == "platform_gw_key")
+            .unwrap();
+        values[key] = "pgw_secret".into();
         let a = Answers {
             stack: "regere-app".into(),
             org: "acme".into(),
@@ -805,6 +1065,7 @@ mod tests {
             label: "Domain for the UI".into(),
             help: String::new(),
             placeholder: String::new(),
+            ..Field::default()
         }];
         let q = r#"{"questions":[{"name":"ui_domain","kind":"domain","prompt":"Domain for the UI"},{"name":"login.ghcr.io","kind":"login","prompt":"Login"}]}"#;
         let r = read_check(&fields, false, q, "Error: needs answers");

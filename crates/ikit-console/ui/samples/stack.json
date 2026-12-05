@@ -1,1 +1,252 @@
-{"orgCount": 1, "search": {"workloads": [{"label": "wl-acme-qa-001", "href": "/workloads/wl-acme-qa-001", "keywords": "acme qa"}], "targets": [], "orgs": [{"label": "acme", "href": "/targets?org=acme", "keywords": "wl-acme"}]}, "notifications": [{"id": 1, "title": "Launch qa", "body": "Finished", "when": "1 min ago", "tone": "success", "read": true}], "orgSwitch": [{"value": "acme", "label": "acme"}], "runningJobs": 1, "orgMenu": [{"name": "acme", "label": "Acme Corp", "sub": "acme · 2 workloads · dev, qa", "initial": "A", "color": "#22c55e", "logo": "", "active": true}, {"name": "globex", "label": "globex", "sub": "0 workloads · dev", "initial": "G", "color": "", "logo": "https://example.com/l.png", "active": false}], "orgLabel": "Acme Corp", "orgInitial": "A", "orgColor": "", "orgLogo": "", "org": "acme", "orgOptions": [{"value": "acme", "label": "acme"}], "envsByOrg": {"acme": [{"value": "dev", "label": "dev"}, {"value": "qa", "label": "qa"}]}, "firstEnv": "dev", "targetsByOrg": {"acme": [{"value": "", "label": "Automatic"}, {"value": "vm1", "label": "vm1"}]}, "stack": {"id": "regere-app", "name": "regere-app", "description": "regere app only", "roles": "app", "dir": "/repo/deploy/regere-app"}, "count": 5, "tooMany": false, "fields": [{"name": "target.app", "kind": "target", "label": "Server for app", "help": "Runs postgres, redis, authrs.", "placeholder": ""}, {"name": "ui_domain", "kind": "domain", "label": "Domain for the UI", "help": "Leave empty to keep the last answer.", "placeholder": ""}, {"name": "platform_gw_key", "kind": "secret", "label": "The platform's app key", "help": "Kept in the org's secret store.", "placeholder": ""}, {"name": "acme_email", "kind": "email", "label": "Email for HTTPS certificates", "help": "", "placeholder": "ops@example.com"}, {"name": "tenant", "kind": "text", "label": "Tenant ID", "help": "Default: siemens_energy.", "placeholder": "siemens_energy"}], "crumbs": [{"label": "Stacks", "href": "/stacks?org=acme"}, {"label": "regere-app"}]}
+{
+  "orgCount": 1,
+  "search": {
+    "workloads": [
+      {
+        "label": "wl-acme-qa-001",
+        "href": "/workloads/wl-acme-qa-001",
+        "keywords": "acme qa"
+      }
+    ],
+    "targets": [],
+    "orgs": [
+      {
+        "label": "acme",
+        "href": "/targets?org=acme",
+        "keywords": "wl-acme"
+      }
+    ]
+  },
+  "notifications": [
+    {
+      "id": 1,
+      "title": "Launch qa",
+      "body": "Finished",
+      "when": "1 min ago",
+      "tone": "success",
+      "read": true
+    }
+  ],
+  "orgSwitch": [
+    {
+      "value": "acme",
+      "label": "acme"
+    }
+  ],
+  "runningJobs": 1,
+  "orgMenu": [
+    {
+      "name": "acme",
+      "label": "Acme Corp",
+      "sub": "acme \u00b7 2 workloads \u00b7 dev, qa",
+      "initial": "A",
+      "color": "#22c55e",
+      "logo": "",
+      "active": true
+    },
+    {
+      "name": "globex",
+      "label": "globex",
+      "sub": "0 workloads \u00b7 dev",
+      "initial": "G",
+      "color": "",
+      "logo": "https://example.com/l.png",
+      "active": false
+    }
+  ],
+  "orgLabel": "Acme Corp",
+  "orgInitial": "A",
+  "orgColor": "",
+  "orgLogo": "",
+  "org": "acme",
+  "orgOptions": [
+    {
+      "value": "acme",
+      "label": "acme"
+    }
+  ],
+  "envsByOrg": {
+    "acme": [
+      {
+        "value": "dev",
+        "label": "dev"
+      },
+      {
+        "value": "qa",
+        "label": "qa"
+      }
+    ]
+  },
+  "firstEnv": "dev",
+  "targetsByOrg": {
+    "acme": [
+      {
+        "value": "",
+        "label": "Automatic"
+      },
+      {
+        "value": "vm1",
+        "label": "vm1"
+      }
+    ]
+  },
+  "stack": {
+    "id": "regere-app",
+    "name": "shop-1-4",
+    "description": "Saved from dev-wl-acme-00001",
+    "roles": "app",
+    "dir": "/repo/deploy/regere-app"
+  },
+  "count": 11,
+  "tooMany": false,
+  "fields": [
+    {
+      "name": "target.app",
+      "kind": "target",
+      "label": "Server for app",
+      "help": "Runs web, api, worker, postgres, redis. Leave it on Automatic when the org has one server, or the app workload already exists.",
+      "placeholder": "",
+      "group": "Servers",
+      "groupCount": 1,
+      "groupHelp": "Where each workload runs.",
+      "uses": []
+    },
+    {
+      "name": "ui_domain",
+      "kind": "domain",
+      "label": "Domain for web",
+      "help": "Leave empty to keep the last answer.",
+      "placeholder": "dev-ui.acme.io",
+      "group": "Domains",
+      "groupCount": 2,
+      "groupHelp": "One per route. Answer one and the rest are suggested.",
+      "uses": []
+    },
+    {
+      "name": "api_domain",
+      "kind": "domain",
+      "label": "Domain for api",
+      "help": "Leave empty to keep the last answer.",
+      "placeholder": "dev-api.acme.io",
+      "group": "",
+      "groupCount": 0,
+      "groupHelp": "",
+      "uses": []
+    },
+    {
+      "name": "api_gw_url",
+      "kind": "text",
+      "label": "api GW_URL",
+      "help": "Leave empty to keep the last answer.",
+      "placeholder": "https://gw.dev.acme.io",
+      "group": "Values",
+      "groupCount": 3,
+      "groupHelp": "What a person supplies; a hint shows what the saved env had, nothing is copied.",
+      "uses": [
+        "api.GW_URL"
+      ]
+    },
+    {
+      "name": "web_tenant",
+      "kind": "text",
+      "label": "web TENANT",
+      "help": "Leave empty to keep the last answer.",
+      "placeholder": "acme_dev",
+      "group": "",
+      "groupCount": 0,
+      "groupHelp": "",
+      "uses": [
+        "web.TENANT"
+      ]
+    },
+    {
+      "name": "worker_region",
+      "kind": "text",
+      "label": "worker REGION",
+      "help": "Leave empty to keep the last answer.",
+      "placeholder": "ap-south-1",
+      "group": "",
+      "groupCount": 0,
+      "groupHelp": "",
+      "uses": [
+        "worker.REGION"
+      ]
+    },
+    {
+      "name": "smtp_pass",
+      "kind": "secret",
+      "label": "SMTP password",
+      "help": "Taken from an existing workload of the org when one has it. Kept in the org's secret store; leave empty to keep the stored one. Used by every env of the org.",
+      "placeholder": "",
+      "group": "Secrets",
+      "groupCount": 3,
+      "groupHelp": "Kept in the org's secret store. Ones the org already holds are filled in.",
+      "uses": [
+        "web.SMTP_PASS",
+        "mail.MAIL_PASSWORD",
+        "api.SMTP_PASS"
+      ]
+    },
+    {
+      "name": "api_gw_key",
+      "kind": "secret",
+      "label": "Gateway key",
+      "help": "Kept in the org's secret store; leave empty to keep the stored one.",
+      "placeholder": "",
+      "group": "",
+      "groupCount": 0,
+      "groupHelp": "",
+      "uses": [
+        "api.GW_KEY"
+      ]
+    },
+    {
+      "name": "api_stripe_key",
+      "kind": "secret",
+      "label": "api STRIPE_KEY",
+      "help": "Kept in the org's secret store; leave empty to keep the stored one.",
+      "placeholder": "",
+      "group": "",
+      "groupCount": 0,
+      "groupHelp": "",
+      "uses": [
+        "api.STRIPE_KEY"
+      ]
+    },
+    {
+      "name": "acme_email",
+      "kind": "email",
+      "label": "Email for HTTPS certificates",
+      "help": "Let's Encrypt sends expiry notices here. Leave empty to use the org's.",
+      "placeholder": "ops@example.com",
+      "group": "Certificates",
+      "groupCount": 1,
+      "groupHelp": "For HTTPS on the domains above.",
+      "uses": []
+    },
+    {
+      "name": "log_level",
+      "kind": "text",
+      "label": "Log level",
+      "help": "Default: info.",
+      "placeholder": "info",
+      "group": "Optional",
+      "groupCount": 1,
+      "groupHelp": "These have a default; change one only if you need to.",
+      "uses": [
+        "api.LOG_LEVEL",
+        "worker.LOG_LEVEL"
+      ]
+    }
+  ],
+  "crumbs": [
+    {
+      "label": "Stacks",
+      "href": "/stacks?org=acme"
+    },
+    {
+      "label": "shop-1-4"
+    }
+  ],
+  "questions": "9: 2 domains, 3 values, 3 secrets, 1 optional"
+}

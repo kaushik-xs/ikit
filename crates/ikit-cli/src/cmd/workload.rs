@@ -101,6 +101,14 @@ pub enum WorkloadCmd {
         /// first, so the stack deploys exactly that image (`registry version pin`).
         #[arg(long)]
         pin_digests: bool,
+        /// Ask a question with this prompt instead: `NAME=TEXT`, NAME as in the recipe's
+        /// asks (repeatable).
+        #[arg(long = "ask-prompt", value_name = "NAME=TEXT")]
+        ask_prompts: Vec<String>,
+        /// Ask a question once for every env of the org (`NAME=org`) or per env
+        /// (`NAME=env`) (repeatable).
+        #[arg(long = "ask-scope", value_name = "NAME=org|env")]
+        ask_scopes: Vec<String>,
     },
 }
 
@@ -281,9 +289,11 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
             replace,
             dry_run,
             pin_digests,
+            ask_prompts,
+            ask_scopes,
         } => {
             let wl = app.resolve_workload_name(ctx.wl.as_deref())?;
-            let stack = app
+            let mut stack = app
                 .stack_from_workload(
                     &wl,
                     &name,
@@ -292,6 +302,20 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
                     pin_digests && !dry_run,
                 )
                 .await?;
+            for p in &ask_prompts {
+                let (n, text) = p
+                    .split_once('=')
+                    .ok_or_else(|| anyhow::anyhow!("--ask-prompt {p}: use NAME=TEXT"))?;
+                stack.edit_ask(n, Some(text), None)?;
+            }
+            for p in &ask_scopes {
+                let scope = match p.split_once('=') {
+                    Some((n, "org")) => (n, ikit_core::recipe::AskScope::Org),
+                    Some((n, "env")) => (n, ikit_core::recipe::AskScope::Env),
+                    _ => anyhow::bail!("--ask-scope {p}: use NAME=org or NAME=env"),
+                };
+                stack.edit_ask(scope.0, None, Some(scope.1))?;
+            }
             let dir = dir.clone().unwrap_or_else(|| (&name).into());
             let files = stack.files()?;
             if !dry_run {

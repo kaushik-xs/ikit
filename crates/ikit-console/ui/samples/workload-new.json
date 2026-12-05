@@ -50,7 +50,7 @@
   "targetOptions": [
     {
       "value": "laptop",
-      "label": "laptop · local"
+      "label": "laptop \u00b7 local"
     }
   ],
   "firstEnv": "dev",
@@ -156,14 +156,63 @@
       "key": "SMTP_PASS",
       "secret": true,
       "description": "",
-      "id": "authrs.SMTP_PASS"
+      "id": "authrs.SMTP_PASS",
+      "first": true,
+      "count": 3
     },
     {
       "service": "authrs",
-      "key": "FRONTEND_URL",
+      "key": "TENANT",
       "secret": false,
-      "description": "Where the app is opened",
-      "id": "authrs.FRONTEND_URL"
+      "description": "",
+      "id": "authrs.TENANT",
+      "first": false,
+      "count": 3
+    },
+    {
+      "service": "authrs",
+      "key": "KV_STORE_ENCRYPTION_KEY",
+      "secret": true,
+      "description": "",
+      "id": "authrs.KV_STORE_ENCRYPTION_KEY",
+      "first": false,
+      "count": 3
+    },
+    {
+      "service": "dwigital-shell",
+      "key": "BASE_URL",
+      "secret": false,
+      "description": "",
+      "id": "dwigital-shell.BASE_URL",
+      "first": true,
+      "count": 2
+    },
+    {
+      "service": "dwigital-shell",
+      "key": "TENANT",
+      "secret": false,
+      "description": "",
+      "id": "dwigital-shell.TENANT",
+      "first": false,
+      "count": 2
+    },
+    {
+      "service": "launchpad",
+      "key": "PLATFORM_GW_URL",
+      "secret": false,
+      "description": "",
+      "id": "launchpad.PLATFORM_GW_URL",
+      "first": true,
+      "count": 2
+    },
+    {
+      "service": "launchpad",
+      "key": "PLATFORM_GW_API_KEY",
+      "secret": true,
+      "description": "",
+      "id": "launchpad.PLATFORM_GW_API_KEY",
+      "first": false,
+      "count": 2
     }
   ],
   "servicesCsv": "authrs",
@@ -172,7 +221,7 @@
     {
       "name": "acme",
       "label": "Acme Corp",
-      "sub": "acme · 2 workloads · dev, qa",
+      "sub": "acme \u00b7 2 workloads \u00b7 dev, qa",
       "initial": "A",
       "color": "#22c55e",
       "logo": "",
@@ -181,7 +230,7 @@
     {
       "name": "globex",
       "label": "globex",
-      "sub": "0 workloads · dev",
+      "sub": "0 workloads \u00b7 dev",
       "initial": "G",
       "color": "",
       "logo": "https://example.com/l.png",
