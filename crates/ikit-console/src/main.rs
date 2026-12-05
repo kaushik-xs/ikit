@@ -451,6 +451,36 @@ async fn workload(
     page(&app, "workload", "workloads", &name, d).await
 }
 
+/// A screen with its sample data (`ui/samples/<name>[~<variant>].json`), for screenshots and
+/// review: only with `IKIT_CONSOLE_SAMPLES=1`. Query values go into the data as strings,
+/// e.g. `?openTab=network&variant=exposed`.
+async fn sample_page(
+    State(app): State<Shared>,
+    AxPath(name): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if std::env::var("IKIT_CONSOLE_SAMPLES").as_deref() != Ok("1") || !name_ok(&name) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let file = match q.get("variant").filter(|v| name_ok(v)) {
+        Some(v) => format!("samples/{name}~{v}.json"),
+        None => format!("samples/{name}.json"),
+    };
+    let Some(mut data) = app
+        .ui
+        .files
+        .read(&file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Json>(&s).ok())
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    for (k, v) in &q {
+        data[k] = json!(v);
+    }
+    page(&app, &name, &name, &name, Ok(data)).await
+}
+
 async fn org_new(State(app): State<Shared>) -> Response {
     let d = pages::org_new().await;
     page(&app, "org-new", "orgs", "Create org", d).await
@@ -1935,6 +1965,127 @@ struct WlAction {
     /// `open`: the address to publish on (empty: this machine only).
     #[serde(default)]
     bind: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+struct PortsAction {
+    org: String,
+    wl: String,
+    /// `publish` one port, or `restrict` ports to this machine (127.0.0.1).
+    op: String,
+    /// publish: the service and container port; the host port is picked when empty.
+    #[serde(default)]
+    service: String,
+    #[serde(default)]
+    container: String,
+    #[serde(default)]
+    host: String,
+    /// publish: `loopback`, `private` or `all`.
+    #[serde(default)]
+    reach: String,
+    /// publish with `private`: one of the target's private addresses.
+    #[serde(default)]
+    address: String,
+    /// publish with `all`: the person ticked "I understand".
+    #[serde(default)]
+    understand: bool,
+    /// restrict: `service:host:container` of each port.
+    #[serde(default)]
+    ports: Vec<String>,
+}
+
+/// One `ikit svc publish` per port, then a Plan: nothing restarts until Deploy.
+async fn ports_action(State(app): State<Shared>, AxJson(b): AxJson<PortsAction>) -> Response {
+    if !name_ok(&b.org) || !name_ok(&b.wl) {
+        return bad("no such workload");
+    }
+    let port = |p: &str| p.parse::<u16>().ok().filter(|p| *p > 0);
+    // (service, ikit svc publish args)
+    let mut calls: Vec<(String, Vec<String>)> = Vec::new();
+    let title = match b.op.as_str() {
+        "publish" => {
+            if !name_ok(&b.service) {
+                return bad("pick a service");
+            }
+            let Some(container) = port(&b.container) else {
+                return bad("give the container port, e.g. 80");
+            };
+            let host = match b.host.trim() {
+                "" => String::new(),
+                h => match port(h) {
+                    Some(h) => h.to_string(),
+                    None => return bad("the host port is a number from 1 to 65535, or empty"),
+                },
+            };
+            let bind = match b.reach.as_str() {
+                "loopback" => "127.0.0.1".to_owned(),
+                // shortcut: IPv4 only, as `[BIND:]HOST:CONTAINER` splits on `:`; add IPv6 when
+                // ikit's port syntax takes brackets.
+                "private" => match b.address.parse::<std::net::Ipv4Addr>() {
+                    Ok(ip)
+                        if ikit_core::Exposure::of(Some(&b.address))
+                            == ikit_core::Exposure::Private =>
+                    {
+                        ip.to_string()
+                    }
+                    _ => return bad("pick one of this machine's private addresses"),
+                },
+                "all" if b.understand => "0.0.0.0".to_owned(),
+                "all" => return bad("tick \"I understand\" to publish on every interface"),
+                _ => return bad("pick where it can be reached from"),
+            };
+            // `BIND::CONTAINER` lets ikit pick the host port.
+            let spec = format!("{bind}:{host}:{container}");
+            calls.push((b.service.clone(), vec![spec]));
+            format!("Publish {} of {}", container, b.service)
+        }
+        "restrict" => {
+            if b.ports.is_empty() || b.ports.len() > 64 {
+                return bad("no ports to restrict");
+            }
+            for p in &b.ports {
+                let parts: Vec<&str> = p.split(':').collect();
+                let [svc, host, container] = parts.as_slice() else {
+                    return bad("bad port");
+                };
+                let (Some(host), Some(container)) = (port(host), port(container)) else {
+                    return bad("bad port");
+                };
+                if !name_ok(svc) {
+                    return bad("bad port");
+                }
+                calls.push((
+                    (*svc).to_owned(),
+                    vec![
+                        format!("127.0.0.1:{host}:{container}"),
+                        format!("--remove={host}"),
+                    ],
+                ));
+            }
+            format!("Restrict {} port(s) of {} to this machine", calls.len(), b.wl)
+        }
+        _ => return bad("unknown action"),
+    };
+    let id = app.jobs.start(
+        request_key(&("ports", &b)),
+        &title,
+        "workload",
+        &["Save", "Plan"],
+        move |ctx| async move {
+            ctx.about(&b.org, &b.wl);
+            ctx.step("Save");
+            for (svc, args) in &calls {
+                let mut a = vec!["--org", b.org.as_str(), "--wl", b.wl.as_str(), "svc", "publish", svc.as_str()];
+                a.extend(args.iter().map(String::as_str));
+                ctx.ikit(&a).await?;
+            }
+            ctx.step("Plan");
+            ctx.ikit(&["--org", &b.org, "--wl", &b.wl, "plan"]).await?;
+            ctx.link("Review and deploy", format!("/workloads/{}?org={}", b.wl, b.org));
+            Ok(())
+        },
+    );
+    started(id)
 }
 
 /// Saves the values the registry says to ask (`ask:`, the First login card), then re-runs
@@ -4173,7 +4324,7 @@ async fn favicon() -> impl IntoResponse {
     )
 }
 
-/// The console's typeface from ui/fonts: Product Sans, where someone put its files there
+/// The console's typefaces from ui/fonts: Geist and Geist Mono (OFL), and Product Sans where someone put its files there
 /// (a personal-use licence, so git-ignored and never in a release; console.css falls back
 /// to the fonts after it). Served from here so pages load nothing from elsewhere. Only
 /// plain `name.woff2` / `name.ttf` names.
@@ -4326,6 +4477,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/scripts/edit", get(script_edit_page))
         .route("/api/scripts", post(script_save))
         .route("/console.css", get(css))
+        .route("/_samples/{name}", get(sample_page))
         .route("/launch", get(launch_page))
         .route("/jobs", get(jobs_page))
         .route("/jobs/{id}", get(job_page))
@@ -4342,6 +4494,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/targets/edge", post(target_edge))
         .route("/api/registry/import", post(registry_import))
         .route("/api/workloads/action", post(workload_action))
+        .route("/api/ports", post(ports_action))
         .route("/api/workloads/first-login", post(first_login_save))
         .route("/api/jobs/{id}/cleanup", post(job_cleanup))
         .route("/orgs/new", get(org_new))

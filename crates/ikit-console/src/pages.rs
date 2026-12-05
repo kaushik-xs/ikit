@@ -612,22 +612,34 @@ pub async fn org_new() -> Result<Json> {
     )
 }
 
-fn publish_scope(bind: &str) -> &'static str {
-    match bind {
-        "" | "0.0.0.0" | "::" => "Every interface",
-        b if b.starts_with("127.") || b == "::1" => "This host only (loopback)",
-        "172.17.0.1" => "Docker bridge (same host)",
-        b if b.starts_with("10.")
-            || b.starts_with("192.168.")
-            || (b.starts_with("172.")
-                && b.split('.')
-                    .nth(1)
-                    .and_then(|x| x.parse::<u8>().ok())
-                    .is_some_and(|x| (16..32).contains(&x))) =>
-        {
-            "Private network"
-        }
-        _ => "Public address",
+/// The publish dialog's "Reachable from" choices, this machine first.
+pub fn reach_options(has_private: bool, refuse_all: bool) -> Json {
+    json!([
+        { "value": "loopback", "label": "This machine only · 127.0.0.1 (recommended)" },
+        { "value": "private", "label": if has_private { "A private address · LAN, ZeroTier or Tailscale" } else { "A private address · none found on the target" }, "disabled": !has_private },
+        { "value": "all", "label": if refuse_all { "All interfaces · refused in this environment" } else { "All interfaces · 0.0.0.0 and ::" }, "disabled": refuse_all },
+    ])
+}
+
+/// An org's `config.yaml` as JSON (`Null` when it can't be read).
+pub async fn org_config(org: &str) -> Json {
+    let show = json_or(&["--org", org, "org", "show"], Json::Null).await;
+    std::fs::read_to_string(std::path::Path::new(&st(&show["dir"])).join("config.yaml"))
+        .ok()
+        .and_then(|s| serde_yaml_ng::from_str(&s).ok())
+        .unwrap_or(Json::Null)
+}
+
+/// Where a published port is reachable from: (exposure, label, badge variant).
+pub fn exposure_badge(bind: &str) -> (&'static str, &'static str, &'static str) {
+    use ikit_core::Exposure;
+    let bind = Some(bind).filter(|b| !b.is_empty());
+    match Exposure::of(bind) {
+        Exposure::All => ("all", "All interfaces · exposed", "destructive"),
+        Exposure::Loopback => ("loopback", "This machine only", "success"),
+        Exposure::Private if bind == Some("172.17.0.1") => ("private", "Docker bridge (same host)", "warning"),
+        Exposure::Private => ("private", "Private network", "warning"),
+        Exposure::Public => ("public", "Public address", "warning"),
     }
 }
 
@@ -800,7 +812,17 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
             } else {
                 format!("{bind}:{host}")
             };
-            ports.push(json!({ "id": format!("{}-{shown}", st(&s["name"])), "service": s["name"], "address": shown, "container": p["container"], "scope": publish_scope(&bind) }));
+            let (exposure, scope, tone) = exposure_badge(&bind);
+            let shown = if exposure == "all" {
+                format!("0.0.0.0:{host} + [::]:{host}")
+            } else {
+                shown
+            };
+            ports.push(json!({
+                "id": format!("{}-{shown}", st(&s["name"])), "service": s["name"], "address": shown,
+                "container": p["container"], "scope": scope, "tone": tone, "exposure": exposure,
+                "key": format!("{}:{host}:{}", st(&s["name"]), p["container"]),
+            }));
         }
     }
     let mine: Vec<Job> = jobs
@@ -837,8 +859,33 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         json!({ "label": "Created", "value": ago(&st(&show["created_at"])) }),
         json!({ "label": "Updated", "value": ago(&st(&show["updated_at"])) }),
     ];
+    let exposed: Vec<Json> = ports
+        .iter()
+        .filter(|p| p["exposure"] == "all")
+        .map(|p| p["key"].clone())
+        .collect();
+    // The target's private addresses, for "Reachable from: a private address".
+    // shortcut: probes the target on every page load; cache per target if it gets slow.
+    let target_ports = json_or(
+        &["--org", org.as_str(), "target", "ports", &st(&show["target"])],
+        json!({}),
+    )
+    .await;
+    let private_addrs: Vec<Json> = arr(&target_ports["private_addresses"])
+        .iter()
+        .filter(|a| a.as_str().is_some_and(|a| !a.contains(':')))
+        .map(|a| json!({ "value": a, "label": a }))
+        .collect();
+    let refuse_all = org_config(&org).await["ports"]["refuse_all_interfaces"]
+        .as_array()
+        .map_or(show["env"] == "prod", |envs| envs.contains(&show["env"]));
     Ok(json!({
         "ports": ports,
+        "exposed": exposed,
+        "privateAddrs": private_addrs,
+        "refuseAll": refuse_all,
+        "reachOptions": reach_options(!private_addrs.is_empty(), refuse_all),
+        "publishOptions": arr(&show["services"]).iter().map(|s| json!({ "value": s["name"], "label": s["name"] })).collect::<Vec<_>>(),
         "activity": activity,
         "blocked": blocked,
         "summary": summary,

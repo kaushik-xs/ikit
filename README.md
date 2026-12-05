@@ -65,10 +65,11 @@ ikit sg add app --services 'orders-api@^1' --with-deps --set orders-api.LOG_LEVE
 ikit svc edit postgres --group platform --to '^17' POSTGRES_DB=orders  # all checked first, then saved
 ikit svc rm redis worker                           # one or several; `ikit sg rm <group>` for a whole group
 ikit svc upgrade postgres --to '^17'
-ikit svc publish orders-api 8080:8080             # host:container, on every interface
-ikit svc publish postgres 127.0.0.1:5432:5432      # bind:host:container, this host only
+ikit svc publish orders-api 8080:8080             # host:container, on 127.0.0.1 (this machine only)
+ikit svc publish postgres 10.147.20.5:5432:5432    # bind:host:container, one private address
+ikit svc publish orders-api 0.0.0.0:8080:8080     # every interface: plan warns, prod refuses
 ikit svc publish orders-api 8080                  # container port only: ikit picks a free host port
-ikit svc publish traefik --auto [--bind 127.0.0.1]  # every declared port, at picked host ports
+ikit svc publish traefik --auto [--bind 10.0.0.4] # every declared port, at picked host ports
 ikit target ports vm-1                            # host ports in use or claimed, and what is free
 ikit wl show
 
@@ -296,6 +297,10 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
 - Ports listed under `ports.reserved` in `config.yaml` (e.g. `[5432, 9000-9100]`) can never be
   published: `svc publish` refuses them and `plan` blocks them. ikit itself never hands out
   `1-1023` or `9993`.
+- A port without a bind address listens on `127.0.0.1`. One on every interface (`0.0.0.0`, or
+  an older port with no address) is reachable past UFW, since Docker writes its own iptables
+  rules: `plan` warns about it with the command that restricts it, and envs listed in
+  `ports.refuse_all_interfaces` (default `[prod]`) refuse it and block `apply`.
 - `svc publish <svc> <container port>` (or `--auto` for every declared port) picks the lowest
   free host port in `ports.range` (default 10000-19999). Picked ports stay with the service
   until removed. See [docs/ports.md](docs/ports.md).

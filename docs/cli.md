@@ -1503,7 +1503,7 @@ Publish container ports on the target's host, or stop publishing them. Takes eff
 Give only the container port (`80`, or `127.0.0.1::5432` for one address) and ikit picks a free host port from `ports.range` in config.yaml, skipping ports in use on the target and reserved ones. A port it picked stays the same until you remove it.
 
 - `<NAME>`
-- `<PORTS>` CONTAINER, BIND::CONTAINER or [BIND:]HOST:CONTAINER, each with an optional /udp, e.g. 80, 127.0.0.1::5432 or 8080:80 (repeatable)
+- `<PORTS>` CONTAINER, BIND::CONTAINER or [BIND:]HOST:CONTAINER, each with an optional /udp, e.g. 80, 10.147.20.5::5432 or 8080:80 (repeatable). Without BIND it listens on 127.0.0.1 (this machine only); 0.0.0.0 publishes on every interface, which Docker opens past UFW and which envs in `ports.refuse_all_interfaces` refuse
 - `--auto` Publish every port the registry declares for the service, at host ports ikit picks
 - `--bind` With --auto: publish on this address only, e.g. 127.0.0.1
 - `--remove` Host port to stop publishing (repeatable)

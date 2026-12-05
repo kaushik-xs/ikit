@@ -8,11 +8,17 @@
 version: 1
 state:
   openBind: ""
+  pSvc: ""
+  pContainer: ""
+  pHost: ""
+  pReach: loopback
+  pAddr: ""
+  pUnderstand: false
   fl0: ""
   fl1: ""
   fl2: ""
   fl3: ""
-  tab: summary
+  tab: "{{ openTab || 'summary' }}"
   confirm: ""
   volumes: false
   removeConfirm: ""
@@ -122,7 +128,7 @@ root:
       style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fit, minmax(170px, 1fr))" }
       children:
         - { type: ui-stat, props: { label: Services running, value: "{{ running }}", target: "{{ serviceCount }}", targetLabel: "{{ running }} of {{ serviceCount }} services" } }
-        - { type: ui-stat, props: { label: Published ports, value: "{{ ports.length }}", description: "loopback, private or bridge" } }
+        - { type: ui-stat, props: { label: Published ports, value: "{{ ports.length }}", description: "{{ exposed.length > 0 ? exposed.length + ' on every interface' : 'none on every interface' }}" } }
         - { type: ui-stat, props: { label: Routes, value: "{{ routes.length }}", description: "domains via the reverse proxy" } }
         - { type: ui-stat, props: { label: Deploys, value: "{{ runs.length }}", description: "apply and destroy history" } }
 
@@ -345,20 +351,64 @@ root:
                                     click:
                                       - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: open, bind: "{{ openBind }}" }, into: resp }
                                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
-                - type: ui-card
-                  props: { title: Published ports, description: "Where each port listens on {{ wl.target }}" }
+                # Ports on every interface: Docker publishes them past the host firewall.
+                - type: if
+                  props: { when: "{{ exposed.length > 0 }}" }
                   children:
-                    - type: ui-data-table
-                      props: { rows: "{{ ports }}", rowKey: id, pageSize: 0, pageSizes: [], columnsMenu: false, title: Published ports, emptyText: "No published ports." }
+                    - type: ui-alert
+                      props:
+                        variant: destructive
+                        title: "{{ exposed.length }} port{{ exposed.length == 1 ? '' : 's' }} open on every interface"
+                        description: "Docker publishes ports past UFW and the iptables INPUT chain, so the firewall doesn't stop them. Anyone who can reach {{ wl.target }} can reach these. Keep them on this machine unless something outside must reach them{{ refuseAll ? '; ' + wl.env + ' refuses them, so deploys are blocked' : '' }}."
                       children:
-                        - { type: ui-data-table-column, props: { field: service, label: Service } }
-                        - type: ui-data-table-column
-                          props: { field: address, label: Host address }
-                          children: [ { type: text, props: { value: "{{ row.address }}" }, style: { font-family: "ui-monospace, monospace", font-size: 13 } } ]
-                        - { type: ui-data-table-column, props: { field: container, label: Container port } }
-                        - type: ui-data-table-column
-                          props: { field: scope, label: Reachable from, filter: select }
-                          children: [ { type: ui-badge, props: { text: "{{ row.scope }}", variant: outline } } ]
+                        - type: element
+                          style: { display: flex, margin-top: 8 }
+                          children:
+                          - type: ui-button
+                            props: { label: Restrict all to this machine, variant: outline, size: sm }
+                            on:
+                              click:
+                                - { action: submit, endpoint: /api/ports, body: { org: "{{ org }}", wl: "{{ wl.name }}", op: restrict, ports: "{{ exposed }}" }, into: resp }
+                                - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                - type: ui-card
+                  props: { title: Published ports, description: "Where each port listens on {{ wl.target }}. Changes take effect on the next deploy." }
+                  children:
+                    - type: stack
+                      props: { gap: 12 }
+                      children:
+                        - type: element
+                          style: { display: flex, justify-content: flex-end }
+                          children:
+                            - type: ui-button
+                              props: { label: Publish a port…, variant: outline, size: sm }
+                              attrs: { command: show-modal, commandfor: publish-dialog }
+                              on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pReach, value: loopback }, { action: set_state, key: pUnderstand, value: false } ] }
+                        - type: ui-data-table
+                          props: { rows: "{{ ports }}", rowKey: id, pageSize: 0, pageSizes: [], columnsMenu: false, title: Published ports, emptyText: "No published ports." }
+                          children:
+                            - { type: ui-data-table-column, props: { field: service, label: Service } }
+                            - type: ui-data-table-column
+                              props: { field: address, label: Host address }
+                              children: [ { type: text, props: { value: "{{ row.address }}" }, style: { font-family: var(--k-mono), font-size: 13 } } ]
+                            - { type: ui-data-table-column, props: { field: container, label: Container port } }
+                            - type: ui-data-table-column
+                              props: { field: scope, label: Reachable from, filter: select }
+                              children: [ { type: ui-badge, props: { text: "{{ row.scope }}", variant: "{{ row.tone }}" } } ]
+                            - type: ui-data-table-column
+                              props: { field: key, label: "", sortable: false }
+                              children:
+                                - type: if
+                                  props: { when: "{{ row.exposure != 'loopback' }}" }
+                                  children:
+                                    - type: ui-dropdown-menu
+                                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                                      children:
+                                        - type: ui-menu-item
+                                          props: { label: Restrict to this machine (127.0.0.1) }
+                                          on:
+                                            click:
+                                              - { action: submit, endpoint: /api/ports, body: { org: "{{ org }}", wl: "{{ wl.name }}", op: restrict, ports: ["{{ row.key }}"] }, into: resp }
+                                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                 # Expose on a domain (`ikit expose`): check the proxy and DNS, then route and deploy.
                 - type: if
                   props: { when: "{{ exposeOptions.length > 0 }}" }
@@ -581,3 +631,67 @@ root:
                                 click:
                                   - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: remove, confirm: "{{ removeConfirm }}", resources: "{{ removeResources }}", storage: "{{ backupTo }}" }, into: resp }
                                   - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    # Publish a port: where it can be reached from, this machine by default.
+    - type: ui-dialog
+      props: { id: publish-dialog, title: Publish a port, description: "Saved now, live on the next deploy. Nothing restarts until then." }
+      children:
+        - type: stack
+          props: { gap: 14 }
+          children:
+            - type: if
+              props: { when: "{{ resp && resp.error }}" }
+              children: [ { type: ui-alert, props: { variant: destructive, title: Not saved, description: "{{ resp.error }}" } } ]
+            - type: element
+              style: { display: grid, grid-template-columns: "1fr 1fr 1fr", gap: 12 }
+              children:
+                - type: ui-field
+                  props: { label: Service }
+                  children: [ { type: ui-select, props: { options: "{{ publishOptions }}", bind: pSvc, placeholder: Pick one } } ]
+                - type: ui-field
+                  props: { label: Container port }
+                  children: [ { type: ui-input, props: { bind: pContainer, placeholder: "80" }, attrs: { inputmode: numeric } } ]
+                - type: ui-field
+                  props: { label: Host port }
+                  children: [ { type: ui-input, props: { bind: pHost, placeholder: "auto: a free one" }, attrs: { inputmode: numeric } } ]
+            - type: ui-field
+              props: { label: Reachable from }
+              children:
+                - type: ui-radio-group
+                  props:
+                    bind: pReach
+                    options: "{{ reachOptions }}"
+            - type: if
+              props: { when: "{{ pReach == 'private' }}" }
+              children:
+                - type: ui-field
+                  props: { label: Address, description: "This machine's private addresses on {{ wl.target }}" }
+                  children: [ { type: ui-select, props: { options: "{{ privateAddrs }}", bind: pAddr, placeholder: Pick one } } ]
+            - type: if
+              props: { when: "{{ refuseAll }}" }
+              children: [ { type: ui-text, props: { variant: muted, text: "{{ wl.env }} refuses ports on every interface (ports.refuse_all_interfaces in config.yaml)." } } ]
+            - type: if
+              props: { when: "{{ pReach == 'all' }}" }
+              children:
+                - type: ui-alert
+                  props:
+                    variant: destructive
+                    title: Reachable from every network
+                    description: "Docker publishes it past UFW and the iptables INPUT chain: anyone who can reach {{ wl.target }}, the internet included, can reach this port. {{ refuseAll ? '' : 'prod refuses this.' }}"
+                - { type: ui-checkbox, props: { bind: pUnderstand, label: "I understand it is open to every network" } }
+            - type: element
+              style: { font-family: var(--k-mono), font-size: 13, color: var(--k-fg2) }
+              children:
+                - type: text
+                  props: { value: "Will listen on {{ pReach == 'all' ? '0.0.0.0 and [::]' : (pReach == 'private' ? (pAddr || 'the address you pick') : '127.0.0.1') }}:{{ pHost || 'a free port' }} → {{ pSvc || 'service' }}:{{ pContainer || '…' }}" }
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props:
+                label: "{{ pReach == 'all' ? 'Publish on all interfaces' : 'Publish' }}"
+                variant: "{{ pReach == 'all' ? 'destructive' : 'default' }}"
+                disabled: "{{ pSvc == '' || pContainer == '' || (pReach == 'all' && !pUnderstand) || (pReach == 'private' && pAddr == '') }}"
+              on:
+                click:
+                  - { action: submit, endpoint: /api/ports, body: { org: "{{ org }}", wl: "{{ wl.name }}", op: publish, service: "{{ pSvc }}", container: "{{ pContainer }}", host: "{{ pHost }}", reach: "{{ pReach }}", address: "{{ pAddr }}", understand: "{{ pUnderstand }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

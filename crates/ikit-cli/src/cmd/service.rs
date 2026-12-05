@@ -192,7 +192,9 @@ pub enum ServiceCmd {
     Publish {
         name: String,
         /// CONTAINER, BIND::CONTAINER or [BIND:]HOST:CONTAINER, each with an optional /udp,
-        /// e.g. 80, 127.0.0.1::5432 or 8080:80 (repeatable).
+        /// e.g. 80, 10.147.20.5::5432 or 8080:80 (repeatable). Without BIND it listens on
+        /// 127.0.0.1 (this machine only); 0.0.0.0 publishes on every interface, which
+        /// Docker opens past UFW and which envs in `ports.refuse_all_interfaces` refuse.
         ports: Vec<PortRequest>,
         /// Publish every port the registry declares for the service, at host ports ikit picks.
         #[arg(long)]

@@ -87,7 +87,7 @@ impl Files {
 }
 
 pub struct Ui {
-    files: Files,
+    pub files: Files,
     engine: Arc<Engine>,
 }
 
