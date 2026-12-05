@@ -1,0 +1,33 @@
+{
+ "org": "acme",
+ "wl": {
+  "name": "uat-wl-acme-00001",
+  "target": "this-machine"
+ },
+ "crumbs": [
+  {
+   "label": "Workloads",
+   "href": "/workloads"
+  },
+  {
+   "label": "acme",
+   "href": "/workloads?org=acme"
+  },
+  {
+   "label": "uat-wl-acme-00001",
+   "href": "/workloads/uat-wl-acme-00001?org=acme"
+  },
+  {
+   "label": "Plan"
+  }
+ ],
+ "locked": true,
+ "lockedBy": "console:sridhar (pid 41822) \u00b7 deploy #44, step Apply, started 2 min ago",
+ "services": [],
+ "fieldsChanging": 18,
+ "recreated": 2,
+ "warnings": [],
+ "blockers": [],
+ "drift": [],
+ "upToDate": false
+}

@@ -102,7 +102,7 @@ pub enum RenderError {
         var: String,
         message: String,
     },
-    #[error("workload `{0}` has no services to deploy (add some with `ikit sg add`)")]
+    #[error("workload `{0}` has no services to deploy (add some with `ikit svc add`)")]
     Empty(String),
     #[error("service name `{0}` is reserved for the ZeroTier sidecar; rename the service")]
     Reserved(String),
@@ -146,8 +146,22 @@ struct ComposeService {
     network_mode: Option<&'static str>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     networks: BTreeMap<String, ServiceNetwork>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    cap_add: Vec<&'static str>,
+    tmpfs: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cap_drop: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cap_add: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    security_opt: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pids_limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logging: Option<Logging>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     devices: Vec<&'static str>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -167,6 +181,12 @@ struct ComposeService {
     #[serde(skip_serializing_if = "Option::is_none")]
     deploy: Option<Deploy>,
     labels: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct Logging {
+    driver: &'static str,
+    options: BTreeMap<&'static str, String>,
 }
 
 #[derive(Serialize)]
@@ -258,6 +278,18 @@ fn direct_value(s: &ServiceInput, var: &EnvVar) -> Option<Resolved> {
         value,
         secret: var.secret,
     })
+}
+
+/// Whether the resource `reference` reads (`resource:<name>.<field>`, or a template reading
+/// one) is on `api`. An env var with `when: <api>` is only set when it is.
+fn resource_on(s: &ServiceInput, reference: &str, api: ResourceApi) -> bool {
+    let refs = match template_body(reference) {
+        Some(body) => ikit_core::template::template_refs(body).unwrap_or_default(),
+        None => vec![reference],
+    };
+    refs.into_iter()
+        .filter_map(|r| parse_reference(r)?.ok())
+        .any(|(name, _)| s.resources.get(name).is_some_and(|r| r.api == api))
 }
 
 /// Resolves `resource:<name>.<field>` from the service's own resources; `None` when the
@@ -437,6 +469,10 @@ fn resolve_ref(reference: &str, from: Category, input: &WorkloadInput) -> Result
                 target.instance.name
             )),
         },
+        None if field == "public_url" => public_url(target).map(|v| Resolved {
+            value: v,
+            secret: false,
+        }),
         None if field == "url" => match target.urls.first() {
             Some(url) => plain(url.clone()),
             None => Err(format!(
@@ -453,9 +489,50 @@ fn resolve_ref(reference: &str, from: Category, input: &WorkloadInput) -> Result
                 .ok_or_else(|| format!("`{}` env var {var} has no value", target.instance.name))
         }
         _ => Err(format!(
-            "unknown field `{field}` in `{reference}` (use host, port, port.<name>, env.<VAR>, url or internal_url)"
+            "unknown field `{field}` in `{reference}` (use host, port, port.<name>, env.<VAR>, url, internal_url or public_url)"
         )),
     }
+}
+
+/// Where a browser reaches `s`: its first route, else the host port its browser-facing
+/// port (`public: true`, else its first port) is published on, as `http://<address>:<port>`
+/// (`localhost` for a loopback or unspecified bind).
+fn public_url(s: &ServiceInput) -> Result<String, String> {
+    if let Some(url) = s.urls.first() {
+        return Ok(url.clone());
+    }
+    let port = s
+        .spec
+        .ports
+        .iter()
+        .find(|p| p.public)
+        .or(s.spec.ports.first())
+        .ok_or_else(|| format!("`{}` exposes no ports", s.instance.name))?;
+    let published = s
+        .instance
+        .publish
+        .iter()
+        .find(|p| p.container == port.container && !p.udp)
+        .ok_or_else(|| {
+            format!(
+                "`{}` isn't reachable from a browser yet: open it with `ikit open` (or publish port {} with `ikit svc publish`)",
+                s.instance.name, port.container
+            )
+        })?;
+    Ok(browser_url(published.bind.as_deref(), published.host))
+}
+
+/// `http://<address>:<port>` for a port published on `bind`: `localhost` for loopback or
+/// every address, else the address itself.
+pub fn browser_url(bind: Option<&str>, port: u16) -> String {
+    let address = match bind {
+        None | Some("") | Some("0.0.0.0") | Some("127.0.0.1") | Some("::") | Some("::1") => {
+            "localhost".to_string()
+        }
+        Some(ip) if ip.contains(':') => format!("[{ip}]"),
+        Some(ip) => ip.to_string(),
+    };
+    format!("http://{address}:{port}")
 }
 
 /// How deep `env.<VAR>` placeholders may chain before ikit calls it a loop.
@@ -473,9 +550,14 @@ fn resolve_var(
     let Some(reference) = &var.from else {
         return Ok(direct_value(s, var));
     };
-    // A value set on the instance wins over the reference.
+    // A value set on the instance wins over the reference, `when` or not.
     if inst.env.contains_key(&var.name) || s.secrets.contains_key(&var.name) {
         return Ok(direct_value(s, var));
+    }
+    if let Some(when) = var.when
+        && !resource_on(s, reference, when)
+    {
+        return Ok(None);
     }
     if let Some(body) = template_body(reference) {
         return resolve_template(body, s, input, depth);
@@ -546,6 +628,23 @@ impl From<String> for Resolved {
             secret: false,
         }
     }
+}
+
+/// The value `service`'s env var `var` gets in its container (instance value, keychain,
+/// `from:` reference or template, registry default) and whether it is secret. `Ok(None)` when
+/// the service doesn't declare it or it has no value.
+pub fn resolve_env(
+    input: &WorkloadInput,
+    service: &str,
+    var: &str,
+) -> Result<Option<(String, bool)>, String> {
+    let Some(s) = input.services.iter().find(|s| s.instance.name == service) else {
+        return Ok(None);
+    };
+    let Some(v) = s.spec.env.iter().find(|v| v.name == var) else {
+        return Ok(None);
+    };
+    Ok(resolve_var(s, v, input, 0)?.map(|r| (r.value, r.secret || v.secret)))
 }
 
 pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
@@ -687,16 +786,20 @@ pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
             retries: h.retries,
         });
 
-        let resources = s.spec.resources.as_ref().and_then(|r| {
+        // `inst.hardening` is what applies: the service's own settings over its env's
+        // profile (the app merges them before rendering).
+        let h = &inst.hardening;
+        let resources = {
+            let r = s.spec.resources.as_ref();
             let mut limits = BTreeMap::new();
-            if let Some(cpu) = &r.cpu {
+            if let Some(cpu) = h.cpus.as_ref().or(r.and_then(|r| r.cpu.as_ref())) {
                 limits.insert("cpus", cpu.clone());
             }
-            if let Some(mem) = &r.memory {
+            if let Some(mem) = h.memory.as_ref().or(r.and_then(|r| r.memory.as_ref())) {
                 limits.insert("memory", mem.clone());
             }
             (!limits.is_empty()).then_some(DeployResources { limits })
-        });
+        };
         // One container is compose's default; only write replicas when there are more.
         let replicas = s.spec.replicas.filter(|&n| n > 1);
         if let Some(n) = replicas
@@ -777,7 +880,35 @@ pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
                 command: s.spec.command.iter().map(|c| escape(c)).collect(),
                 network_mode: None,
                 networks: service_networks,
-                cap_add: vec![],
+                user: h.user.clone(),
+                read_only: h.read_only == Some(true),
+                tmpfs: if h.read_only == Some(true) {
+                    h.tmpfs.clone().unwrap_or_default()
+                } else {
+                    vec![]
+                },
+                cap_drop: if h.cap_drop_all == Some(true) {
+                    vec!["ALL".into()]
+                } else {
+                    vec![]
+                },
+                cap_add: h.cap_add.clone().unwrap_or_default(),
+                security_opt: if h.no_new_privileges == Some(true) {
+                    vec!["no-new-privileges:true".into()]
+                } else {
+                    vec![]
+                },
+                pids_limit: h.pids_limit,
+                logging: (h.log_max_size.is_some() || h.log_max_file.is_some()).then(|| Logging {
+                    driver: "json-file",
+                    options: [
+                        h.log_max_size.clone().map(|v| ("max-size", v)),
+                        h.log_max_file.map(|v| ("max-file", v.to_string())),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                }),
                 devices: vec![],
                 environment,
                 ports,
@@ -807,7 +938,14 @@ pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
                 command: vec![zt.network_id.clone()],
                 network_mode: Some("host"),
                 networks: BTreeMap::new(),
-                cap_add: vec!["NET_ADMIN", "SYS_ADMIN"],
+                user: None,
+                read_only: false,
+                tmpfs: vec![],
+                cap_drop: vec![],
+                cap_add: vec!["NET_ADMIN".into(), "SYS_ADMIN".into()],
+                security_opt: vec![],
+                pids_limit: None,
+                logging: None,
                 devices: vec!["/dev/net/tun"],
                 environment: BTreeMap::new(),
                 ports: vec![],
@@ -885,6 +1023,7 @@ pub(crate) mod tests {
             env: BTreeMap::new(),
             secret_env: vec![],
             publish: vec![],
+            hardening: Default::default(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -896,6 +1035,7 @@ pub(crate) mod tests {
                 container: 5432,
                 name: Some("postgres".into()),
                 protocol: Protocol::Tcp,
+                public: false,
             }],
             env: vec![
                 EnvVar {
@@ -1168,6 +1308,7 @@ pub(crate) mod tests {
             container: 8080,
             name: None,
             protocol: Protocol::Tcp,
+            public: false,
         }];
         input.services[0].spec.env.push(EnvVar {
             name: "API_PORT".into(),
@@ -1295,6 +1436,65 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn env_vars_with_when_follow_the_resource_api() {
+        let mut input = sample();
+        let api = &mut input.services[1];
+        let var = |name: &str, from: &str, when: Option<ResourceApi>| EnvVar {
+            name: name.into(),
+            from: Some(from.into()),
+            when,
+            ..Default::default()
+        };
+        api.spec.env.extend([
+            var("QUEUE_API", "resource:jobs.api", None),
+            var("SQS_QUEUE_URL", "resource:jobs.url", Some(ResourceApi::Sqs)),
+            var("AMQP_URL", "resource:jobs.url", Some(ResourceApi::Amqp)),
+            var("AMQP_VHOST", "resource:jobs.vhost", Some(ResourceApi::Amqp)),
+        ]);
+        let on = |api: ResourceApi, fields: &[(&str, &str)]| ResourceValues {
+            api,
+            fields: fields
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        };
+        input.services[1].resources.insert(
+            "jobs".into(),
+            on(
+                ResourceApi::Amqp,
+                &[
+                    ("api", "amqp"),
+                    ("url", "amqp://u:p@mq:5672/v"),
+                    ("vhost", "v"),
+                ],
+            ),
+        );
+        let r = render(&input).unwrap();
+        let env = &yaml(&r.compose)["services"]["orders-api"]["environment"];
+        assert_eq!(env["QUEUE_API"], "amqp");
+        assert_eq!(env["AMQP_VHOST"], "v");
+        // `vhost` isn't an SQS field, but SQS_QUEUE_URL isn't read at all on amqp.
+        assert!(env.get("SQS_QUEUE_URL").is_none());
+        let secrets = yaml(&r.secrets);
+        let secret_env = &secrets["services"]["orders-api"]["environment"];
+        assert_eq!(secret_env["AMQP_URL"], "amqp://u:p@mq:5672/v");
+        assert!(secret_env.get("SQS_QUEUE_URL").is_none());
+
+        input.services[1].resources.insert(
+            "jobs".into(),
+            on(
+                ResourceApi::Sqs,
+                &[("api", "sqs"), ("url", "https://sqs/1/q")],
+            ),
+        );
+        let r = render(&input).unwrap();
+        let env = &yaml(&r.compose)["services"]["orders-api"]["environment"];
+        assert_eq!(env["SQS_QUEUE_URL"], "https://sqs/1/q");
+        assert_eq!(env["QUEUE_API"], "sqs");
+        assert!(env.get("AMQP_VHOST").is_none() && env.get("AMQP_URL").is_none());
+    }
+
+    #[test]
     fn detects_image_registries() {
         assert_eq!(image_registry("postgres:16"), "docker.io");
         assert_eq!(image_registry("minio/minio:latest"), "docker.io");
@@ -1328,6 +1528,7 @@ pub(crate) mod tests {
                 container: 8080,
                 name: Some("http".into()),
                 protocol: Protocol::Tcp,
+                public: false,
             }],
             ..Default::default()
         };
@@ -1392,6 +1593,62 @@ pub(crate) mod tests {
         ]);
         let err = render(&input).unwrap_err().to_string();
         assert!(err.contains("loop"), "{err}");
+    }
+
+    #[test]
+    fn public_url_is_where_a_browser_reaches_a_service() {
+        let mut input = sample();
+        input.linked = vec![platform()];
+        input.services[1].spec.env.extend([
+            from_var("HUB_PUBLIC", "service:decision-hub.public_url"),
+            from_var("MINE", "service:orders-api.public_url"),
+        ]);
+        // Not published, not routed: the error says how to open it.
+        let err = render(&input).unwrap_err().to_string();
+        assert!(err.contains("ikit open"), "{err}");
+
+        // Published on loopback (linked) and on a private address (this workload).
+        input.linked[0].services[0].instance.publish = vec![ikit_core::PublishedPort {
+            bind: Some("127.0.0.1".into()),
+            host: 18080,
+            container: 8080,
+            udp: false,
+            auto: false,
+        }];
+        input.services[1].spec.ports = vec![
+            Port {
+                container: 9090,
+                name: Some("metrics".into()),
+                protocol: Protocol::Tcp,
+                public: false,
+            },
+            Port {
+                container: 8080,
+                name: Some("http".into()),
+                protocol: Protocol::Tcp,
+                public: true,
+            },
+        ];
+        let api_port = 8080;
+        input.services[1].instance.publish = vec![ikit_core::PublishedPort {
+            bind: Some("10.0.0.5".into()),
+            host: 13001,
+            container: api_port,
+            udp: false,
+            auto: false,
+        }];
+        let c = yaml(&render(&input).unwrap().compose);
+        let env = &c["services"]["orders-api"]["environment"];
+        assert_eq!(env["HUB_PUBLIC"], "http://localhost:18080");
+        assert_eq!(env["MINE"], "http://10.0.0.5:13001");
+
+        // A route wins.
+        input.services[1].urls = vec!["https://api.acme.test".into()];
+        let c = yaml(&render(&input).unwrap().compose);
+        assert_eq!(
+            c["services"]["orders-api"]["environment"]["MINE"],
+            "https://api.acme.test"
+        );
     }
 
     #[test]
@@ -1478,9 +1735,38 @@ pub(crate) mod tests {
             name: "KEY".into(),
             secret: true,
             generate: Some(ikit_core::Generate::Hex32),
+            ask: None,
+            ask_key: None,
+            ask_scope: None,
             ..Default::default()
         });
         let err = render(&input).unwrap_err().to_string();
         assert!(err.contains("--generate KEY"), "{err}");
+    }
+
+    #[test]
+    fn hardening_becomes_compose_keys() {
+        let mut input = sample();
+        input.services[1].instance.hardening = ikit_core::hardening::Hardening {
+            user: Some("101".into()),
+            tmpfs: Some(vec!["/var/run".into()]),
+            cap_add: Some(vec!["NET_BIND_SERVICE".into()]),
+            ..ikit_core::hardening::Profile::Restricted.settings(&Default::default())
+        };
+        let r = render(&input).unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&r.compose).unwrap();
+        let api = &doc["services"]["orders-api"];
+        assert_eq!(api["user"], "101");
+        assert_eq!(api["read_only"], true);
+        assert_eq!(api["tmpfs"][0], "/var/run");
+        assert_eq!(api["cap_drop"][0], "ALL");
+        assert_eq!(api["cap_add"][0], "NET_BIND_SERVICE");
+        assert_eq!(api["security_opt"][0], "no-new-privileges:true");
+        assert_eq!(api["pids_limit"], 512);
+        assert_eq!(api["logging"]["options"]["max-file"], "3");
+        assert_eq!(api["deploy"]["resources"]["limits"]["memory"], "512M");
+        // Off: nothing written.
+        let pg = &doc["services"]["postgres"];
+        assert!(pg.get("user").is_none() && pg.get("security_opt").is_none());
     }
 }

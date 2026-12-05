@@ -1,17 +1,23 @@
-# Create an org: a full-page form with a summary beside it.
-# Data: org (current), orgCount.
+# Create an org: a full-page form with a summary beside it. Image registry access is
+# optional: a GHCR login stored in the org, so private ghcr.io images pull (and their
+# packages show when adding services); Create a workload asks for it otherwise.
+# Data: org (current), orgCount, palette (colors to offer).
 version: 1
 state:
   newName: ""
   newDisplay: ""
   newPrefix: ""
   newEnvs: "dev,qa,stg,prod"
+  color: "#0d8af0"
+  logo: ""
+  ghcrUser: ""
+  ghcrToken: ""
 root:
   type: stack
   props: { gap: 20 }
   children:
     - { type: ui-breadcrumb, props: { items: [ { label: Orgs, href: /orgs }, { label: Create } ] } }
-    - { type: include, props: { name: head-text, with: { title: Create an org, text: "Its own state, registry (seeded with postgres, redis, …), secrets, targets and workloads. It becomes the current org." } } }
+    - { type: include, props: { name: head-text, with: { title: Create an org, text: "Its own state, registry (empty: add services from Services), secrets, targets and workloads. It becomes the current org." } } }
     - type: element
       style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
       children:
@@ -25,11 +31,14 @@ root:
                   style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
                   children:
                     - type: ui-field
-                      props: { label: Name, description: "Letters, digits, - and _. e.g. regere-ikit-test" }
-                      children: [ { type: ui-input, props: { bind: newName, placeholder: regere-ikit-test } } ]
+                      props: { label: Name, description: "Letters, digits and -; spaces become -. e.g. acme", error: "{{ replace(newName, '_', '') != newName || replace(newName, '.', '') != newName ? 'Only letters, digits and - (no _ or .)' : '' }}" }
+                      children: [ { type: ui-input, props: { bind: newName, placeholder: acme } } ]
                     - type: ui-field
                       props: { label: Display name, description: Optional }
                       children: [ { type: ui-input, props: { bind: newDisplay, placeholder: Regere ikit test } } ]
+            - type: ui-card
+              props: { title: Look }
+              children: [ { type: include, props: { name: org-look, with: { previewName: "{{ newDisplay != '' ? newDisplay : (newName != '' ? newName : 'New org') }}" } } } ]
             - type: ui-card
               props: { title: Workloads }
               children:
@@ -37,24 +46,37 @@ root:
                   style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
                   children:
                     - type: ui-field
-                      props: { label: Workload prefix, description: "Default wl-<name>; unique on shared targets" }
-                      children: [ { type: ui-input, props: { bind: newPrefix, placeholder: wl-regere-ikit } } ]
+                      props: { label: Workload prefix, description: "Default wl-<name>; unique on shared targets", error: "{{ replace(newPrefix, '_', '') != newPrefix || replace(newPrefix, '.', '') != newPrefix ? 'Only letters, digits and - (no _ or .)' : '' }}" }
+                      children: [ { type: ui-input, props: { bind: newPrefix, placeholder: "{{ 'wl-' + (newName != '' ? newName : 'acme') }}" } } ]
                     - type: ui-field
                       props: { label: Environments, description: Comma separated }
                       children: [ { type: ui-input, props: { bind: newEnvs } } ]
+            - type: ui-card
+              props: { title: Image registry access, description: "Optional. For private images on ghcr.io (GitHub Packages): ikit logs each target in before pulling, and Add a service lists the packages it can see. Leave it empty if your images are public; Create a workload asks for it when they aren't." }
+              children:
+                - type: element
+                  style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
+                  children:
+                    - type: ui-field
+                      props: { label: GitHub user }
+                      children: [ { type: ui-input, props: { bind: ghcrUser, placeholder: your GitHub login }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                    - type: ui-field
+                      props: { label: "Token (classic, read:packages)", description: "Kept in the org's encrypted secrets, never shown again." }
+                      children: [ { type: ui-input, props: { bind: ghcrToken, type: password, placeholder: "ghp_…" }, attrs: { autocomplete: "off" } } ]
         - type: ui-card
           props: { title: Summary }
           children:
             - type: ui-description-list
               props: { divided: true }
               children:
-                - { type: ui-description-item, props: { label: Org, value: "{{ newName }}" } }
-                - { type: ui-description-item, props: { label: Workloads named, value: "{{ (newPrefix == '' ? 'wl-' + newName : newPrefix) + '-<env>-001' }}" } }
+                - { type: ui-description-item, props: { label: Org, value: "{{ lower(replace(trim(newName), ' ', '-')) }}" } }
+                - { type: ui-description-item, props: { label: Workloads named, value: "{{ lower(replace(trim(newPrefix == '' ? 'wl-' + newName : newPrefix), ' ', '-')) + '-<env>-001' }}" } }
                 - { type: ui-description-item, props: { label: Environments, value: "{{ newEnvs }}" } }
+                - { type: ui-description-item, props: { label: ghcr.io login, value: "{{ ghcrToken == '' ? 'None (public images, or later)' : (ghcrUser == '' ? 'with a token' : ghcrUser) }}" } }
             - type: ui-button
-              props: { label: Create org, disabled: "{{ newName == '' }}" }
+              props: { label: Create org, disabled: "{{ newName == '' || replace(newName, '_', '') != newName || replace(newName, '.', '') != newName || replace(newPrefix, '_', '') != newPrefix || replace(newPrefix, '.', '') != newPrefix }}" }
               style: { width: 100%, margin-top: 16 }
               on:
                 click:
-                  - { action: submit, endpoint: /api/orgs, body: { name: "{{ newName }}", displayName: "{{ newDisplay }}", prefix: "{{ newPrefix }}", envs: "{{ newEnvs }}" }, into: resp }
+                  - { action: submit, endpoint: /api/orgs, body: { name: "{{ newName }}", displayName: "{{ newDisplay }}", prefix: "{{ newPrefix }}", envs: "{{ newEnvs }}", color: "{{ color }}", logo: "{{ logo }}", ghcrUser: "{{ ghcrUser }}", ghcrToken: "{{ ghcrToken }}" }, into: resp }
                   - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

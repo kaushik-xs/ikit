@@ -1,6 +1,6 @@
 //! In-place edits of registry services and versions (`ikit registry set` / `version set`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ikit_core::registry::{EnvVar, Port, ServiceDef, VersionDef, Volume};
 use ikit_core::{Category, Dependency, Need, RegistryEntry, RegistryVersion};
@@ -17,6 +17,8 @@ pub struct ServiceChanges {
     pub description: Option<Option<String>>,
     pub owner: Option<Option<String>>,
     pub homepage: Option<Option<String>>,
+    /// Logo URL; `Some(None)` clears it.
+    pub icon: Option<Option<String>>,
     pub category: Option<Category>,
     /// Replaces all tags.
     pub tags: Option<Vec<String>>,
@@ -30,6 +32,7 @@ impl ServiceChanges {
             && self.description.is_none()
             && self.owner.is_none()
             && self.homepage.is_none()
+            && self.icon.is_none()
             && self.category.is_none()
             && self.tags.is_none()
             && self.add_tags.is_empty()
@@ -62,9 +65,23 @@ pub struct VersionChanges {
     pub remove_volumes: Vec<String>,
     pub remove_depends_on: Vec<String>,
     pub remove_needs: Vec<String>,
+    /// Env var descriptions by name; "" clears one. The var must be there after `env`.
+    pub env_descriptions: BTreeMap<String, String>,
 }
 
 impl VersionChanges {
+    /// Whether it changes nothing but env vars, which [`App::registry_env_update`] can
+    /// carry on to later versions.
+    pub fn env_only(&self) -> bool {
+        Self {
+            env: vec![],
+            remove_env: vec![],
+            env_descriptions: BTreeMap::new(),
+            ..self.clone()
+        }
+        .is_empty()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.image.is_none()
             && self.digest.is_none()
@@ -82,6 +99,7 @@ impl VersionChanges {
             && self.remove_depends_on.is_empty()
             && self.needs.is_empty()
             && self.remove_needs.is_empty()
+            && self.env_descriptions.is_empty()
     }
 }
 
@@ -90,6 +108,15 @@ pub struct VersionUpdate {
     pub version: RegistryVersion,
     /// Workload services (`workload/service`) running this version; their specs were rewritten.
     pub affected: Vec<String>,
+}
+
+/// A version's new definition, checked and ready to write.
+struct PlannedVersion {
+    def: VersionDef,
+    /// The env it declared before, for the history.
+    old_env: Vec<ikit_core::registry::EnvVar>,
+    affected: Vec<String>,
+    workloads: BTreeSet<String>,
 }
 
 fn nothing_to_change() -> AppError {
@@ -137,6 +164,7 @@ impl App {
             description,
             owner,
             homepage,
+            icon,
             category,
             tags,
             add_tags,
@@ -150,6 +178,9 @@ impl App {
         }
         if let Some(v) = owner {
             def.owner = v;
+        }
+        if let Some(v) = icon {
+            def.icon = v;
         }
         if let Some(v) = homepage {
             def.homepage = v;
@@ -183,6 +214,80 @@ impl App {
             return Err(nothing_to_change());
         }
         let entry = self.registry_show(name).await?;
+        let planned = self.plan_version(&entry, version, changes).await?;
+        let mut done = self
+            .commit_versions(name, vec![(version.clone(), planned)])
+            .await?;
+        Ok(done.remove(0))
+    }
+
+    /// Changes env vars of `version` and, with `onward`, of every later version too (by
+    /// semver, deprecated ones included), so a var added now isn't lost on the next
+    /// upgrade. Removing a var later versions don't have skips them. Every version is
+    /// checked before any is written: a change one of them refuses changes none.
+    pub async fn registry_env_update(
+        &self,
+        name: &str,
+        version: &Version,
+        changes: VersionChanges,
+        onward: bool,
+    ) -> Result<Vec<VersionUpdate>> {
+        if changes.is_empty() {
+            return Err(nothing_to_change());
+        }
+        if onward && !changes.env_only() {
+            return Err(AppError::Invalid(
+                "only env var changes can go to later versions too; change the rest one version at a time"
+                    .to_owned(),
+            ));
+        }
+        let entry = self.registry_show(name).await?;
+        if entry.version(version).is_none() {
+            return Err(AppError::NotFound(format!("{name}@{version}")));
+        }
+        let mut targets: Vec<&Version> = vec![version];
+        if onward {
+            let mut later: Vec<&Version> = entry
+                .versions
+                .iter()
+                .map(|v| &v.version)
+                .filter(|v| *v > version)
+                .collect();
+            later.sort();
+            targets.extend(later);
+        }
+        let mut planned = Vec::new();
+        for (i, v) in targets.into_iter().enumerate() {
+            let mut c = changes.clone();
+            if i > 0 {
+                // Later versions take what applies to them: removals of vars they have,
+                // descriptions of vars they end up with.
+                let stored = entry.version(v).expect("listed above");
+                c.remove_env.retain(|n| stored.spec.env_var(n).is_some());
+                c.env_descriptions.retain(|n, _| {
+                    stored.spec.env_var(n).is_some() || c.env.iter().any(|e| &e.name == n)
+                });
+                if c.is_empty() {
+                    continue;
+                }
+            }
+            let p = self.plan_version(&entry, v, c).await.map_err(|e| match e {
+                AppError::Invalid(msg) if i > 0 => AppError::Invalid(format!("{name}@{v}: {msg}")),
+                e => e,
+            })?;
+            planned.push((v.clone(), p));
+        }
+        self.commit_versions(name, planned).await
+    }
+
+    /// `version`'s definition after `changes`, checked against the services running it.
+    async fn plan_version(
+        &self,
+        entry: &RegistryEntry,
+        version: &Version,
+        changes: VersionChanges,
+    ) -> Result<PlannedVersion> {
+        let name = entry.service.name.as_str();
         let stored = entry
             .version(version)
             .ok_or_else(|| AppError::NotFound(format!("{name}@{version}")))?;
@@ -242,8 +347,21 @@ impl App {
                 if var.allowed.is_empty() {
                     var.allowed = existing.allowed.clone();
                 }
+                // A generated secret stays generated when its other details change.
+                if var.secret {
+                    var.generate = var.generate.or(existing.generate);
+                }
             }
             upsert(&mut def.env, var, |e| e.name.clone());
+        }
+        for (var, text) in c.env_descriptions {
+            let Some(e) = def.env.iter_mut().find(|e| e.name == var) else {
+                return Err(AppError::Invalid(format!(
+                    "{name}@{version} has no env var `{var}` to describe"
+                )));
+            };
+            let text = text.trim();
+            e.description = (!text.is_empty()).then(|| text.to_owned());
         }
         for p in c.ports {
             upsert(&mut def.ports, p, |p| p.container);
@@ -255,7 +373,7 @@ impl App {
             upsert(&mut def.depends_on, d, |d| d.name.clone());
         }
 
-        let mut check = ServiceDef::from(&entry);
+        let mut check = ServiceDef::from(entry);
         check.versions = vec![def.clone()];
         check.validate()?;
 
@@ -276,7 +394,7 @@ impl App {
             };
             let mut env = instance.env.clone();
             for key in &instance.secret_env {
-                env.insert(key.clone(), "<keychain>".to_owned());
+                env.insert(key.clone(), "<secret>".to_owned());
             }
             let label = format!("{}/{}", usage.workload, usage.service);
             if let Err(e) = split_env(&usage.service, &spec, env) {
@@ -291,20 +409,73 @@ impl App {
                 broken.join("\n  ")
             )));
         }
+        Ok(PlannedVersion {
+            def,
+            old_env: stored.spec.env.clone(),
+            affected,
+            workloads,
+        })
+    }
 
-        if !self.store.registry().update_version(name, &def).await? {
-            return Err(AppError::NotFound(format!("{name}@{version}")));
+    /// Writes planned versions, then rewrites the specs of the workloads running them.
+    async fn commit_versions(
+        &self,
+        name: &str,
+        planned: Vec<(Version, PlannedVersion)>,
+    ) -> Result<Vec<VersionUpdate>> {
+        let mut workloads = BTreeSet::new();
+        let mut entries = Vec::new();
+        for (version, p) in &planned {
+            workloads.extend(p.workloads.iter().cloned());
+            entries.extend(
+                ikit_core::env_history::image_changes(&p.old_env, &p.def.env)
+                    .into_iter()
+                    .map(|d| ikit_core::env_history::EnvChangeEntry {
+                        workload: None,
+                        service: None,
+                        registry: name.to_owned(),
+                        version: version.to_string(),
+                        name: d.name,
+                        change: d.change,
+                        secret: d.secret,
+                        old_value: d.old_value,
+                        new_value: d.new_value,
+                        detail: d.detail,
+                    }),
+            );
         }
+        // Every version at once, with its history: a failure writes none.
+        let defs: Vec<VersionDef> = planned.iter().map(|(_, p)| p.def.clone()).collect();
+        let batch = crate::env_history::batch_id();
+        self.store
+            .registry()
+            .update_versions(
+                name,
+                &defs,
+                (!entries.is_empty()).then_some(ikit_state::EnvHistoryWrite {
+                    batch: &batch,
+                    actor: self.actor(),
+                    entries: &entries,
+                }),
+            )
+            .await?;
         for wl in &workloads {
             self.write_spec(wl).await?;
         }
-        let version = self
-            .registry_show(name)
-            .await?
-            .version(version)
-            .cloned()
-            .ok_or_else(|| AppError::NotFound(format!("{name}@{version}")))?;
-        Ok(VersionUpdate { version, affected })
+        let entry = self.registry_show(name).await?;
+        planned
+            .into_iter()
+            .map(|(version, p)| {
+                let version = entry
+                    .version(&version)
+                    .cloned()
+                    .ok_or_else(|| AppError::NotFound(format!("{name}@{version}")))?;
+                Ok(VersionUpdate {
+                    version,
+                    affected: p.affected,
+                })
+            })
+            .collect()
     }
 }
 
@@ -347,6 +518,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn icons_are_set_cleared_and_survive_export_and_import() {
+        let (_dir, app, _) = app().await;
+        let logo = "https://cdn.example/postgres.png";
+        let set = ServiceChanges {
+            icon: Some(Some(logo.into())),
+            ..Default::default()
+        };
+        let entry = app.registry_update("postgres", set).await.unwrap();
+        assert_eq!(entry.service.icon.as_deref(), Some(logo));
+
+        // Exported YAML carries it, and importing that file into another org keeps it.
+        let file = app.registry_export().await.unwrap();
+        let yaml = serde_yaml_ng::to_string(&file).unwrap();
+        assert!(yaml.contains(&format!("icon: {logo}")), "{yaml}");
+        let (_dir2, other, _) = crate::testing::app().await;
+        let back: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(&yaml).unwrap();
+        other
+            .registry_import(&back, ikit_core::registry::ImportMode::Merge)
+            .await
+            .unwrap();
+        assert_eq!(
+            other
+                .registry_show("postgres")
+                .await
+                .unwrap()
+                .service
+                .icon
+                .as_deref(),
+            Some(logo)
+        );
+
+        let clear = ServiceChanges {
+            icon: Some(None),
+            ..Default::default()
+        };
+        let entry = app.registry_update("postgres", clear).await.unwrap();
+        assert_eq!(entry.service.icon, None);
+    }
+
+    #[tokio::test]
     async fn update_version_upserts_spec_entries() {
         let (_dir, app, _) = app().await;
         let changes = VersionChanges {
@@ -360,6 +571,7 @@ mod tests {
                 container: 5433,
                 name: Some("alt".into()),
                 protocol: Default::default(),
+                public: false,
             }],
             remove_volumes: vec!["data".into()],
             ..Default::default()
@@ -409,7 +621,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let env = BTreeMap::from([
             ("POSTGRES_PASSWORD".to_owned(), "pw".to_owned()),
             ("POSTGRES_DB".to_owned(), "orders".to_owned()),
@@ -420,8 +632,9 @@ mod tests {
             constraint: "16".parse().unwrap(),
             group: Category::Data,
             env,
+            backends: Vec::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
 
@@ -435,7 +648,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            err.to_string().contains("wl-acme-dev-001/postgres"),
+            err.to_string().contains("dev-wl-acme-00001/postgres"),
             "{err}"
         );
         let new_required = VersionChanges {
@@ -461,8 +674,195 @@ mod tests {
             .registry_version_update("postgres", &v("16.6.0"), image)
             .await
             .unwrap();
-        assert_eq!(update.affected, ["wl-acme-dev-001/postgres"]);
-        let spec = std::fs::read_to_string(app.org().workload_spec("wl-acme-dev-001")).unwrap();
+        assert_eq!(update.affected, ["dev-wl-acme-00001/postgres"]);
+        let spec = std::fs::read_to_string(app.org().workload_spec("dev-wl-acme-00001")).unwrap();
         assert!(spec.contains("postgres:16.6-bookworm"), "{spec}");
+    }
+
+    async fn with_versions(app: &App, versions: &[&str]) {
+        for ver in versions {
+            let add = crate::registry::AddVersion {
+                version: v(ver),
+                image: format!("redis:{ver}"),
+                digest: None,
+                release_notes: None,
+                spec: None,
+                copy_from: None,
+            };
+            app.registry_version_add("redis", add).await.unwrap();
+        }
+    }
+
+    fn var(name: &str, default: Option<&str>) -> EnvVar {
+        EnvVar {
+            name: name.into(),
+            default: default.map(Into::into),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn env_changes_carry_on_to_later_versions_only() {
+        let (_dir, app, _) = app().await;
+        let first = app.registry_show("redis").await.unwrap().versions[0]
+            .version
+            .clone();
+        with_versions(&app, &["99.1.0", "99.2.0"]).await;
+        let changes = VersionChanges {
+            env: vec![var("LOG_LEVEL", Some("info"))],
+            env_descriptions: BTreeMap::from([("LOG_LEVEL".into(), "How chatty".into())]),
+            ..Default::default()
+        };
+        let done = app
+            .registry_env_update("redis", &v("99.1.0"), changes, true)
+            .await
+            .unwrap();
+        let changed: Vec<String> = done.iter().map(|u| u.version.version.to_string()).collect();
+        assert_eq!(changed, ["99.1.0", "99.2.0"]);
+        let entry = app.registry_show("redis").await.unwrap();
+        for ver in ["99.1.0", "99.2.0"] {
+            let e = entry
+                .version(&v(ver))
+                .unwrap()
+                .spec
+                .env_var("LOG_LEVEL")
+                .cloned()
+                .unwrap();
+            assert_eq!(e.default.as_deref(), Some("info"));
+            assert_eq!(e.description.as_deref(), Some("How chatty"));
+        }
+        assert!(
+            entry
+                .version(&first)
+                .unwrap()
+                .spec
+                .env_var("LOG_LEVEL")
+                .is_none(),
+            "older untouched"
+        );
+
+        // Removing it from the first carries on too; a later version without it is skipped.
+        let only_first = VersionChanges {
+            remove_env: vec!["LOG_LEVEL".into()],
+            ..Default::default()
+        };
+        app.registry_env_update("redis", &v("99.2.0"), only_first, false)
+            .await
+            .unwrap();
+        let remove = VersionChanges {
+            remove_env: vec!["LOG_LEVEL".into()],
+            ..Default::default()
+        };
+        let done = app
+            .registry_env_update("redis", &v("99.1.0"), remove, true)
+            .await
+            .unwrap();
+        assert_eq!(done.len(), 1);
+
+        // Only env changes carry on.
+        let image = VersionChanges {
+            image: Some("redis:x".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            app.registry_env_update("redis", &v("99.1.0"), image, true)
+                .await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_refused_later_version_changes_none() {
+        let (_dir, app, _) = app().await;
+        with_versions(&app, &["99.1.0", "99.2.0"]).await;
+        // A describing a var it doesn't have is refused outright.
+        let nope = VersionChanges {
+            env_descriptions: BTreeMap::from([("NOPE".into(), "x".into())]),
+            ..Default::default()
+        };
+        assert!(
+            app.registry_env_update("redis", &v("99.1.0"), nope, true)
+                .await
+                .is_err()
+        );
+        let changes = VersionChanges {
+            env: vec![var("A", None)],
+            ..Default::default()
+        };
+        app.registry_env_update("redis", &v("99.1.0"), changes, true)
+            .await
+            .unwrap();
+        // A removal one version refuses (it has a service on it) stops all of them.
+        app.target_attach("laptop", Connection::Local)
+            .await
+            .unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        let req = ServiceRequest {
+            name: None,
+            registry: "redis".into(),
+            constraint: "=99.2.0".parse().unwrap(),
+            group: Category::Data,
+            env: BTreeMap::from([("A".to_owned(), "set".to_owned())]),
+            backends: Vec::new(),
+        };
+        app.services_add("dev-wl-acme-00001", vec![req])
+            .await
+            .unwrap();
+        let remove = VersionChanges {
+            remove_env: vec!["A".into()],
+            ..Default::default()
+        };
+        let err = app
+            .registry_env_update("redis", &v("99.1.0"), remove, true)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("99.2.0"), "{err}");
+        let entry = app.registry_show("redis").await.unwrap();
+        assert!(
+            entry
+                .version(&v("99.1.0"))
+                .unwrap()
+                .spec
+                .env_var("A")
+                .is_some(),
+            "unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_generated_secret_stays_generated() {
+        let (_dir, app, _) = app().await;
+        with_versions(&app, &["99.1.0"]).await;
+        let gen_ = VersionChanges {
+            env: vec![EnvVar {
+                name: "TOKEN".into(),
+                secret: true,
+                generate: Some(ikit_core::Generate::Hex32),
+                ask: None,
+                ask_key: None,
+                ask_scope: None,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        app.registry_env_update("redis", &v("99.1.0"), gen_, false)
+            .await
+            .unwrap();
+        let edit = VersionChanges {
+            env: vec![EnvVar {
+                name: "TOKEN".into(),
+                secret: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let done = app
+            .registry_env_update("redis", &v("99.1.0"), edit, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            done[0].version.spec.env_var("TOKEN").unwrap().generate,
+            Some(ikit_core::Generate::Hex32)
+        );
     }
 }

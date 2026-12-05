@@ -1,0 +1,42 @@
+# Edit an org: its display name, color (the console's accent while it shows the org) and
+# logo (`ikit org set`). The page itself wears the org's current color.
+# Data: orgName, displayName, color, logo, palette, crumbs.
+version: 1
+state:
+  displayName: '{{ displayName }}'
+  color: '{{ color }}'
+  logo: '{{ logo }}'
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - { type: include, props: { name: head-text, with: { title: "Edit {{ orgName }}", text: "How the org looks in the console. Its name, prefix and environments stay as they are." } } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-card
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: ui-field
+                  props: { label: Display name, description: "Shown in the org switcher; blank shows its name." }
+                  children: [ { type: ui-input, props: { bind: displayName, placeholder: "{{ orgName }}" } } ]
+                - { type: include, props: { name: org-look, with: { previewName: "{{ displayName != '' ? displayName : orgName }}" } } }
+        - type: ui-card
+          props: { title: Save }
+          children:
+            - type: stack
+              props: { gap: 12 }
+              children:
+                - { type: text, props: { value: "The new color shows on the next page you open." }, attrs: { class: mut } }
+                - type: ui-button
+                  props: { label: Save }
+                  style: { width: 100% }
+                  on:
+                    click:
+                      - { action: submit, endpoint: /api/orgs/edit, body: { name: "{{ orgName }}", displayName: "{{ displayName }}", color: "{{ color }}", logo: "{{ logo }}" }, into: resp }
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                - { type: ui-button, props: { label: Secrets, variant: outline, href: "/orgs/secrets?name={{ orgName }}" }, style: { width: 100% } }
+                - { type: ui-button, props: { label: Back to orgs, variant: outline, href: /orgs }, style: { width: 100% } }

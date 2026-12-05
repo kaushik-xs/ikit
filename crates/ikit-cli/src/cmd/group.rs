@@ -3,7 +3,7 @@ use std::fmt;
 
 use anyhow::{Context, bail};
 use clap::Subcommand;
-use ikit_app::{App, RegistryFilter, ServiceRequest};
+use ikit_app::{App, NeedBackend, RegistryFilter, ServiceRequest};
 use ikit_core::{Category, Dependency, RegistryEntry, RegistryVersion, VersionConstraint};
 use inquire::{Confirm, MultiSelect, Password, PasswordDisplayMode, Select, Text};
 
@@ -30,6 +30,12 @@ pub enum GroupCmd {
         /// IKIT_SECRET_<SERVICE>_<KEY>.
         #[arg(long = "set", value_name = "SERVICE.KEY=VALUE")]
         set: Vec<String>,
+        /// Backend for one of a service's own buckets or queues: SERVICE.NEED=BACKEND
+        /// (repeatable), SERVICE being the instance name, e.g. sim.jobs=rabbitmq. It must speak
+        /// one of the APIs the need lists. Others go on the env's binding; interactively, a
+        /// need with several candidate backends is asked about.
+        #[arg(long = "backend", value_name = "SERVICE.NEED=BACKEND")]
+        backend: Vec<String>,
     },
     /// List groups and their services.
     #[command(alias = "ls")]
@@ -53,18 +59,24 @@ pub async fn run(ctx: &Ctx, cmd: GroupCmd) -> anyhow::Result<()> {
             with_deps,
             all_categories,
             set,
+            backend,
         } => {
-            add(
-                ctx,
-                &app,
-                &wl,
-                kind,
-                services,
-                with_deps,
-                all_categories,
-                set,
-            )
-            .await
+            let picked = if !services.is_empty() {
+                services
+            } else if ctx.interactive {
+                pick_services(&app, (!all_categories).then_some(kind)).await?
+            } else {
+                bail!("--services is required when prompts are disabled");
+            };
+            let wanted = picked
+                .into_iter()
+                .map(|dep| Wanted {
+                    dep,
+                    name: None,
+                    group: Some(kind),
+                })
+                .collect();
+            add(ctx, &app, &wl, wanted, with_deps, set, backend).await
         }
         GroupCmd::List => {
             let services = app.services_list(&wl).await?;
@@ -119,31 +131,32 @@ struct Pending {
     version: RegistryVersion,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn add(
+/// A registry service to add: under `name` (default: the registry name), in `group`
+/// (default: the registry service's category).
+pub struct Wanted {
+    pub dep: Dependency,
+    pub name: Option<String>,
+    pub group: Option<Category>,
+}
+
+/// Adds services to the workload: resolves them, offers (or adds) missing dependencies,
+/// collects env values from `--set`, `IKIT_SECRET_*` and prompts, then writes them all at
+/// once. Shared by `ikit sg add` and `ikit svc add`.
+pub async fn add(
     ctx: &Ctx,
     app: &App,
     wl: &str,
-    kind: Category,
-    services: Vec<Dependency>,
+    wanted: Vec<Wanted>,
     with_deps: bool,
-    all_categories: bool,
     set: Vec<String>,
+    backend: Vec<String>,
 ) -> anyhow::Result<()> {
-    let picked = if !services.is_empty() {
-        services
-    } else if ctx.interactive {
-        pick_services(app, kind, all_categories).await?
-    } else {
-        bail!("--services is required when prompts are disabled");
-    };
-
     let mut pending = Vec::new();
-    for dep in picked {
+    for Wanted { dep, name, group } in wanted {
         let (entry, version) = app.registry_resolve(&dep.name, &dep.constraint).await?;
         pending.push(Pending {
-            name: dep.name,
-            group: kind,
+            name: name.unwrap_or(dep.name),
+            group: group.unwrap_or(entry.service.category),
             constraint: dep.constraint,
             entry,
             version,
@@ -152,15 +165,19 @@ async fn add(
     add_dependencies(ctx, app, wl, &mut pending, with_deps).await?;
 
     let mut values = parse_sets(&set, &pending)?;
+    let mut chosen = parse_backends(&backend, &pending)?;
     let mut requests = Vec::new();
     for p in &pending {
         let env = collect_env(ctx, p, values.remove(&p.name).unwrap_or_default())?;
+        let mut backends = chosen.remove(&p.name).unwrap_or_default();
+        pick_backends(ctx, app, wl, p, &mut backends).await?;
         requests.push(ServiceRequest {
             name: Some(p.name.clone()),
             registry: p.entry.service.name.clone(),
             constraint: p.constraint.clone(),
             group: p.group,
             env,
+            backends,
         });
     }
 
@@ -180,12 +197,12 @@ async fn add(
     Ok(())
 }
 
-async fn pick_services(
+/// Asks which registry services to add (only those of `category`, when given) and a
+/// version constraint for each.
+pub async fn pick_services(
     app: &App,
-    kind: Category,
-    all_categories: bool,
+    category: Option<Category>,
 ) -> anyhow::Result<Vec<Dependency>> {
-    let category = (!all_categories).then_some(kind);
     let entries = app
         .registry_list(&RegistryFilter {
             category,
@@ -197,9 +214,12 @@ async fn pick_services(
         .filter(|e| e.latest().is_some())
         .collect();
     if entries.is_empty() {
-        bail!(
-            "the registry has no {kind} services; add one with `ikit registry add` or pass --all-categories"
-        );
+        match category {
+            Some(kind) => bail!(
+                "the registry has no {kind} services; add one with `ikit registry add` or pass --all-categories"
+            ),
+            None => bail!("the registry has no services; add one with `ikit registry add`"),
+        }
     }
 
     struct ServiceChoice(RegistryEntry);
@@ -220,7 +240,10 @@ async fn pick_services(
         }
     }
     let chosen = MultiSelect::new(
-        &format!("Services for the {kind} group:"),
+        &match category {
+            Some(kind) => format!("Services for the {kind} group:"),
+            None => "Services to add:".to_owned(),
+        },
         entries.into_iter().map(ServiceChoice).collect(),
     )
     .with_help_message("space to select, enter to confirm, type to filter")
@@ -337,6 +360,105 @@ async fn add_dependencies(
     Ok(())
 }
 
+/// `--backend SERVICE.NEED=BACKEND` values, by service instance.
+fn parse_backends(
+    values: &[String],
+    pending: &[Pending],
+) -> anyhow::Result<BTreeMap<String, Vec<NeedBackend>>> {
+    let mut out: BTreeMap<String, Vec<NeedBackend>> = BTreeMap::new();
+    for v in values {
+        let parsed = v
+            .split_once('=')
+            .and_then(|(addr, backend)| Some((addr.split_once('.')?, backend)))
+            .filter(|((s, n), b)| !s.is_empty() && !n.is_empty() && !b.is_empty());
+        let Some(((service, need), backend)) = parsed else {
+            bail!("--backend takes SERVICE.NEED=BACKEND, e.g. sim.jobs=rabbitmq; not `{v}`");
+        };
+        if !pending.iter().any(|p| p.name == service) {
+            bail!("--backend {v}: `{service}` is not one of the services being added");
+        }
+        out.entry(service.to_owned())
+            .or_default()
+            .push(NeedBackend {
+                need: need.to_owned(),
+                backend: backend.to_owned(),
+            });
+    }
+    Ok(out)
+}
+
+/// Asks which backend each of the service's own needs goes on, when more than one backend
+/// speaks its APIs and `--backend` didn't say. The env's binding is the default.
+async fn pick_backends(
+    ctx: &Ctx,
+    app: &App,
+    wl: &str,
+    p: &Pending,
+    chosen: &mut Vec<NeedBackend>,
+) -> anyhow::Result<()> {
+    let needs: Vec<_> = p
+        .version
+        .spec
+        .needs
+        .iter()
+        .filter(|n| n.uses.is_none() && !chosen.iter().any(|c| c.need == n.name))
+        .collect();
+    if !ctx.interactive || needs.is_empty() {
+        return Ok(());
+    }
+    let env = app.workload_get(wl).await?.env;
+    let backends = app.resource_backend_list().await?;
+    let bindings = app.resource_bindings().await?;
+    for need in needs {
+        let apis = need.apis();
+        let candidates: Vec<_> = backends.iter().filter(|b| need.speaks(b.api)).collect();
+        if candidates.len() < 2 {
+            continue;
+        }
+        let default = apis.iter().find_map(|a| {
+            bindings
+                .iter()
+                .find(|b| b.env == env && b.api == *a)
+                .map(|b| b.backend.as_str())
+        });
+        let labels: Vec<String> = candidates
+            .iter()
+            .map(|b| {
+                let mark = if Some(b.name.as_str()) == default {
+                    format!(", {env} default")
+                } else {
+                    String::new()
+                };
+                format!("{} ({}{mark})", b.name, b.api)
+            })
+            .collect();
+        let start = candidates
+            .iter()
+            .position(|b| Some(b.name.as_str()) == default)
+            .unwrap_or(0);
+        let picked = Select::new(
+            &format!(
+                "{}.{} ({} · {}) goes on:",
+                p.name,
+                need.name,
+                apis[0].kind(),
+                need.apis_label()
+            ),
+            labels.clone(),
+        )
+        .with_starting_cursor(start)
+        .prompt()?;
+        let i = labels.iter().position(|l| *l == picked).unwrap_or(start);
+        if Some(candidates[i].name.as_str()) != default {
+            chosen.push(NeedBackend {
+                need: need.name.clone(),
+                backend: candidates[i].name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Groups `SERVICE.KEY=VALUE` assignments by service, rejecting secrets and unknown services.
 fn parse_sets(
     set: &[String],
@@ -411,7 +533,9 @@ fn collect_env(
             .unwrap_or_else(|| "required".to_owned());
         let value = if var.secret {
             Password::new(&label)
-                .with_help_message(&format!("{help} (stored in the keychain)"))
+                .with_help_message(&format!(
+                    "{help} (stored in the org's encrypted secrets file)"
+                ))
                 .with_display_mode(PasswordDisplayMode::Masked)
                 .prompt()?
         } else if !var.allowed.is_empty() {

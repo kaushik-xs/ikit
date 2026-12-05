@@ -10,12 +10,27 @@
 //! Environment: IKIT_BIN (the ikit binary), IKIT_HOME (passed to ikit), IKIT_DEPLOY_DIR
 //! (deploy/regere for Launch), IKIT_CONSOLE_UI (read the screens from a folder).
 
+mod access;
+mod alerts;
+mod creds;
+mod env;
 mod environment;
 mod ikit;
 mod jobs;
 mod launch;
+mod manage;
+mod ops;
 mod pages;
+mod ports;
+mod promote;
 mod render;
+mod runbooks;
+mod scripts;
+mod security;
+mod setup;
+mod stacks;
+mod timeline;
+mod version;
 mod watch;
 
 use anyhow::{Result, bail};
@@ -41,6 +56,10 @@ pub struct App {
     /// it once; the console then keeps it in an HttpOnly, SameSite=Strict cookie.
     pub token: Option<String>,
     pub watch: watch::Watch,
+    /// Alerts sent from here.
+    pub alerts: alerts::Log,
+    /// The listener for teammates (viewer links only), if IKIT_CONSOLE_SHARE_ADDR is set.
+    pub share: Option<std::net::SocketAddr>,
     /// Answers of the launches started here, to try again with. In memory only: they hold
     /// secrets.
     pub news: std::sync::Mutex<HashMap<u64, environment::New>>,
@@ -83,9 +102,15 @@ type Shared = Arc<App>;
 
 /// Requests must name this console as their host (no DNS rebinding) and, when they change
 /// something, come from its own pages (no cross-site posts).
-async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response {
+///
+/// On the share listener (`shared`) only viewer links sign in. A viewer can look at every
+/// page, but not run, change or reveal anything.
+async fn guard(State((app, shared)): State<(Shared, bool)>, req: Request, next: Next) -> Response {
     let ok_host = |h: &str| {
         let h = h.trim();
+        if shared {
+            return app.share.is_some_and(|a| a.to_string() == h);
+        }
         [
             format!("127.0.0.1:{}", app.port),
             format!("localhost:{}", app.port),
@@ -106,34 +131,60 @@ async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response 
         )
             .into_response();
     }
-    // Login: the token in the link once, then the cookie.
-    if let Some(token) = &app.token {
-        let from_query = req.uri().query().and_then(|q| {
-            q.split('&')
-                .find_map(|kv| kv.strip_prefix("token="))
-                .map(String::from)
-        });
-        if let Some(t) = from_query
-            && same(&t, token)
-        {
-            let path = req.uri().path().to_string();
-            let cookie =
-                format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000");
-            return (
-                [(header::SET_COOKIE, cookie), (header::LOCATION, path)],
-                StatusCode::SEE_OTHER,
-            )
-                .into_response();
+    // Login: the token in the link once, then the cookie. The owner's token, or a viewer's.
+    let role_of = |t: &str| -> Option<access::Role> {
+        if !shared && app.token.as_deref().is_some_and(|o| same(t, o)) {
+            return Some(access::Role::Owner);
         }
-        if !cookie_token(&req).is_some_and(|c| same(&c, token)) {
-            if req.uri().path().starts_with("/api/") {
+        access::viewer(t).map(|_| access::Role::Viewer)
+    };
+    let role = match &app.token {
+        None if !shared => access::Role::Owner,
+        None => return (StatusCode::FORBIDDEN, "sign-in is off").into_response(),
+        Some(_) => {
+            let from_query = req.uri().query().and_then(|q| {
+                q.split('&')
+                    .find_map(|kv| kv.strip_prefix("token="))
+                    .map(String::from)
+            });
+            if let Some(t) = from_query
+                && role_of(&t).is_some()
+            {
+                let path = req.uri().path().to_string();
+                let cookie =
+                    format!("{COOKIE}={t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000");
                 return (
-                    StatusCode::UNAUTHORIZED,
-                    AxJson(json!({ "error": "signed out: open the link the console printed" })),
+                    [(header::SET_COOKIE, cookie), (header::LOCATION, path)],
+                    StatusCode::SEE_OTHER,
                 )
                     .into_response();
             }
-            return (StatusCode::UNAUTHORIZED, Html(LOCKED)).into_response();
+            match cookie_token(&req).and_then(|c| role_of(&c)) {
+                Some(r) => r,
+                None => {
+                    if req.uri().path().starts_with("/api/") {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            AxJson(
+                                json!({ "error": "signed out: open the link the console printed" }),
+                            ),
+                        )
+                            .into_response();
+                    }
+                    return (StatusCode::UNAUTHORIZED, Html(LOCKED)).into_response();
+                }
+            }
+        }
+    };
+    if role == access::Role::Viewer {
+        let path = req.uri().path();
+        let reveals = path == "/api/secret" || path == "/access" || path.starts_with("/api/access");
+        if req.method() != axum::http::Method::GET || reveals {
+            return (
+                StatusCode::FORBIDDEN,
+                AxJson(json!({ "error": "This is a read-only link: it can look, not change. Ask whoever runs the console." })),
+            )
+                .into_response();
         }
     }
     if req.method() != axum::http::Method::GET {
@@ -158,7 +209,7 @@ async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response 
                 .into_response();
         }
     }
-    next.run(req).await
+    access::ROLE.scope(role, next.run(req)).await
 }
 
 fn bad(msg: impl std::fmt::Display) -> Response {
@@ -184,11 +235,46 @@ fn request_key(request: &impl serde::Serialize) -> u64 {
     h.finish()
 }
 
+/// A name ikit can be given as an argument: never one that starts with `-`, which it would
+/// read as an option.
+/// A name as typed, the way ikit takes names: spaces become `-` and letters lowercase
+/// ("My Server" → "my-server"). Anything else (`_`, `.`) is left for [`slug_ok`] to refuse.
+pub(crate) fn slug_name(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase()
+}
+
+/// A new org's name or workload prefix, as ikit takes them (`ikit_core::is_slug`):
+/// lowercase letters, digits and `-`, starting with a letter or digit, not ending with `-`.
+pub(crate) fn slug_ok(s: &str) -> bool {
+    (1..=63).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && !s.ends_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 fn name_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
+        && !s.starts_with('-')
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// A workload name as typed: empty (the generated name), or slug characters and the
+/// `{…}` placeholders `ikit wl create --name` fills in. ikit checks the rest.
+fn wl_name_ok(s: &str) -> bool {
+    s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-{}".contains(c))
+}
+
+/// A workload name for a query string: its only characters a URL needs escaped are braces.
+fn wl_name_query(s: &str) -> String {
+    s.replace('{', "%7B").replace('}', "%7D")
 }
 
 fn s(v: &Json, k: &str) -> String {
@@ -206,6 +292,7 @@ async fn page(app: &App, screen: &str, nav: &str, title: &str, data: Result<Json
     app.watch.looked();
     if let Json::Object(d) = &mut data {
         d.insert("sys".into(), app.watch.status());
+        d.insert("buildInfo".into(), version::current().await);
         d.insert(
             "today".into(),
             json!(
@@ -216,6 +303,7 @@ async fn page(app: &App, screen: &str, nav: &str, title: &str, data: Result<Json
         );
         let envs = app.watch.workloads();
         d.insert("envCount".into(), json!(envs.len()));
+        d.insert("readOnly".into(), json!(access::read_only()));
     }
     if let (Json::Object(d), Json::Object(c)) = (&mut data, pages::chrome(&app.jobs).await) {
         for (k, v) in c {
@@ -224,11 +312,46 @@ async fn page(app: &App, screen: &str, nav: &str, title: &str, data: Result<Json
         let current = d.get("currentOrg").cloned().unwrap_or(Json::Null);
         d.entry("org").or_insert(current);
     }
+    // The shown org's color (the page's theme) and logo.
+    if let Json::Object(d) = &mut data {
+        let shown = d
+            .get("org")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .to_string();
+        let orgs = ikit::json_or(&["org", "list"], json!([])).await;
+        let o = orgs
+            .as_array()
+            .and_then(|a| a.iter().find(|o| o["name"] == shown.as_str()))
+            .cloned()
+            .unwrap_or(Json::Null);
+        d.insert("orgColor".into(), json!(o["color"].as_str().unwrap_or("")));
+        d.insert("orgLogo".into(), json!(o["logo"].as_str().unwrap_or("")));
+        let label = o["display_name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&shown)
+            .to_string();
+        let initial: String = shown
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase())
+            .into_iter()
+            .collect();
+        d.insert("orgLabel".into(), json!(label));
+        d.insert("orgInitial".into(), json!(initial));
+        // No org yet: the menu items that need one are greyed out, saying so.
+        d.insert(
+            "noOrg".into(),
+            json!(orgs.as_array().is_none_or(|a| a.is_empty())),
+        );
+    }
     app.ui.page(screen, nav, title, data).await
 }
 
 async fn dashboard(State(app): State<Shared>) -> Response {
-    let d = json!({ "o": app.watch.overview(&app.jobs) });
+    let org = pages::current_org().await;
+    let d = json!({ "o": app.watch.overview(&app.jobs), "gs": pages::getting_started(&org).await });
     page(&app, "overview", "overview", "Overview", Ok(d)).await
 }
 
@@ -247,9 +370,59 @@ async fn registry(State(app): State<Shared>, Query(q): Query<HashMap<String, Str
     page(&app, "registry", "registry", "Services", d).await
 }
 
-async fn workloads(State(app): State<Shared>) -> Response {
-    let d = pages::workloads().await;
-    page(&app, "workloads", "workloads", "Environments", d).await
+async fn workloads(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = q.get("org").map(String::as_str).filter(|o| name_ok(o));
+    let env = q
+        .get("env")
+        .map(String::as_str)
+        .filter(|e| environment::env_ok(e));
+    let d = pages::workloads(org, env).await;
+    page(&app, "workloads", "workloads", "Workloads", d).await
+}
+
+async fn environments(State(app): State<Shared>) -> Response {
+    let d = pages::environments().await;
+    page(&app, "environments", "environments", "Environments", d).await
+}
+
+async fn environment_new(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = pages::environment_new(q.get("org").map(String::as_str)).await;
+    page(
+        &app,
+        "environment-new",
+        "environments",
+        "New environment",
+        d,
+    )
+    .await
+}
+
+/// Adds an environment to an org (`ikit org add-env`): a name in its config, nothing else.
+async fn environment_add(AxJson(b): AxJson<Json>) -> Response {
+    let (org, env) = (s(&b, "org"), s(&b, "env"));
+    if !name_ok(&org) {
+        return bad("pick an org");
+    }
+    if !environment::env_ok(&env) {
+        return bad(
+            "an environment name is lowercase letters and digits, at most 16, starting with a letter (e.g. uat)",
+        );
+    }
+    let added = ikit::json(&["--org", &org, "org", "add-env", &env]).await;
+    ikit::invalidate();
+    match added {
+        Ok(r) if r["added"] == false => {
+            bad(format!("{org} already has an environment called {env}"))
+        }
+        Ok(_) => AxJson(json!({ "url": format!("/environments?org={org}") })).into_response(),
+        Err(e) => bad(e),
+    }
 }
 
 async fn workload(
@@ -264,7 +437,7 @@ async fn workload(
     if d.as_ref()
         .is_err_and(|e| format!("{e}").contains("not found"))
     {
-        return lost(&app, &format!("There is no environment called {name}.")).await;
+        return lost(&app, &format!("There is no workload called {name}.")).await;
     }
     let problem = app
         .watch
@@ -277,6 +450,226 @@ async fn workload(
         d
     });
     page(&app, "workload", "workloads", &name, d).await
+}
+
+/// A screen with its sample data (`ui/samples/<name>[~<variant>].json`), for screenshots and
+/// review: only with `IKIT_CONSOLE_SAMPLES=1`. Query values go into the data as strings,
+/// e.g. `?openTab=network&variant=exposed`.
+async fn sample_page(
+    State(app): State<Shared>,
+    AxPath(name): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if std::env::var("IKIT_CONSOLE_SAMPLES").as_deref() != Ok("1") || !name_ok(&name) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let file = match q.get("variant").filter(|v| name_ok(v)) {
+        Some(v) => format!("samples/{name}~{v}.json"),
+        None => format!("samples/{name}.json"),
+    };
+    let Some(mut data) = app
+        .ui
+        .files
+        .read(&file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Json>(&s).ok())
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    for (k, v) in &q {
+        data[k] = json!(v);
+    }
+    page(&app, &name, &name, &name, Ok(data)).await
+}
+
+/// What a deploy of the workload would change, field by field (`ikit plan`), its drift, or
+/// that another run is changing it now.
+async fn plan_page(
+    State(app): State<Shared>,
+    AxPath(name): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    if !name_ok(&name) || !name_ok(&org) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut d = pages::plan(&name, &org).await;
+    if let Ok(d) = &mut d {
+        d["openTab"] = json!(q.get("view").map_or("changes", String::as_str));
+    }
+    page(&app, "plan", "workloads", &format!("Plan · {name}"), d).await
+}
+
+/// One service's hardening: its controls now and after the next deploy, and its settings.
+async fn service_security_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let get = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, wl, svc) = (get("org"), get("wl"), get("svc"));
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&svc) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let d = security::service(&org, &wl, &svc).await.map(|mut d| {
+        d["openTab"] = json!(q.get("view").map_or("controls", String::as_str));
+        d
+    });
+    page(
+        &app,
+        "service-security",
+        "workloads",
+        &format!("Security of {svc}"),
+        d,
+    )
+    .await
+}
+
+/// An env's hardening profile, beside the other envs', and the services that set their own.
+async fn env_security_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let get = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, env) = (get("org"), get("env"));
+    if !name_ok(&org) || !name_ok(&env) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let wls: Vec<String> =
+        pages::arr(&ikit::json_or(&["--org", &org, "wl", "list"], json!([])).await)
+            .iter()
+            .filter(|w| w["env"] == env.as_str() || w["workload"]["env"] == env.as_str())
+            .map(|w| {
+                pages::st(if w["name"].is_string() {
+                    &w["name"]
+                } else {
+                    &w["workload"]["name"]
+                })
+            })
+            .collect();
+    let d = security::env(&org, &env, &wls).await;
+    page(
+        &app,
+        "env-security",
+        "environments",
+        &format!("Security defaults · {env}"),
+        Ok(d),
+    )
+    .await
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+struct HardeningAction {
+    org: String,
+    /// `service`: a service's own settings; `profile`: an env's profile.
+    op: String,
+    #[serde(default)]
+    wl: String,
+    #[serde(default)]
+    svc: String,
+    #[serde(default)]
+    env: String,
+    #[serde(default)]
+    profile: String,
+    /// service: field → value; an empty value unsets it (the profile's applies).
+    #[serde(default)]
+    set: std::collections::BTreeMap<String, String>,
+    /// Plan the workload after saving.
+    #[serde(default)]
+    plan: bool,
+}
+
+/// Saves hardening (`ikit svc harden` or `ikit env hardening`), then plans if asked. Nothing
+/// restarts until Deploy.
+async fn hardening_action(
+    State(app): State<Shared>,
+    AxJson(b): AxJson<HardeningAction>,
+) -> Response {
+    if !name_ok(&b.org) {
+        return bad("no such org");
+    }
+    let mut args: Vec<String> = vec!["--org".into(), b.org.clone()];
+    let title = match b.op.as_str() {
+        "service" => {
+            if !name_ok(&b.wl) || !name_ok(&b.svc) {
+                return bad("no such service");
+            }
+            args.extend([
+                "--wl".into(),
+                b.wl.clone(),
+                "svc".into(),
+                "harden".into(),
+                b.svc.clone(),
+            ]);
+            let mut any = false;
+            for (k, v) in &b.set {
+                if !ikit_core::hardening::FIELDS.contains(&k.as_str()) {
+                    return bad(format!("unknown setting `{k}`"));
+                }
+                let v = v.trim();
+                if v.starts_with('-') {
+                    return bad(format!("`{v}` is not a value for {k}"));
+                }
+                any = true;
+                let flag = format!("--{}", k.replace('_', "-"));
+                if v.is_empty() {
+                    args.push(format!("--unset={k}"));
+                } else if matches!(k.as_str(), "tmpfs" | "cap_add") {
+                    for item in v.split([',', ' ']).filter(|x| !x.is_empty()) {
+                        args.push(format!("{flag}={item}"));
+                    }
+                } else {
+                    args.push(format!("{flag}={v}"));
+                }
+            }
+            if !any {
+                return bad("nothing to save");
+            }
+            format!("Harden {} in {}", b.svc, b.wl)
+        }
+        "profile" => {
+            if !name_ok(&b.env) || b.profile.parse::<ikit_core::hardening::Profile>().is_err() {
+                return bad("pick an environment and a profile");
+            }
+            args.extend([
+                "env".into(),
+                "hardening".into(),
+                b.env.clone(),
+                b.profile.clone(),
+            ]);
+            format!("Use the {} profile in {}", b.profile, b.env)
+        }
+        _ => return bad("unknown action"),
+    };
+    let plan = b.plan && name_ok(&b.wl);
+    let steps: Vec<&str> = if plan {
+        vec!["Save", "Plan"]
+    } else {
+        vec!["Save"]
+    };
+    let id = app.jobs.start(
+        request_key(&("hardening", &b)),
+        &title,
+        "workload",
+        &steps,
+        move |ctx| async move {
+            if name_ok(&b.wl) {
+                ctx.about(&b.org, &b.wl);
+            }
+            ctx.step("Save");
+            ctx.ikit(&args.iter().map(String::as_str).collect::<Vec<_>>())
+                .await?;
+            if plan {
+                ctx.step("Plan");
+                ctx.ikit(&["--org", &b.org, "--wl", &b.wl, "plan"]).await?;
+                ctx.link(
+                    "Review the plan",
+                    format!("/workloads/{}/plan?org={}", b.wl, b.org),
+                );
+            }
+            Ok(())
+        },
+    );
+    started(id)
 }
 
 async fn org_new(State(app): State<Shared>) -> Response {
@@ -317,14 +710,270 @@ async fn ask_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response
     .into_response()
 }
 
+async fn stacks_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = stacks::index(q.get("org").map(String::as_str)).await;
+    page(&app, "stacks", "workloads", "Launch a stack", d).await
+}
+
+async fn stack_page(
+    State(app): State<Shared>,
+    AxPath(id): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = stacks::page(&id, q.get("org").map(String::as_str)).await;
+    page(&app, "stack", "workloads", "Launch a stack", d).await
+}
+
+/// A dry run of `ikit up` for the form's answers: what is missing, or what it would change.
+async fn stack_check(AxJson(a): AxJson<stacks::Answers>) -> Response {
+    let Some(stack) = stacks::get(&a.stack) else {
+        return bad(format!("no stack `{}`", a.stack));
+    };
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        AxJson(stacks::check(&stack, &a).await),
+    )
+        .into_response()
+}
+
+/// Expose's check: the proxy and DNS for a domain (`ikit expose --check`).
+async fn expose_check_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let g = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, wl, svc, domain) = (g("org"), g("wl"), g("service"), g("domain"));
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&svc) || !ikit_core::edge::is_hostname(&domain) {
+        return bad("give a domain, e.g. app.acme.com");
+    }
+    match ikit::json(&[
+        "--org", &org, "--wl", &wl, "expose", &svc, "--domain", &domain, "--check",
+    ])
+    .await
+    {
+        Ok(v) => ([(header::CACHE_CONTROL, "no-store")], AxJson(v)).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+/// Exposes a service on a domain (`ikit expose`), then deploys when asked.
+async fn expose_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, svc, domain, port, path) = (
+        s(&b, "org"),
+        s(&b, "wl"),
+        s(&b, "service"),
+        s(&b, "domain"),
+        s(&b, "port"),
+        s(&b, "path"),
+    );
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&svc) {
+        return bad("pick a service");
+    }
+    if !ikit_core::edge::is_hostname(&domain) {
+        return bad("give a domain, e.g. app.acme.com");
+    }
+    if !port.is_empty() && !name_ok(&port) {
+        return bad("the port is a number or a port name, e.g. http");
+    }
+    if !path.is_empty() && (!path.starts_with('/') || path.contains(char::is_whitespace)) {
+        return bad("a path starts with /, e.g. /api");
+    }
+    let deploy = b["deploy"] == true;
+    let mut steps = vec!["Expose"];
+    if deploy {
+        steps.push("Deploy");
+    }
+    let id = app.jobs.start(
+        request_key(&("expose", &b)),
+        &format!("Expose {svc} on {domain}"),
+        "route",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            ctx.step("Expose");
+            let mut a = vec![
+                "--org",
+                org.as_str(),
+                "--wl",
+                wl.as_str(),
+                "expose",
+                svc.as_str(),
+                "--domain",
+                domain.as_str(),
+            ];
+            if !port.is_empty() {
+                a.extend(["--port", port.as_str()]);
+            }
+            if !path.is_empty() {
+                a.extend(["--path", path.as_str()]);
+            }
+            ctx.ikit(&a).await?;
+            if deploy {
+                ctx.step("Deploy");
+                ctx.ikit(&["--org", &org, "--wl", &wl, "apply", "--yes"])
+                    .await?;
+            }
+            ctx.link(
+                &format!("https://{domain}{path}"),
+                format!("https://{domain}{path}"),
+            );
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    ikit::invalidate();
+    started(id)
+}
+
+/// Each domain's health (`ikit route status`).
+async fn routes_status_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let g = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, wl) = (g("org"), g("wl"));
+    if !name_ok(&org) || !name_ok(&wl) {
+        return bad("no such workload");
+    }
+    let v = ikit::json_or(&["--org", &org, "--wl", &wl, "route", "status"], json!([])).await;
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        AxJson(json!({ "rows": v })),
+    )
+        .into_response()
+}
+
+/// Credentials: every secret the org keeps, where each is used, rotation.
+async fn credentials_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = stacks::current_org(q.get("org").map(String::as_str)).await;
+    let d = creds::page(&org).await;
+    page(&app, "credentials", "credentials", "Credentials", Ok(d)).await
+}
+
+async fn credentials_rotate(
+    State(app): State<Shared>,
+    AxJson(r): AxJson<creds::Rotate>,
+) -> Response {
+    let id_ok = !r.id.is_empty()
+        && r.id.len() <= 300
+        && !r.id.starts_with('-')
+        && r.id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c));
+    if !name_ok(&r.org) || !id_ok {
+        return bad("no such credential");
+    }
+    if !r.generate && r.value.is_empty() {
+        return bad("give the new value");
+    }
+    if r.value.len() > 16 * 1024 || r.value.contains('\0') {
+        return bad("that value isn't accepted");
+    }
+    let key = request_key(&("cred", &r.org, &r.id, r.generate));
+    started(creds::start(&app.jobs, key, r))
+}
+
+/// A target's host ports: who holds each, reserved ones, what's free.
+async fn ports_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = stacks::current_org(q.get("org").map(String::as_str)).await;
+    let name = q.get("name").cloned().unwrap_or_default();
+    if !name_ok(&name) {
+        return lost(&app, "There's no such target.").await;
+    }
+    let d = ports::page(&org, &name).await;
+    page(&app, "ports", "targets", "Ports", Ok(d)).await
+}
+
+/// Reserves a host port (keeps ikit off it) or frees it: `ikit target ports --reserve`.
+async fn ports_reserve(AxJson(b): AxJson<Json>) -> Response {
+    let (org, target) = (s(&b, "org"), s(&b, "target"));
+    let port = s(&b, "port");
+    if !name_ok(&org) || !name_ok(&target) || port.parse::<u16>().is_err() {
+        return bad("give a port number, e.g. 9000");
+    }
+    let flag = if b["reserve"] == true {
+        "--reserve"
+    } else {
+        "--unreserve"
+    };
+    let r = ikit::json(&["--org", &org, "target", "ports", &target, flag, &port]).await;
+    ikit::invalidate();
+    match r {
+        Ok(v) => AxJson(json!({ "ok": true, "changed": v["changed"] })).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+/// Promote: one workload to the versions another runs (e.g. uat to dev's).
+async fn promote_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = stacks::current_org(q.get("org").map(String::as_str)).await;
+    let d = promote::page(
+        &org,
+        q.get("from").map(String::as_str),
+        q.get("to").map(String::as_str),
+    )
+    .await;
+    page(&app, "promote", "environments", "Promote", Ok(d)).await
+}
+
+async fn promote_api(State(app): State<Shared>, AxJson(r): AxJson<promote::Request>) -> Response {
+    if !name_ok(&r.org) || !name_ok(&r.from) || !name_ok(&r.to) || r.from == r.to {
+        return bad("pick two different workloads");
+    }
+    started(promote::start(&app.jobs, request_key(&("promote", &r)), r))
+}
+
+/// Save as stack: a workload written down as a stack with pinned versions.
+async fn stack_save_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let links = q.get("links").map(|v| v == "1");
+    let d = stacks::save_page(
+        q.get("org").map(String::as_str),
+        q.get("wl").map(String::as_str),
+        links,
+    )
+    .await;
+    page(&app, "stack-save", "workloads", "Save as stack", d).await
+}
+
+async fn stack_save(State(app): State<Shared>, AxJson(r): AxJson<stacks::SaveRequest>) -> Response {
+    if !name_ok(&r.org) || !name_ok(&r.wl) {
+        return bad("pick a workload");
+    }
+    match stacks::save_start(&app.jobs, request_key(&("stack-save", &r)), r) {
+        Ok(id) => started(id),
+        Err(e) => bad(e),
+    }
+}
+
+async fn stack_launch(State(app): State<Shared>, AxJson(a): AxJson<stacks::Answers>) -> Response {
+    let Some(stack) = stacks::get(&a.stack) else {
+        return bad(format!("no stack `{}`", a.stack));
+    };
+    if !name_ok(&a.org) || !name_ok(&a.env) {
+        return bad("pick an org and an environment");
+    }
+    let key = request_key(&("stack", &a));
+    started(stacks::start(&app.jobs, key, stack, a))
+}
+
 async fn new_page(State(app): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
     let d = environment::page(&app.watch, q.get("org").map(String::as_str), &app.jobs).await;
-    page(&app, "new", "new", "New environment", d).await
+    page(&app, "new", "workloads", "Launch a stack", d).await
 }
 
 /// What Create would use and what stops it. A GET: the page sends "x" for secrets it has.
-async fn ready_api(State(app): State<Shared>, Query(n): Query<environment::New>) -> Response {
+async fn ready_api(State(app): State<Shared>, Query(mut n): Query<environment::New>) -> Response {
     app.watch.looked();
+    n.new_org = slug_name(&n.new_org);
     AxJson(environment::ready(&n, &app.watch).await).into_response()
 }
 
@@ -341,8 +990,9 @@ fn start_new(app: &App, key: u64, n: environment::New, undo: Vec<(String, String
 
 async fn environment_create(
     State(app): State<Shared>,
-    AxJson(n): AxJson<environment::New>,
+    AxJson(mut n): AxJson<environment::New>,
 ) -> Response {
+    n.new_org = slug_name(&n.new_org);
     let check = environment::ready(&n, &app.watch).await;
     if check["ok"] != true {
         return bad(check["stop"].as_str().unwrap_or("not ready"));
@@ -437,7 +1087,15 @@ async fn server_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
 }
 
 /// Asks a launch to stop, then undoes what it made.
-async fn job_stop(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
+async fn job_stop(
+    State(app): State<Shared>,
+    AxPath(id): AxPath<u64>,
+    body: Option<AxJson<environment::RemoveOpts>>,
+) -> Response {
+    let opts = body.map(|AxJson(o)| o).unwrap_or_default();
+    if let Err(e) = opts.check() {
+        return bad(e);
+    }
     let Some(job) = app.jobs.get(id) else {
         return bad("no such job");
     };
@@ -457,7 +1115,7 @@ async fn job_stop(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Respons
         {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         }
-        let _ = clean_up(&app2, id);
+        let _ = clean_up(&app2, id, opts);
     });
     AxJson(json!({ "ok": true })).into_response()
 }
@@ -681,12 +1339,13 @@ async fn not_found(State(app): State<Shared>) -> Response {
     lost(&app, "That page doesn't exist.").await
 }
 
-async fn launch_page(
-    State(app): State<Shared>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    let d = pages::launch(q.get("org").map(String::as_str)).await;
-    page(&app, "launch", "launch", "Launch environment", d).await
+/// The full launch form became part of New environment's Advanced section.
+async fn launch_page(Query(q): Query<HashMap<String, String>>) -> Response {
+    let to = match q.get("org").filter(|o| name_ok(o)) {
+        Some(o) => format!("/new?org={o}"),
+        None => "/new".into(),
+    };
+    axum::response::Redirect::to(&to).into_response()
 }
 
 async fn jobs_page(State(app): State<Shared>) -> Response {
@@ -701,9 +1360,18 @@ async fn job_page(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Respons
         Some(job) if job.kind == "launch" => {
             let can = app.news.lock().unwrap().contains_key(&id);
             let v = environment::view(&job, can).await;
-            page(&app, "build", "new", &job.title, Ok(json!({ "job": v }))).await
+            let storages = job_storages(&job).await;
+            page(
+                &app,
+                "build",
+                "new",
+                &job.title,
+                Ok(json!({ "job": v, "storages": storages })),
+            )
+            .await
         }
         Some(job) => {
+            let storages = job_storages(&job).await;
             let org = pages::current_org().await;
             let crumbs =
                 json!([{ "label": "Jobs", "href": "/jobs" }, { "label": format!("#{}", job.id) }]);
@@ -712,12 +1380,28 @@ async fn job_page(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Respons
                 "job",
                 "jobs",
                 &job.title.clone(),
-                Ok(json!({ "job": job.view(), "org": org, "crumbs": crumbs })),
+                Ok(json!({ "job": job_view(&job), "org": org, "crumbs": crumbs, "storages": storages })),
             )
             .await
         }
         None => lost(&app, "That activity isn't kept any more.").await,
     }
+}
+
+/// Where an undo could back up the databases of the workloads `job` made (their org's
+/// storages). Empty when it made none.
+async fn job_storages(job: &jobs::Job) -> Json {
+    let made = environment::created(job);
+    pages::storage_names(made.first().map_or("", |(org, _)| org.as_str())).await
+}
+
+/// A job as a read-only link sees it: the log of one that shows a secret is hidden.
+fn job_view(job: &jobs::Job) -> Json {
+    let mut v = job.view();
+    if access::read_only() && job.meta.contains_key("sensitive") {
+        v["lines"] = json!([{ "level": "warn", "text": "Hidden on a read-only link: this job shows a secret." }]);
+    }
+    v
 }
 
 async fn job_api(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
@@ -730,7 +1414,11 @@ async fn job_api(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response
             )
                 .into_response()
         }
-        Some(job) => ([(header::CACHE_CONTROL, "no-store")], AxJson(job.view())).into_response(),
+        Some(job) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            AxJson(job_view(&job)),
+        )
+            .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -738,25 +1426,45 @@ async fn job_api(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response
 // ───────────────────────────── actions
 
 async fn org_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
-    let (name, prefix, envs, display) = (
-        s(&b, "name"),
-        s(&b, "prefix"),
+    let (name, prefix, envs, display, color, logo) = (
+        slug_name(&s(&b, "name")),
+        slug_name(&s(&b, "prefix")),
         s(&b, "envs"),
         s(&b, "displayName"),
+        s(&b, "color").to_ascii_lowercase(),
+        s(&b, "logo"),
     );
-    if !name_ok(&name) {
-        return bad("name the org: letters, digits, - and _");
+    if !slug_ok(&name) {
+        return bad("name the org: letters, digits and - (spaces become -; no _), e.g. acme");
+    }
+    if !prefix.is_empty() && (!slug_ok(&prefix) || prefix.len() > 32) {
+        return bad("the workload prefix: up to 32 letters, digits and - (spaces become -; no _)");
+    }
+    if !color.is_empty() && !color_ok(&color) {
+        return bad("pick a color, e.g. #0d8af0");
+    }
+    if !icon_ok(&logo) {
+        return bad("the logo must be an https:// image address");
     }
     let envs = if envs.is_empty() {
         "dev,qa,stg,prod".to_string()
     } else {
         envs.replace(' ', "")
     };
+    // Optional: a GHCR login for the org's private images.
+    let (ghcr_user, ghcr_token) = (s(&b, "ghcrUser"), s(&b, "ghcrToken"));
+    if ghcr_token.is_empty() && !ghcr_user.is_empty() {
+        return bad("enter the GitHub token too, or leave the user empty");
+    }
+    let mut steps = vec!["Create org", "Select it"];
+    if !ghcr_token.is_empty() {
+        steps.push("Registry login");
+    }
     let id = app.jobs.start(
         request_key(&("org", &b)),
         &format!("Create org {name}"),
         "org",
-        &["Create org", "Select it"],
+        &steps,
         move |ctx| async move {
             ctx.step("Create org");
             let mut a = vec!["org", "create", name.as_str(), "--envs", envs.as_str()];
@@ -766,14 +1474,278 @@ async fn org_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
             if !display.is_empty() {
                 a.extend(["--display-name", display.as_str()]);
             }
+            let (c, l) = (format!("--color={color}"), format!("--logo={logo}"));
+            if !color.is_empty() {
+                a.push(&c);
+            }
+            if !logo.is_empty() {
+                a.push(&l);
+            }
             ctx.ikit(&a).await?;
             ctx.step("Select it");
             ctx.ikit(&["org", "use", &name]).await?;
+            if !ghcr_token.is_empty() {
+                ctx.step("Registry login");
+                setup::registry_login(&ctx, &name, "ghcr.io", &ghcr_user, &ghcr_token).await?;
+            }
             ctx.link("Targets", format!("/targets?org={name}"));
             Ok(())
         },
     );
     started(id)
+}
+
+/// `#rrggbb`.
+fn color_ok(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+async fn org_edit_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let name = q.get("name").map(String::as_str).unwrap_or("");
+    if !name_ok(name) {
+        return lost(&app, "There's no such org.").await;
+    }
+    let mut d = pages::org_edit(name).await;
+    // Theme the page with the org being edited.
+    if let Ok(Json::Object(m)) = &mut d {
+        m.insert("org".into(), json!(name));
+    }
+    page(&app, "org-edit", "orgs", &format!("Edit {name}"), d).await
+}
+
+/// Sets an org's display name, color and logo (`ikit org set`).
+async fn org_update(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (name, display, color, logo) = (
+        s(&b, "name"),
+        s(&b, "displayName"),
+        s(&b, "color").to_ascii_lowercase(),
+        s(&b, "logo"),
+    );
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    if !text_ok(&display) {
+        return bad("the display name is too long or has line breaks");
+    }
+    if !color.is_empty() && !color_ok(&color) {
+        return bad("pick a color, e.g. #0d8af0");
+    }
+    if !icon_ok(&logo) {
+        return bad("the logo must be an https:// image address");
+    }
+    let args: Vec<String> = vec![
+        "org".into(),
+        "set".into(),
+        name.clone(),
+        format!("--display-name={display}"),
+        format!("--color={color}"),
+        format!("--logo={logo}"),
+    ];
+    let id = app.jobs.start(
+        request_key(&("org-set", &b)),
+        &format!("Edit org {name}"),
+        "org",
+        &["Save"],
+        move |ctx| async move {
+            ctx.step("Save");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            ctx.link("Orgs", "/orgs".to_string());
+            ctx.link("Edit it again", format!("/orgs/edit?name={name}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn org_secrets_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let name = q.get("name").map(String::as_str).unwrap_or("");
+    if !name_ok(name) {
+        return lost(&app, "There's no such org.").await;
+    }
+    let mut d = pages::org_secrets(name).await;
+    if let Ok(Json::Object(m)) = &mut d {
+        m.insert("org".into(), json!(name));
+    }
+    page(
+        &app,
+        "org-secrets",
+        "orgs",
+        &format!("Secrets of {name}"),
+        d,
+    )
+    .await
+}
+
+/// A public key someone pasted: `age1…` or `ssh-ed25519 AAAA…` (a trailing SSH comment is
+/// fine). Labels go in their own field, so `#` is refused.
+fn public_key_ok(k: &str) -> bool {
+    let k = k.trim();
+    k.len() <= 1000
+        && text_ok(k)
+        && !k.contains('#')
+        && ((k.starts_with("age1") && k.chars().all(|c| c.is_ascii_alphanumeric()))
+            || k.starts_with("ssh-ed25519 ")
+            || k.starts_with("ssh-rsa "))
+}
+
+/// A recipient's label: who the key belongs to, e.g. alice@rg2k or recovery.
+fn key_label_ok(l: &str) -> bool {
+    l.len() <= 64 && text_ok(l) && !l.contains('#')
+}
+
+/// Runs an org-secrets change as a job, then links back to the org's Secrets page.
+fn secrets_job(app: &App, b: &Json, title: String, args: Vec<String>) -> Response {
+    let name = s(b, "name");
+    let id = app.jobs.start(
+        request_key(&("org-secrets", b)),
+        &title,
+        "org",
+        &["Save"],
+        move |ctx| async move {
+            ctx.step("Save");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            ctx.link("Secrets", format!("/orgs/secrets?name={name}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+/// Moves an org's secrets from the keychain into `secrets/org.age` (`ikit org secrets init`),
+/// readable by this machine's key and, when given, a recovery key.
+async fn org_secrets_init(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (name, recovery, label) = (s(&b, "name"), s(&b, "recovery"), s(&b, "recoveryLabel"));
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    let mut args: Vec<String> = vec![
+        "--org".into(),
+        name.clone(),
+        "org".into(),
+        "secrets".into(),
+        "init".into(),
+    ];
+    let recovery = recovery.trim();
+    if !recovery.is_empty() {
+        if !public_key_ok(recovery) {
+            return bad("the recovery key must be a public key: age1… or ssh-ed25519 …");
+        }
+        let label = if label.trim().is_empty() {
+            "recovery"
+        } else {
+            label.trim()
+        };
+        if !key_label_ok(label) {
+            return bad("the label is too long or has a # or line break");
+        }
+        args.push(format!("--recipient={recovery} # {label}"));
+    }
+    secrets_job(&app, &b, format!("Encrypt secrets of {name}"), args)
+}
+
+/// Lets a public key read the org's secrets, or one environment's (`ikit org secrets grant`).
+async fn org_secrets_grant(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (name, key, label, env) = (s(&b, "name"), s(&b, "key"), s(&b, "label"), s(&b, "env"));
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    if !public_key_ok(&key) {
+        return bad("paste a public key: age1… or ssh-ed25519 …");
+    }
+    if label.trim().is_empty() || !key_label_ok(label.trim()) {
+        return bad("say whose key it is, e.g. alice@rg2k, recovery or ci-deploy");
+    }
+    if !env.is_empty() && !name_ok(&env) {
+        return bad("no such environment");
+    }
+    let mut args: Vec<String> = vec![
+        "--org".into(),
+        name.clone(),
+        "org".into(),
+        "secrets".into(),
+        "grant".into(),
+        format!("--as={}", label.trim()),
+    ];
+    if !env.is_empty() {
+        args.push(format!("--env={env}"));
+    }
+    args.extend(["--".into(), key.trim().to_string()]);
+    secrets_job(&app, &b, format!("Grant a key on {name}"), args)
+}
+
+/// Stops a key reading the org's secrets, or one environment's (`ikit org secrets revoke`).
+async fn org_secrets_revoke(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (name, key, env) = (s(&b, "name"), s(&b, "key"), s(&b, "env"));
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    if !public_key_ok(&key) {
+        return bad("no such key");
+    }
+    if !env.is_empty() && !name_ok(&env) {
+        return bad("no such environment");
+    }
+    let mut args: Vec<String> = vec![
+        "--org".into(),
+        name.clone(),
+        "org".into(),
+        "secrets".into(),
+        "revoke".into(),
+        "--yes".into(),
+    ];
+    if !env.is_empty() {
+        args.push(format!("--env={env}"));
+    }
+    args.extend(["--".into(), key.trim().to_string()]);
+    secrets_job(&app, &b, format!("Revoke a key on {name}"), args)
+}
+
+/// Deletes keychain copies, left by an older ikit, of secrets the org's file holds
+/// (`ikit org secrets forget-keychain`).
+async fn org_secrets_forget(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let name = s(&b, "name");
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    let args: Vec<String> = vec![
+        "--org".into(),
+        name.clone(),
+        "org".into(),
+        "secrets".into(),
+        "forget-keychain".into(),
+        "--yes".into(),
+    ];
+    secrets_job(
+        &app,
+        &b,
+        format!("Forget keychain leftovers of {name}"),
+        args,
+    )
+}
+
+/// A new key pair that ikit stores nowhere (`ikit identity create --print-only`), answered
+/// straight to the page and never put in a job log: the private key is shown once.
+async fn identity_keypair() -> Response {
+    let args: Vec<String> = ["identity", "create", "--print-only", "-o", "json"]
+        .map(String::from)
+        .to_vec();
+    match ikit::stream(&args, &[], |_, _| {}).await {
+        Ok(out) if out.ok => match serde_json::from_str::<Json>(&out.stdout) {
+            Ok(k) => AxJson(json!({ "ok": true, "public": k["public"], "private": k["private"] }))
+                .into_response(),
+            Err(e) => bad(format!("ikit's answer wasn't JSON: {e}")),
+        },
+        Ok(out) => bad(ikit::last_lines(&out.stderr, 3)),
+        Err(e) => bad(format!("{e:#}")),
+    }
 }
 
 async fn org_use(AxJson(b): AxJson<Json>) -> Response {
@@ -796,8 +1768,11 @@ async fn target_attach(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Re
         s(&b, "ssh"),
         s(&b, "identity"),
     );
-    if !name_ok(&name) || !name_ok(&org) {
-        return bad("name the target: letters, digits, - and _");
+    let name = slug_name(&name);
+    if !slug_ok(&name) || !name_ok(&org) {
+        return bad(
+            "name the target: letters, digits and - (spaces become -; no _), e.g. my-server",
+        );
     }
     if mode == "ssh"
         && (ssh.is_empty() || ssh.contains(char::is_whitespace) || ssh.starts_with('-'))
@@ -835,6 +1810,202 @@ async fn target_attach(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Re
         },
     );
     started(id)
+}
+
+async fn runbooks_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = runbooks::list(q.get("org").map(String::as_str)).await;
+    page(&app, "runbooks", "runbooks", "Runbooks", d).await
+}
+
+async fn runbook_page(
+    State(app): State<Shared>,
+    AxPath(name): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !name_ok(&name) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let d = runbooks::page(
+        q.get("org").map(String::as_str),
+        &name,
+        q.get("wl").map(String::as_str),
+    )
+    .await;
+    if d.as_ref()
+        .is_err_and(|e| format!("{e}").starts_with("not found"))
+    {
+        return lost(&app, &format!("There is no runbook called {name}.")).await;
+    }
+    page(&app, "runbook", "runbooks", &name, d).await
+}
+
+async fn runbook_api(State(app): State<Shared>, AxJson(b): AxJson<runbooks::Run>) -> Response {
+    let key = request_key(&("runbook", &b));
+    match runbooks::start(&app.jobs, key, b).await {
+        Ok(id) => started(id),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
+async fn timeline_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, wl) = match g("pick").split_once('/') {
+        Some((o, w)) => (o.to_string(), w.to_string()),
+        None => (g("org"), g("wl")),
+    };
+    let d = timeline::page(&app.jobs, Some(&org), Some(&wl)).await;
+    page(&app, "timeline", "timeline", "Timeline", d).await
+}
+
+async fn access_page(State(app): State<Shared>) -> Response {
+    let d = Ok(access::page(app.port, app.share));
+    page(&app, "access", "access", "Access", d).await
+}
+
+async fn access_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    match access::create(&s(&b, "name")) {
+        Ok(t) => AxJson(json!({
+            "ok": true,
+            "local": format!("http://127.0.0.1:{}/?token={t}", app.port),
+            "share": app.share.map(|a| format!("http://{a}/?token={t}")).unwrap_or_default(),
+        }))
+        .into_response(),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
+async fn access_revoke(AxJson(b): AxJson<Json>) -> Response {
+    match access::revoke(&s(&b, "name")) {
+        Ok(()) => AxJson(json!({ "ok": true })).into_response(),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
+async fn alerts_page(State(app): State<Shared>) -> Response {
+    let d = Ok(alerts::page(&app.alerts));
+    page(&app, "alerts", "alerts", "Alerts", d).await
+}
+
+async fn alerts_api(State(app): State<Shared>, AxJson(b): AxJson<alerts::Save>) -> Response {
+    match alerts::save(&app.alerts, b).await {
+        Ok(m) => AxJson(json!({ "ok": true, "message": m })).into_response(),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
+async fn ops_page(State(app): State<Shared>) -> Response {
+    let d = ops::page(&app.watch).await;
+    page(&app, "ops", "ops", "Operations", d).await
+}
+
+async fn ops_api(State(app): State<Shared>, AxJson(b): AxJson<ops::Act>) -> Response {
+    let key = request_key(&("ops", &b));
+    match ops::start(&app.jobs, key, b).await {
+        Ok(id) => started(id),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
+async fn ops_logs_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).cloned().unwrap_or_default();
+    // `pick` is org/workload from the page's own select.
+    let (org, wl) = match g("pick").split_once('/') {
+        Some((o, w)) => (o.to_string(), w.to_string()),
+        None => (g("org"), g("wl")),
+    };
+    let d = ops::logs(&org, &wl, &g("svcs"), &g("since"), &g("grep")).await;
+    page(&app, "ops-logs", "ops", "Logs", d).await
+}
+
+async fn manage_index(State(app): State<Shared>) -> Response {
+    let d = manage::index().await;
+    page(&app, "manage-index", "manage", "Manage", d).await
+}
+
+async fn manage_page(
+    State(app): State<Shared>,
+    AxPath(id): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = manage::page(
+        &id,
+        q.get("org").map(String::as_str),
+        q.get("wl").map(String::as_str),
+    )
+    .await;
+    if d.as_ref()
+        .is_err_and(|e| format!("{e}").starts_with("not found"))
+    {
+        return lost(&app, &format!("There is no section called {id}.")).await;
+    }
+    let title = d
+        .as_ref()
+        .ok()
+        .and_then(|d| d["section"]["title"].as_str())
+        .unwrap_or("Manage")
+        .to_string();
+    // Scripts and Backups have sidebar entries of their own.
+    let nav = match id.as_str() {
+        "scripts" => "scripts",
+        "backups" => "backups",
+        _ => "manage",
+    };
+    page(&app, "manage", nav, &title, d).await
+}
+
+async fn manage_api(State(app): State<Shared>, AxJson(b): AxJson<manage::Run>) -> Response {
+    let key = request_key(&("manage", &b));
+    match manage::start(&app.jobs, key, b) {
+        Ok(id) => started(id),
+        // About one input: the dialog shows it on that field (`field` is its place).
+        Err(e) => match e.downcast_ref::<manage::FieldError>() {
+            Some(f) => (
+                StatusCode::BAD_REQUEST,
+                AxJson(json!({ "error": f.msg, "field": f.index })),
+            )
+                .into_response(),
+            None => bad(format!("{e:#}")),
+        },
+    }
+}
+
+async fn script_edit_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = scripts::page(
+        q.get("org").map(String::as_str),
+        q.get("name").map(String::as_str),
+        q.get("lang").map(String::as_str),
+    )
+    .await;
+    if d.as_ref()
+        .is_err_and(|e| format!("{e}").starts_with("not found"))
+    {
+        return lost(&app, "There is no such script.").await;
+    }
+    let title = match q.get("name") {
+        Some(n) if !n.is_empty() => n.clone(),
+        _ => "New script".into(),
+    };
+    page(&app, "script-edit", "scripts", &title, d).await
+}
+
+async fn script_save(State(app): State<Shared>, AxJson(b): AxJson<scripts::Save>) -> Response {
+    let key = request_key(&("script", &b));
+    match scripts::save(&app.jobs, key, b).await {
+        Ok(id) => started(id),
+        Err(e) => bad(format!("{e:#}")),
+    }
 }
 
 async fn target_test(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
@@ -893,11 +2064,30 @@ async fn target_edge(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
 }
 
 async fn registry_import(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
-    let (org, file, scripts) = (s(&b, "org"), s(&b, "file"), s(&b, "scripts"));
+    let (org, mut file, scripts) = (s(&b, "org"), s(&b, "file"), s(&b, "scripts"));
     if !name_ok(&org) {
         return bad("no such org");
     }
-    if !std::path::Path::new(&file).is_file() {
+    // Pasted: checked here, then written where the job can read it.
+    let text = b["text"].as_str().unwrap_or("");
+    let pasted = !text.trim().is_empty();
+    if pasted {
+        if text.len() > 2 * 1024 * 1024 {
+            return bad("that registry is too big (2 MB at most)");
+        }
+        if let Err(e) = serde_yaml_ng::from_str::<ikit_core::registry::RegistryFile>(text) {
+            return bad(format!("couldn't read the registry: {e}"));
+        }
+        let path = std::env::temp_dir().join(format!(
+            "ikit-console-import-{}-{}.yaml",
+            std::process::id(),
+            request_key(&("paste", text))
+        ));
+        if let Err(e) = std::fs::write(&path, text) {
+            return bad(format!("couldn't keep the pasted registry: {e}"));
+        }
+        file = path.display().to_string();
+    } else if !std::path::Path::new(&file).is_file() {
         return bad(format!("file not found: {file}"));
     }
     let id = app.jobs.start(
@@ -909,6 +2099,21 @@ async fn registry_import(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
             ctx.step("Import registry");
             ctx.ikit(&["--org", &org, "registry", "import", &file])
                 .await?;
+            let list = ctx.ikit_json(&["--org", &org, "registry", "list"]).await?;
+            let moving = pages::arr(&list)
+                .iter()
+                .flat_map(|s| pages::arr(&s["versions"]))
+                .filter(|v| {
+                    v["digest"].is_null()
+                        && ikit_core::registry::is_moving_tag(v["image"].as_str().unwrap_or(""))
+                })
+                .count();
+            if moving > 0 {
+                ctx.warn(format!(
+                    "{moving} service(s) run :latest: a deploy gets whatever it is then. Pin them in Services (filter Image tag: Moving tag, then Pin latest versions)."
+                ));
+                ctx.link("Pin the ones on :latest", format!("/registry?org={org}"));
+            }
             ctx.step("Add scripts");
             let dir = std::path::Path::new(&scripts);
             if scripts.is_empty() || !dir.is_dir() {
@@ -925,6 +2130,9 @@ async fn registry_import(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 }
             }
             ctx.link("Registry", format!("/registry?org={org}"));
+            if pasted {
+                let _ = std::fs::remove_file(&file);
+            }
             Ok(())
         },
     );
@@ -942,14 +2150,243 @@ struct WlAction {
     confirm: String,
     #[serde(default)]
     resources: bool,
+    /// Back up the databases to this storage before destroying their volumes. Empty: don't.
+    #[serde(default)]
+    storage: String,
+    /// `open`: the address to publish on (empty: this machine only).
+    #[serde(default)]
+    bind: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+struct PortsAction {
+    org: String,
+    wl: String,
+    /// `publish` one port, or `restrict` ports to this machine (127.0.0.1).
+    op: String,
+    /// publish: the service and container port; the host port is picked when empty.
+    #[serde(default)]
+    service: String,
+    #[serde(default)]
+    container: String,
+    #[serde(default)]
+    host: String,
+    /// publish: `loopback`, `private` or `all`.
+    #[serde(default)]
+    reach: String,
+    /// publish with `private`: one of the target's private addresses.
+    #[serde(default)]
+    address: String,
+    /// publish with `all`: the person ticked "I understand".
+    #[serde(default)]
+    understand: bool,
+    /// restrict: `service:host:container` of each port.
+    #[serde(default)]
+    ports: Vec<String>,
+}
+
+/// One `ikit svc publish` per port, then a Plan: nothing restarts until Deploy.
+async fn ports_action(State(app): State<Shared>, AxJson(b): AxJson<PortsAction>) -> Response {
+    if !name_ok(&b.org) || !name_ok(&b.wl) {
+        return bad("no such workload");
+    }
+    let port = |p: &str| p.parse::<u16>().ok().filter(|p| *p > 0);
+    // (service, ikit svc publish args)
+    let mut calls: Vec<(String, Vec<String>)> = Vec::new();
+    let title = match b.op.as_str() {
+        "publish" => {
+            if !name_ok(&b.service) {
+                return bad("pick a service");
+            }
+            let Some(container) = port(&b.container) else {
+                return bad("give the container port, e.g. 80");
+            };
+            let host = match b.host.trim() {
+                "" => String::new(),
+                h => match port(h) {
+                    Some(h) => h.to_string(),
+                    None => return bad("the host port is a number from 1 to 65535, or empty"),
+                },
+            };
+            let bind = match b.reach.as_str() {
+                "loopback" => "127.0.0.1".to_owned(),
+                // shortcut: IPv4 only, as `[BIND:]HOST:CONTAINER` splits on `:`; add IPv6 when
+                // ikit's port syntax takes brackets.
+                "private" => match b.address.parse::<std::net::Ipv4Addr>() {
+                    Ok(ip)
+                        if ikit_core::Exposure::of(Some(&b.address))
+                            == ikit_core::Exposure::Private =>
+                    {
+                        ip.to_string()
+                    }
+                    _ => return bad("pick one of this machine's private addresses"),
+                },
+                "all" if b.understand => "0.0.0.0".to_owned(),
+                "all" => return bad("tick \"I understand\" to publish on every interface"),
+                _ => return bad("pick where it can be reached from"),
+            };
+            // `BIND::CONTAINER` lets ikit pick the host port.
+            let spec = format!("{bind}:{host}:{container}");
+            calls.push((b.service.clone(), vec![spec]));
+            format!("Publish {} of {}", container, b.service)
+        }
+        "restrict" => {
+            if b.ports.is_empty() || b.ports.len() > 64 {
+                return bad("no ports to restrict");
+            }
+            for p in &b.ports {
+                let parts: Vec<&str> = p.split(':').collect();
+                let [svc, host, container] = parts.as_slice() else {
+                    return bad("bad port");
+                };
+                let (Some(host), Some(container)) = (port(host), port(container)) else {
+                    return bad("bad port");
+                };
+                if !name_ok(svc) {
+                    return bad("bad port");
+                }
+                calls.push((
+                    (*svc).to_owned(),
+                    vec![
+                        format!("127.0.0.1:{host}:{container}"),
+                        format!("--remove={host}"),
+                    ],
+                ));
+            }
+            format!(
+                "Restrict {} port(s) of {} to this machine",
+                calls.len(),
+                b.wl
+            )
+        }
+        _ => return bad("unknown action"),
+    };
+    let id = app.jobs.start(
+        request_key(&("ports", &b)),
+        &title,
+        "workload",
+        &["Save", "Plan"],
+        move |ctx| async move {
+            ctx.about(&b.org, &b.wl);
+            ctx.step("Save");
+            for (svc, args) in &calls {
+                let mut a = vec![
+                    "--org",
+                    b.org.as_str(),
+                    "--wl",
+                    b.wl.as_str(),
+                    "svc",
+                    "publish",
+                    svc.as_str(),
+                ];
+                a.extend(args.iter().map(String::as_str));
+                ctx.ikit(&a).await?;
+            }
+            ctx.step("Plan");
+            ctx.ikit(&["--org", &b.org, "--wl", &b.wl, "plan"]).await?;
+            ctx.link(
+                "Review and deploy",
+                format!("/workloads/{}?org={}", b.wl, b.org),
+            );
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+/// Saves the values the registry says to ask (`ask:`, the First login card), then re-runs
+/// the workload's seed hook so the admin exists with them. Secrets go through
+/// `IKIT_SECRET_*`, never the arguments or the log.
+async fn first_login_save(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, seed) = (s(&b, "org"), s(&b, "wl"), s(&b, "seed"));
+    if !name_ok(&org) || !name_ok(&wl) || (!seed.is_empty() && !name_ok(&seed)) {
+        return bad("no such workload");
+    }
+    // [(service, key, value, secret)], empty answers skipped.
+    let mut values: Vec<(String, String, String, bool)> = Vec::new();
+    for v in pages::arr(&b["values"]) {
+        let (svc, key) = (pages::st(&v["service"]), pages::st(&v["key"]));
+        let value = v["value"].as_str().unwrap_or("").to_string();
+        if svc.is_empty() && key.is_empty() {
+            continue; // an unused slot
+        }
+        if !name_ok(&svc) || !key_ok(&key) {
+            return bad("that value isn't one this workload asks for");
+        }
+        if !value.is_empty() {
+            let secret = v["secret"] == true || v["secret"] == "true";
+            values.push((svc, key, value, secret));
+        }
+    }
+    if values.is_empty() {
+        return bad("fill in at least one value");
+    }
+    let mut steps = vec!["Save"];
+    if !seed.is_empty() {
+        steps.push("Seed");
+    }
+    let id = app.jobs.start(
+        request_key(&("first-login", &b)),
+        &format!("First login of {wl}"),
+        "workload",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            ctx.step("Save");
+            let mut services: Vec<String> = values.iter().map(|v| v.0.clone()).collect();
+            services.dedup();
+            for svc in &services {
+                let mut args: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "set", svc]
+                    .iter()
+                    .map(|x| x.to_string())
+                    .collect();
+                let mut env = Vec::new();
+                for (_, key, value, secret) in values.iter().filter(|v| &v.0 == svc) {
+                    if *secret {
+                        ctx.secret(value);
+                        args.push(format!("--secret={key}"));
+                        env.push((secret_var(svc, key), value.clone()));
+                    } else {
+                        args.push(format!("{key}={value}"));
+                    }
+                }
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit_env(&refs, &env).await?;
+            }
+            if !seed.is_empty() {
+                ctx.step("Seed");
+                ctx.ikit(&["--org", &org, "--wl", &wl, "hook", "run", &seed])
+                    .await?;
+            }
+            ctx.link("Open the environment", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
 }
 
 async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>) -> Response {
     if !name_ok(&b.org) || !name_ok(&b.wl) {
         return bad("no such workload");
     }
+    if !b.storage.is_empty() && !name_ok(&b.storage) {
+        return bad("no such storage");
+    }
+    // Only data that's about to be deleted is backed up: a destroy that keeps the volumes
+    // loses nothing.
+    let backup = !b.storage.is_empty() && (b.action == "remove" || b.volumes);
     let (title, steps): (String, Vec<&str>) = match b.action.as_str() {
         "plan" => (format!("Plan {}", b.wl), vec!["Plan"]),
+        "open" => {
+            let ok = b.bind.is_empty() || b.bind.parse::<std::net::IpAddr>().is_ok();
+            if !ok {
+                return bad("give an IP address to open it on, or leave it empty for this machine");
+            }
+            (
+                format!("Open {} in a browser", b.wl),
+                vec!["Open", "Deploy"],
+            )
+        }
         "apply" => (format!("Deploy {}", b.wl), vec!["Plan", "Apply", "Status"]),
         "redeploy" => (
             format!("Redeploy {}", b.wl),
@@ -961,13 +2398,21 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
             if b.confirm != b.wl {
                 return bad(format!("type the workload's name ({}) to confirm", b.wl));
             }
-            (format!("Destroy {}", b.wl), vec!["Destroy"])
+            let mut steps = vec!["Destroy"];
+            if backup {
+                steps.insert(0, "Back up");
+            }
+            (format!("Destroy {}", b.wl), steps)
         }
         "remove" => {
             if b.confirm != b.wl {
                 return bad(format!("type the workload's name ({}) to confirm", b.wl));
             }
-            (format!("Remove {}", b.wl), vec!["Destroy", "Remove"])
+            let mut steps = vec!["Destroy", "Remove"];
+            if backup {
+                steps.insert(0, "Back up");
+            }
+            (format!("Remove {}", b.wl), steps)
         }
         _ => return bad("unknown action"),
     };
@@ -995,6 +2440,46 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
                 "plan" => {
                     ctx.step("Plan");
                     run(&["plan"]).await?;
+                }
+                "open" => {
+                    ctx.step("Open");
+                    let mut a: Vec<&str> = w.to_vec();
+                    a.push("open");
+                    let bind = format!("--bind={}", b.bind);
+                    if !b.bind.is_empty() {
+                        a.push(&bind);
+                    }
+                    let opened = ctx.ikit_json(&a).await?;
+                    let mut wls: Vec<String> = Vec::new();
+                    for p in opened.as_array().into_iter().flatten() {
+                        let wl = pages::st(&p["workload"]);
+                        if !wls.contains(&wl) {
+                            wls.push(wl);
+                        }
+                        if let Some(url) = p["url"].as_str() {
+                            ctx.info(format!(
+                                "{} {}: {url}",
+                                pages::st(&p["workload"]),
+                                pages::st(&p["service"])
+                            ));
+                        }
+                    }
+                    // Its own workload last, so what it links to is ready first.
+                    wls.sort_by_key(|x| x == &b.wl);
+                    ctx.step("Deploy");
+                    for wl in &wls {
+                        ctx.ikit(&["--org", &b.org, "--wl", wl, "apply", "-y"])
+                            .await?;
+                    }
+                    if let Some(url) = opened
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| p["workload"] == b.wl.as_str())
+                        .find_map(|p| p["url"].as_str())
+                    {
+                        ctx.link("Open it ↗", url.to_string());
+                    }
                 }
                 "apply" => {
                     ctx.step("Plan");
@@ -1024,6 +2509,10 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
                     run(&["hook", "run"]).await?;
                 }
                 "destroy" => {
+                    if backup {
+                        ctx.step("Back up");
+                        environment::backup(&ctx, &b.org, &b.wl, &b.storage).await?;
+                    }
                     ctx.step("Destroy");
                     if b.volumes {
                         run(&["destroy", "--volumes", "-y"]).await?;
@@ -1032,17 +2521,15 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
                     }
                 }
                 "remove" => {
+                    if backup {
+                        ctx.step("Back up");
+                        environment::backup(&ctx, &b.org, &b.wl, &b.storage).await?;
+                    }
                     ctx.step("Destroy");
                     // If this fails, removing the workload would orphan its containers.
                     run(&["destroy", "--volumes", "-y"]).await?;
                     ctx.step("Remove");
-                    let mut a = vec!["--org", b.org.as_str(), "wl", "rm", b.wl.as_str(), "-y"];
-                    a.push(if b.resources {
-                        "--delete-resources"
-                    } else {
-                        "--keep-resources"
-                    });
-                    ctx.ikit(&a).await?;
+                    environment::forget(&ctx, &b.org, &b.wl, b.resources).await?;
                     ctx.link("Workloads", "/workloads");
                 }
                 _ => bail!("unknown action"),
@@ -1053,16 +2540,1891 @@ async fn workload_action(State(app): State<Shared>, AxJson(b): AxJson<WlAction>)
     started(id)
 }
 
-/// Undoes a failed launch: destroys the workloads it created (with their volumes) and
-/// removes them with the buckets and queues ikit made for them.
-async fn job_cleanup(State(app): State<Shared>, AxPath(id): AxPath<u64>) -> Response {
-    match clean_up(&app, id) {
+// ───────────────────────────── create a workload, set a value
+
+/// `IKIT_SECRET_<SERVICE>_<KEY>`: how ikit reads a secret it would otherwise prompt for.
+fn secret_var(service: &str, key: &str) -> String {
+    format!("IKIT_SECRET_{}_{}", service.replace('-', "_"), key).to_ascii_uppercase()
+}
+
+fn key_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+async fn workload_new(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let instances =
+        instances_of(&json!({ "instances": q.get("instances").cloned().unwrap_or_default() }))
+            .unwrap_or_default();
+    let services = q.get("services").map(String::as_str).unwrap_or("");
+    let picks = match (q.get("env"), q.get("target")) {
+        (Some(e), Some(t))
+            if name_ok(e)
+                && name_ok(t)
+                && (q.contains_key("services") || !instances.is_empty()) =>
+        {
+            Some((e.as_str(), t.as_str(), services, instances))
+        }
+        _ => None,
+    };
+    let name = q.get("name").map(String::as_str).filter(|n| wl_name_ok(n));
+    let d = pages::workload_new(q.get("org").map(String::as_str), picks, name).await;
+    page(&app, "workload-new", "workloads", "Create a workload", d).await
+}
+
+/// Part one of Create workload: checks the picks and answers with the address of part two,
+/// which asks for the values they need.
+async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
+    let (org, env, target, name) = (s(&b, "org"), s(&b, "env"), s(&b, "target"), s(&b, "name"));
+    let names: Vec<String> = b["services"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !name_ok(&org) || !name_ok(&env) || !name_ok(&target) {
+        return bad("pick an environment and a target");
+    }
+    if !wl_name_ok(&name) {
+        return bad(
+            "a workload name is lowercase letters, digits and `-`, with {org}, {prefix}, {env}, {target} or {nnnnn}",
+        );
+    }
+    let instances = match instances_of(&b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if (names.is_empty() && instances.is_empty()) || !names.iter().all(|n| name_ok(n)) {
+        return bad("pick at least one service");
+    }
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    match pages::resolve_instances(&registry, &names, &instances, &[], &[], &[], "") {
+        Ok((_, needs)) if needs.len() > pages::MAX_NEEDS => bad(format!(
+            "these services need {} values, more than this form takes ({}): create it with `ikit wl create` and `ikit svc add`",
+            needs.len(),
+            pages::MAX_NEEDS
+        )),
+        Ok(_) => AxJson(json!({
+            "url": format!(
+                "/workloads/new?org={org}&env={env}&target={target}&services={}&instances={}&name={}",
+                names.join(","),
+                pages::instances_query(&instances),
+                wl_name_query(&name)
+            )
+        }))
+        .into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+/// Creates a workload, adds the picked services group by group (data, platform, app) with
+/// the values asked for, then deploys it if asked.
+async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, env, target, csv, name) = (
+        s(&b, "org"),
+        s(&b, "env"),
+        s(&b, "target"),
+        s(&b, "services"),
+        s(&b, "name"),
+    );
+    let deploy = b["deploy"] == true;
+    let names: Vec<String> = csv
+        .split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect();
+    let instances = match instances_of(&b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if !name_ok(&org)
+        || !name_ok(&env)
+        || !name_ok(&target)
+        || (names.is_empty() && instances.is_empty())
+        || !names.iter().all(|n| name_ok(n))
+    {
+        return bad("pick an environment, a target and at least one service");
+    }
+    if !wl_name_ok(&name) {
+        return bad(
+            "a workload name is lowercase letters, digits and `-`, with {org}, {prefix}, {env}, {target} or {nnnnn}",
+        );
+    }
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    let (chosen, needs) =
+        match pages::resolve_instances(&registry, &names, &instances, &[], &[], &[], "") {
+            Ok(x) => x,
+            Err(e) => return bad(e),
+        };
+    // Each named instance with its category (the group it goes in).
+    let named: Vec<(pages::Instance, String)> = instances
+        .iter()
+        .map(|i| {
+            let cat = chosen
+                .iter()
+                .find(|c| c["instance"] == true && c["name"] == i.name.as_str())
+                .map(|c| pages::st(&c["category"]))
+                .unwrap_or_else(|| "app".into());
+            (i.clone(), cat)
+        })
+        .collect();
+    // Slot i holds the value of needs[i].
+    let mut values: Vec<(String, String, String, bool)> = Vec::new();
+    for (i, n) in needs.iter().enumerate() {
+        let v = s(&b, &format!("v{i}"));
+        let (svc, key) = (pages::st(&n["service"]), pages::st(&n["key"]));
+        if v.is_empty() {
+            return bad(format!("fill in {svc} · {key}"));
+        }
+        values.push((svc, key, v, n["secret"] == true));
+    }
+    let groups: Vec<(&'static str, Vec<String>)> = ["data", "platform", "app"]
+        .into_iter()
+        .map(|g| {
+            (
+                g,
+                chosen
+                    .iter()
+                    .filter(|c| c["category"] == g && c["instance"] != true)
+                    .map(|c| pages::st(&c["name"]))
+                    .collect(),
+            )
+        })
+        .filter(|(_, v): &(&str, Vec<String>)| !v.is_empty())
+        .collect();
+    // What deploying them still needs, worked out again here (not taken from the form):
+    // registry logins and where the env's buckets and queues go.
+    let targets = ikit::json(&["--org", &org, "target", "list"])
+        .await
+        .unwrap_or(json!([]));
+    let access = pages::workload_access(&org, &env, &target, &targets, &registry, &chosen).await;
+    let mut logins: Vec<(String, String, String)> = Vec::new();
+    if b["public"] != true {
+        let wanted = pages::arr(&access["registries"]);
+        if wanted.len() > 3 {
+            return bad(
+                "more than three registries need a login: add them with `ikit registry login` first",
+            );
+        }
+        for (i, r) in wanted.iter().enumerate() {
+            let host = pages::st(&r["host"]);
+            let token = b["logins"][i]["token"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if token.is_empty() {
+                return bad(format!(
+                    "enter the {host} token under Access, or say the images are public"
+                ));
+            }
+            let user = pages::st(&b["logins"][i]["user"]);
+            logins.push((host, user, token));
+        }
+    }
+    let apis: Vec<String> = pages::arr(&access["apis"]).iter().map(pages::st).collect();
+    let backends: setup::Backends =
+        serde_json::from_value(b["backends"].clone()).unwrap_or_default();
+    if !apis.is_empty()
+        && let Some(p) = backends.problem(&apis)
+    {
+        return bad(format!("{p} under Access"));
+    }
+    // How browsers reach it: this machine (default), an address of the network, or not now.
+    let open_mode = match s(&b, "openMode").as_str() {
+        "" => "machine".to_string(),
+        m => m.to_string(),
+    };
+    let open_bind = s(&b, "openBind");
+    if open_mode == "network" && open_bind.parse::<std::net::IpAddr>().is_err() {
+        return bad("give the address of your network to open it on, under Access");
+    }
+    let open = deploy && open_mode != "none" && !pages::arr(&access["public"]).is_empty();
+    let mut steps: Vec<String> = Vec::new();
+    if !logins.is_empty() {
+        steps.push("Registry login".into());
+    }
+    if !apis.is_empty() {
+        steps.push("Buckets and queues".into());
+    }
+    steps.push("Create workload".into());
+    steps.extend(groups.iter().map(|(g, _)| format!("Add {g} services")));
+    steps.extend(named.iter().map(|(i, _)| format!("Add {}", i.name)));
+    if open {
+        steps.push("Open".into());
+    }
+    if deploy {
+        steps.extend(["Plan".into(), "Apply".into(), "Status".into()]);
+    }
+    let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let key = request_key(&("wl-create", &b));
+    let id = app.jobs.start(
+        key,
+        &format!("Create a {env} workload in {org}"),
+        "workload",
+        &step_refs,
+        move |ctx| async move {
+            for (_, _, v, secret) in &values {
+                if *secret {
+                    ctx.secret(v);
+                }
+            }
+            if !logins.is_empty() {
+                ctx.step("Registry login");
+                for (host, user, token) in &logins {
+                    setup::registry_login(&ctx, &org, host, user, token).await?;
+                }
+            }
+            if !apis.is_empty() {
+                ctx.step("Buckets and queues");
+                setup::backends(&ctx, &org, &env, &apis, &backends).await?;
+            }
+            ctx.step("Create workload");
+            let mut create = vec![
+                "--org", &org, "wl", "create", "--env", &env, "--target", &target,
+            ];
+            if !name.is_empty() {
+                create.extend(["--name", &name]);
+            }
+            let made = ctx.ikit_json(&create).await?;
+            let wl = made["name"]
+                .as_str()
+                .map(String::from)
+                .ok_or_else(|| anyhow::anyhow!("wl create gave no name"))?;
+            ctx.info(format!("created {wl}"));
+            ctx.meta_push("created", json!({ "org": org, "wl": wl }));
+            ctx.about(&org, &wl);
+            // Linked now, so a later step that fails still leads to it.
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            for (g, svcs) in &groups {
+                ctx.step(&format!("Add {g} services"));
+                let mut args: Vec<String> = [
+                    "--org",
+                    org.as_str(),
+                    "--wl",
+                    wl.as_str(),
+                    "sg",
+                    "add",
+                    g,
+                    "--services",
+                ]
+                .iter()
+                .map(|x| x.to_string())
+                .collect();
+                args.push(svcs.join(","));
+                args.push("--with-deps".into());
+                let mut envs = Vec::new();
+                for (svc, key, v, secret) in &values {
+                    if !svcs.contains(svc) {
+                        continue;
+                    }
+                    if *secret {
+                        envs.push((secret_var(svc, key), v.clone()));
+                    } else {
+                        args.push("--set".into());
+                        args.push(format!("{svc}.{key}={v}"));
+                    }
+                }
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit_env(&refs, &envs).await?;
+            }
+            // Named instances: `svc add SERVICE@VERSION --name NAME`, one by one.
+            for (inst, cat) in &named {
+                ctx.step(&format!("Add {}", inst.name));
+                let spec = inst.spec();
+                let mut args: Vec<String> = [
+                    "--org",
+                    org.as_str(),
+                    "--wl",
+                    wl.as_str(),
+                    "svc",
+                    "add",
+                    spec.as_str(),
+                    "--name",
+                    inst.name.as_str(),
+                    "--group",
+                    cat.as_str(),
+                    "--with-deps",
+                ]
+                .iter()
+                .map(|x| x.to_string())
+                .collect();
+                let mut envs = Vec::new();
+                for (svc, key, v, secret) in &values {
+                    if *svc != inst.name {
+                        continue;
+                    }
+                    if *secret {
+                        envs.push((secret_var(svc, key), v.clone()));
+                    } else {
+                        args.push("--set".into());
+                        args.push(format!("{svc}.{key}={v}"));
+                    }
+                }
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit_env(&refs, &envs).await?;
+            }
+            if open {
+                ctx.step("Open");
+                let bind = format!("--bind={open_bind}");
+                let mut a = vec!["--org", org.as_str(), "--wl", wl.as_str(), "open"];
+                if open_mode == "network" {
+                    a.push(&bind);
+                }
+                let opened = ctx.ikit_json(&a).await?;
+                for p in opened.as_array().into_iter().flatten() {
+                    if let Some(url) = p["url"].as_str() {
+                        ctx.info(format!("{}: {url}", pages::st(&p["service"])));
+                    }
+                }
+                if let Some(url) = opened
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find_map(|p| p["url"].as_str())
+                {
+                    ctx.link("Open it ↗", url.to_string());
+                }
+            }
+            if deploy {
+                let w = ["--org", org.as_str(), "--wl", wl.as_str()];
+                ctx.step("Plan");
+                ctx.ikit(&[&w[..], &["plan"]].concat()).await?;
+                ctx.step("Apply");
+                ctx.ikit(&[&w[..], &["apply", "-y"]].concat()).await?;
+                ctx.step("Status");
+                ctx.ikit(&[&w[..], &["status"]].concat()).await?;
+            }
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn secret_new(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = pages::secret_new(
+        q.get("org").map(String::as_str),
+        q.get("wl").map(String::as_str),
+    )
+    .await;
+    page(&app, "secret-new", "workloads", "Set a secret or value", d).await
+}
+
+/// Sets, generates or unsets one env value of a workload's service (`ikit svc set`).
+/// It takes effect on the next deploy, which can follow at once (`apply`).
+async fn secret_set(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, pick, key, value, mode) = (
+        s(&b, "org"),
+        s(&b, "pick"),
+        s(&b, "key"),
+        s(&b, "value"),
+        s(&b, "mode"),
+    );
+    let apply = b["apply"] == true;
+    let Some((wl, svc)) = pick
+        .split_once('/')
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+    else {
+        return bad("pick a service");
+    };
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&svc) || !key_ok(&key) {
+        return bad("pick a service and a variable");
+    }
+    let secret = b["secret"] == true;
+    if mode == "set" && value.is_empty() {
+        return bad("enter the value, or choose Unset");
+    }
+    let what = match mode.as_str() {
+        "generate" => format!("Generate {svc} {key}"),
+        "unset" => format!("Unset {svc} {key}"),
+        _ => format!("Set {svc} {key}"),
+    };
+    let mut steps = vec!["Set"];
+    if apply {
+        steps.extend(["Apply", "Status"]);
+    }
+    let id = app.jobs.start(
+        request_key(&("secret", &b)),
+        &what,
+        "workload",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            let w = [
+                "--org",
+                org.as_str(),
+                "--wl",
+                wl.as_str(),
+                "svc",
+                "set",
+                svc.as_str(),
+            ];
+            ctx.step("Set");
+            match mode.as_str() {
+                "generate" => ctx.ikit(&[&w[..], &["--generate", &key]].concat()).await?,
+                "unset" => ctx.ikit(&[&w[..], &["--unset", &key]].concat()).await?,
+                _ if secret => {
+                    ctx.secret(&value);
+                    ctx.ikit_env(
+                        &[&w[..], &["--secret", &key]].concat(),
+                        &[(secret_var(&svc, &key), value.clone())],
+                    )
+                    .await?
+                }
+                _ => {
+                    ctx.ikit(&[&w[..], &[format!("{key}={value}").as_str()]].concat())
+                        .await?
+                }
+            };
+            if apply {
+                let w = ["--org", org.as_str(), "--wl", wl.as_str()];
+                ctx.step("Apply");
+                ctx.ikit(&[&w[..], &["apply", "-y"]].concat()).await?;
+                ctx.step("Status");
+                ctx.ikit(&[&w[..], &["status"]].concat()).await?;
+            }
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+// ───────────────────────────── add and edit services
+
+/// "" (keep the default) or a group.
+fn group_ok(g: &str) -> bool {
+    ["", "app", "platform", "data"].contains(&g)
+}
+
+/// A version constraint as ikit takes them: `latest`, `16`, `^1.4`, `~1.4`, `1.4.2`, …
+fn constraint_ok(c: &str) -> bool {
+    !c.is_empty()
+        && c.len() <= 64
+        && !c.starts_with('-')
+        && c.chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ".^~*<>=, -+".contains(ch))
+}
+
+/// The named instances a form picked (`instances`), checked: names and services as
+/// service names, versions as constraints, names not repeated.
+fn instances_of(b: &Json) -> Result<Vec<pages::Instance>, String> {
+    let list = pages::parse_instances(&b["instances"]);
+    if list.len() > 20 {
+        return Err("add at most 20 named instances at once".into());
+    }
+    for (n, i) in list.iter().enumerate() {
+        if !name_ok(&i.service) {
+            return Err("pick the service of each named instance".into());
+        }
+        if !name_ok(&i.name) {
+            return Err(format!(
+                "name the {} instance with lowercase letters, digits and dashes, e.g. core1",
+                i.service
+            ));
+        }
+        if !constraint_ok(&i.version) {
+            return Err(format!("pick a version for {}", i.name));
+        }
+        if list[..n].iter().any(|o| o.name == i.name) {
+            return Err(format!("two instances are named {}", i.name));
+        }
+    }
+    Ok(list)
+}
+
+fn names_of(b: &Json) -> Vec<String> {
+    match &b["services"] {
+        Json::Array(a) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect(),
+        Json::String(csv) => csv
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+            .collect(),
+        _ => vec![],
+    }
+}
+
+async fn service_new(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let instances =
+        instances_of(&json!({ "instances": q.get("instances").cloned().unwrap_or_default() }))
+            .unwrap_or_default();
+    let group = q.get("group").map(String::as_str).unwrap_or("");
+    let picks = match q.get("services") {
+        _ if !group_ok(group) => None,
+        Some(s) => Some((s.as_str(), group, instances)),
+        None if !instances.is_empty() => Some(("", group, instances)),
+        None => None,
+    };
+    let d = pages::service_new(
+        q.get("org").map(String::as_str),
+        q.get("wl").map(String::as_str),
+        picks,
+    )
+    .await;
+    page(&app, "service-new", "workloads", "Add services", d).await
+}
+
+/// Part one of Add services: checks the picks and answers with the address of part two,
+/// which asks for the values they need.
+async fn service_values(AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, group) = (s(&b, "org"), s(&b, "wl"), s(&b, "group"));
+    let names = names_of(&b);
+    if !name_ok(&org) || !name_ok(&wl) {
+        return bad("pick a workload");
+    }
+    if !group_ok(&group) {
+        return bad("pick app, platform or data");
+    }
+    let instances = match instances_of(&b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if (names.is_empty() && instances.is_empty()) || !names.iter().all(|n| name_ok(n)) {
+        return bad("pick at least one service");
+    }
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    let present = pages::present_services(&org, &wl).await;
+    let have = pages::present_names(&org, &wl).await;
+    let provided = pages::linked_services(&org, &wl).await;
+    match pages::resolve_instances(
+        &registry, &names, &instances, &present, &have, &provided, &wl,
+    ) {
+        Ok((_, needs)) if needs.len() > pages::MAX_NEEDS => bad(format!(
+            "these services need {} values, more than this form takes ({}): add them with `ikit svc add`",
+            needs.len(),
+            pages::MAX_NEEDS
+        )),
+        Ok(_) => AxJson(json!({
+            "url": format!(
+                "/services/new?org={org}&wl={wl}&services={}&instances={}&group={group}",
+                names.join(","),
+                pages::instances_query(&instances)
+            )
+        }))
+        .into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+/// Adds the picked services (`ikit svc add … --with-deps`) with the values asked for, then
+/// deploys if asked.
+async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, group) = (s(&b, "org"), s(&b, "wl"), s(&b, "group"));
+    let deploy = b["deploy"] == true;
+    let names = names_of(&b);
+    let instances = match instances_of(&b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if !name_ok(&org)
+        || !name_ok(&wl)
+        || !group_ok(&group)
+        || (names.is_empty() && instances.is_empty())
+        || !names.iter().all(|n| name_ok(n))
+    {
+        return bad("pick a workload and at least one service");
+    }
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    let present = pages::present_services(&org, &wl).await;
+    let have = pages::present_names(&org, &wl).await;
+    let provided = pages::linked_services(&org, &wl).await;
+    let (chosen, needs) = match pages::resolve_instances(
+        &registry, &names, &instances, &present, &have, &provided, &wl,
+    ) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    // Slot bI holds the backend picked for stores[i], "" for the env's default.
+    let env = pages::arr(
+        &ikit::json(&["--org", &org, "wl", "list"])
+            .await
+            .unwrap_or_default(),
+    )
+    .into_iter()
+    .find(|w| w["name"] == wl.as_str())
+    .map(|w| pages::st(&w["env"]))
+    .unwrap_or_default();
+    let stores = pages::store_choices(
+        &registry,
+        &chosen,
+        &pages::resource_backends(&org).await,
+        &env,
+    );
+    let mut backends: Vec<(String, String)> = Vec::new();
+    for (i, st) in stores.iter().take(pages::STORE_SLOTS).enumerate() {
+        let v = s(&b, &format!("b{i}"));
+        if v.is_empty() {
+            continue;
+        }
+        if !pages::arr(&st["options"])
+            .iter()
+            .any(|o| o["value"] == v.as_str())
+        {
+            return bad(format!(
+                "{}.{} can't go on {v}",
+                pages::st(&st["service"]),
+                pages::st(&st["need"])
+            ));
+        }
+        backends.push((
+            pages::st(&st["service"]),
+            format!(
+                "{}.{}={v}",
+                pages::st(&st["service"]),
+                pages::st(&st["need"])
+            ),
+        ));
+    }
+    // The commands: the picked services in one `svc add`, then each named instance in its
+    // own (`--name`), each with its values (slot i holds needs[i]) and backends.
+    let base = |extra: &[String]| -> Vec<String> {
+        let mut a: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "add"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
+        a.extend(extra.iter().cloned());
+        if !group.is_empty() {
+            a.extend(["--group".into(), group.clone()]);
+        }
+        a.push("--with-deps".into());
+        a
+    };
+    // (step label, args, names its values and backends belong to)
+    let mut cmds: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    if !names.is_empty() {
+        let mine: Vec<String> = chosen
+            .iter()
+            .filter(|c| c["instance"] != true)
+            .map(|c| pages::st(&c["name"]))
+            .collect();
+        cmds.push(("Add services".into(), base(&names), mine));
+    }
+    for i in &instances {
+        let mut a = base(&[i.spec(), "--name".into(), i.name.clone()]);
+        if group.is_empty() {
+            // Without a picked group, the instance goes in its service's category.
+            let cat = chosen
+                .iter()
+                .find(|c| c["instance"] == true && c["name"] == i.name.as_str())
+                .map(|c| pages::st(&c["category"]))
+                .unwrap_or_else(|| "app".into());
+            a.splice(a.len() - 1..a.len() - 1, ["--group".to_string(), cat]);
+        }
+        cmds.push((format!("Add {}", i.name), a, vec![i.name.clone()]));
+    }
+    let mut envs: Vec<(String, String)> = Vec::new();
+    let mut cmd_envs: Vec<Vec<(String, String)>> = vec![Vec::new(); cmds.len()];
+    for (i, n) in needs.iter().enumerate() {
+        let v = s(&b, &format!("v{i}"));
+        let (svc, key) = (pages::st(&n["service"]), pages::st(&n["key"]));
+        if v.is_empty() {
+            return bad(format!("fill in {svc} · {key}"));
+        }
+        let Some(c) = cmds.iter().position(|(_, _, own)| own.contains(&svc)) else {
+            continue;
+        };
+        if n["secret"] == true {
+            envs.push((secret_var(&svc, &key), v.clone()));
+            cmd_envs[c].push((secret_var(&svc, &key), v));
+        } else {
+            cmds[c]
+                .1
+                .extend(["--set".into(), format!("{svc}.{key}={v}")]);
+        }
+    }
+    for (svc, flag) in backends {
+        if let Some(c) = cmds.iter().position(|(_, _, own)| own.contains(&svc)) {
+            cmds[c].1.extend(["--backend".into(), flag]);
+        }
+    }
+    let mut step_names: Vec<String> = cmds.iter().map(|(l, _, _)| l.clone()).collect();
+    if deploy {
+        step_names.extend(["Plan".into(), "Apply".into(), "Status".into()]);
+    }
+    let steps: Vec<&str> = step_names.iter().map(String::as_str).collect();
+    let what: Vec<String> = names
+        .iter()
+        .cloned()
+        .chain(instances.iter().map(|i| i.name.clone()))
+        .collect();
+    let id = app.jobs.start(
+        request_key(&("svc-add", &b)),
+        &format!("Add {} to {wl}", what.join(", ")),
+        "workload",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            for (_, v) in &envs {
+                ctx.secret(v);
+            }
+            for ((label, args, _), envs) in cmds.iter().zip(&cmd_envs) {
+                ctx.step(label);
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit_env(&refs, envs).await?;
+            }
+            if deploy {
+                let w = ["--org", org.as_str(), "--wl", wl.as_str()];
+                ctx.step("Plan");
+                ctx.ikit(&[&w[..], &["plan"]].concat()).await?;
+                ctx.step("Apply");
+                ctx.ikit(&[&w[..], &["apply", "-y"]].concat()).await?;
+                ctx.step("Status");
+                ctx.ikit(&[&w[..], &["status"]].concat()).await?;
+            }
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn service_edit_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    let (org, wl, name) = (g("org"), g("wl"), g("name"));
+    if !name_ok(org) || !name_ok(wl) || !name_ok(name) {
+        return lost(&app, "There's no such service to edit.").await;
+    }
+    let d = pages::service_edit(org, wl, name).await;
+    page(
+        &app,
+        "service-edit",
+        "workloads",
+        &format!("Edit {name}"),
+        d,
+    )
+    .await
+}
+
+/// Moves a service to another group and/or switches its version constraint
+/// (`ikit svc edit`), then deploys if asked.
+async fn service_edit(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, name, group, to) = (
+        s(&b, "org"),
+        s(&b, "wl"),
+        s(&b, "name"),
+        s(&b, "group"),
+        s(&b, "to"),
+    );
+    let deploy = b["deploy"] == true;
+    if !name_ok(&org) || !name_ok(&wl) || !name_ok(&name) {
+        return bad("no such service");
+    }
+    if !group_ok(&group) {
+        return bad("pick app, platform or data");
+    }
+    if !to.is_empty() && !constraint_ok(&to) {
+        return bad("that isn't a version constraint (e.g. ^17, 17.2.0 or latest)");
+    }
+    let mut args: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "edit", &name]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    if !group.is_empty() {
+        args.extend(["--group".into(), group.clone()]);
+    }
+    if !to.is_empty() {
+        args.extend(["--to".into(), to.clone()]);
+    }
+    if group.is_empty() && to.is_empty() {
+        return bad("change the group or the version");
+    }
+    let mut steps = vec!["Edit"];
+    if deploy {
+        steps.extend(["Apply", "Status"]);
+    }
+    let id = app.jobs.start(
+        request_key(&("svc-edit", &b)),
+        &format!("Edit {name} in {wl}"),
+        "workload",
+        &steps,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            ctx.step("Edit");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            if deploy {
+                let w = ["--org", org.as_str(), "--wl", wl.as_str()];
+                ctx.step("Apply");
+                ctx.ikit(&[&w[..], &["apply", "-y"]].concat()).await?;
+                ctx.step("Status");
+                ctx.ikit(&[&w[..], &["status"]].concat()).await?;
+            }
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+// ───────────────────────────── registry: add and edit a service
+//
+// Free text goes as `--flag=value`, so a value starting with `-` is never read as a flag.
+
+/// A version as ikit takes them: `1.4.2`, `16` (expanded to 16.0.0), `1.0.0-rc.1+build`.
+fn version_ok(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 64
+        && v.starts_with(|c: char| c.is_ascii_digit())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+}
+
+/// An image reference: `postgres:16`, `ghcr.io/acme/api:1.4.2`, `…@sha256:…`.
+fn image_ok(i: &str) -> bool {
+    !i.is_empty()
+        && i.len() <= 255
+        && !i.starts_with('-')
+        && i.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/:@-".contains(c))
+}
+
+/// A line of text for a detail (description, owner, …): no control characters.
+fn text_ok(t: &str) -> bool {
+    t.len() <= 500 && !t.chars().any(char::is_control)
+}
+
+/// Items of a list field: comma or newline separated.
+fn items(b: &Json, k: &str) -> Vec<String> {
+    s(b, k)
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// `NAME` or `NAME=DEFAULT`.
+fn env_ok(e: &str) -> bool {
+    let (name, default) = e.split_once('=').unwrap_or((e, ""));
+    key_ok(name) && text_ok(default)
+}
+
+/// `PORT[:NAME][/udp]`.
+fn port_ok(p: &str) -> bool {
+    let p = p.strip_suffix("/udp").unwrap_or(p);
+    let (port, name) = p.split_once(':').unwrap_or((p, ""));
+    port.parse::<u16>().is_ok_and(|n| n > 0) && (name.is_empty() || name_ok(name))
+}
+
+/// `SERVICE[@CONSTRAINT]`.
+fn dep_ok(d: &str) -> bool {
+    match d.split_once('@') {
+        Some((n, c)) => name_ok(n) && constraint_ok(c),
+        None => name_ok(d),
+    }
+}
+
+/// Checks every item of list field `k` with `ok`; the error names the first bad one.
+fn checked(b: &Json, k: &str, ok: fn(&str) -> bool, what: &str) -> Result<Vec<String>, String> {
+    let v = items(b, k);
+    match v.iter().find(|x| !ok(x)) {
+        Some(x) => Err(format!("`{x}` isn't {what}")),
+        None => Ok(v),
+    }
+}
+
+/// Spec flags of `registry add` and `registry version set` from the form's list fields.
+fn spec_flags(b: &Json, args: &mut Vec<String>) -> Result<(), String> {
+    for (field, flag, ok, what) in [
+        (
+            "ports",
+            "--port",
+            port_ok as fn(&str) -> bool,
+            "a port (PORT[:NAME][/udp])",
+        ),
+        ("env", "--env", env_ok, "an env var (NAME or NAME=DEFAULT)"),
+        ("secretEnv", "--secret-env", key_ok, "an env var name"),
+        (
+            "dependsOn",
+            "--depends-on",
+            dep_ok,
+            "a dependency (SERVICE[@CONSTRAINT])",
+        ),
+    ] {
+        for x in checked(b, field, ok, what)? {
+            args.push(format!("{flag}={x}"));
+        }
+    }
+    Ok(())
+}
+
+/// An icon: an https image URL (a catalog logo), or empty for none.
+fn icon_ok(i: &str) -> bool {
+    i.is_empty()
+        || (i.starts_with("https://")
+            && i.len() <= 2048
+            && !i
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || "\"'<>`".contains(c)))
+}
+
+/// Searches the public image catalog (`ikit registry search`) for the Add a service picker.
+async fn catalog_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let get = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, query, category) = (get("org"), get("q"), get("category"));
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    if query.len() > 100 || query.chars().any(char::is_control) || query.starts_with('-') {
+        return bad("search for a name, e.g. postgres");
+    }
+    let mut args = vec!["--org", org.as_str(), "registry", "search", "--limit", "24"];
+    if !query.trim().is_empty() {
+        args.push(query.trim());
+    }
+    if ["app", "platform", "data"].contains(&category.as_str()) && category != "app" {
+        args.extend(["--category", category.as_str()]);
+    }
+    let list = ["--org", org.as_str(), "registry", "list"];
+    let (found, registry) = tokio::join!(ikit::json(&args), ikit::json_or(&list, json!([])));
+    match found {
+        Ok(found) => {
+            let existing: Vec<String> = registry
+                .as_array()
+                .map(|a| a.iter().map(|s| pages::st(&s["name"])).collect())
+                .unwrap_or_default();
+            AxJson(json!({ "items": pages::catalog_rows(&found, &existing) })).into_response()
+        }
+        Err(e) => bad(e),
+    }
+}
+
+/// The Add a service page's ghcr.io packages (`ikit registry ghcr`), loaded after the page
+/// because it asks GitHub.
+async fn registry_ghcr_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    AxJson(pages::ghcr_rows(&org).await).into_response()
+}
+
+/// The version tags of an image (`ikit registry tags`), as options whose value is
+/// `<version> <image>`.
+async fn catalog_tags_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let get = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let (org, image, name) = (get("org"), get("image"), get("name"));
+    let repo = image.split('@').next().unwrap_or("");
+    if !name_ok(&org) || !image_ok(repo) {
+        return bad("give an image, e.g. postgres or ghcr.io/acme/api");
+    }
+    if !name.is_empty() && !name_ok(&name) {
+        return bad("no such service");
+    }
+    // With `name`: leave out the versions that service already has, and mark newer ones.
+    let (have, newest): (Vec<String>, Option<semver::Version>) = if name.is_empty() {
+        (vec![], None)
+    } else {
+        let show = ["--org", org.as_str(), "registry", "show", name.as_str()];
+        let e = ikit::json_or(&show, Json::Null).await;
+        let have: Vec<String> = e["versions"]
+            .as_array()
+            .map(|a| a.iter().map(|v| pages::st(&v["version"])).collect())
+            .unwrap_or_default();
+        let newest = have.iter().filter_map(|v| v.parse().ok()).max();
+        (have, newest)
+    };
+    let tags = match ikit::json(&["--org", &org, "registry", "tags", repo]).await {
+        Ok(t) => t,
+        Err(e) => return bad(e),
+    };
+    let mut newer = 0;
+    let mut options: Vec<Json> = Vec::new();
+    for t in tags.as_array().into_iter().flatten() {
+        let (v, i) = (pages::st(&t["version"]), pages::st(&t["image"]));
+        if have.contains(&v) {
+            continue;
+        }
+        let is_newer = match (&newest, v.parse::<semver::Version>()) {
+            (Some(n), Ok(x)) => x > *n,
+            _ => false,
+        };
+        newer += usize::from(is_newer);
+        let mark = if is_newer { "  · newer" } else { "" };
+        options.push(json!({ "value": format!("{v} {i}"), "label": format!("{v}   ({i}){mark}"), "version": v }));
+    }
+    let first = options
+        .first()
+        .map(|o| o["value"].clone())
+        .unwrap_or(json!(""));
+    let count = options.len();
+    // A blank choice standing for the newest, so a select bound to an empty key shows it
+    // (pages send `first` for it).
+    if let Some(o) = options.first().cloned() {
+        let v = pages::st(&o["version"]);
+        options.insert(
+            0,
+            json!({ "value": "", "label": format!("{v}   (newest)"), "version": v }),
+        );
+    }
+    // `image`: what was asked, so a page can tell this answer from one for an earlier image.
+    AxJson(json!({ "image": image, "options": options, "first": first, "count": count, "newer": newer }))
+        .into_response()
+}
+
+/// Runs one `ikit registry …` command as a job, then links back to the service.
+fn registry_job(
+    app: &App,
+    b: &Json,
+    title: String,
+    args: Vec<String>,
+    org: String,
+    name: String,
+) -> Response {
+    let id = app.jobs.start(
+        request_key(&("registry", b)),
+        &title,
+        "registry",
+        &["Save"],
+        move |ctx| async move {
+            ctx.step("Save");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            ctx.link(
+                "Open the service",
+                format!("/registry/edit?org={org}&name={name}"),
+            );
+            ctx.link("Back to Services", format!("/registry?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+async fn registry_new_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    // An image (and a name) to start from.
+    let image = q
+        .get("image")
+        .map(String::as_str)
+        .filter(|i| image_ok(i))
+        .unwrap_or("");
+    let name = q
+        .get("name")
+        .map(String::as_str)
+        .filter(|n| name_ok(n))
+        .unwrap_or("");
+    let d = pages::registry_new(q.get("org").map(String::as_str), image, name).await;
+    page(&app, "registry-new", "registry", "Add a service", d).await
+}
+
+/// Adds a service with its first version (`ikit registry add`).
+async fn registry_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let org = s(&b, "org");
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    let (name, args) = match registry_add_args(&org, &b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    registry_job(
+        &app,
+        &b,
+        format!("Add {name} to the {org} registry"),
+        args,
+        org,
+        name,
+    )
+}
+
+/// Adds several services, each with its first version, one after another in one job
+/// (`ikit registry add` each): the Add a service wizard with more than one image picked.
+/// Every one is checked before any is added. Body: `{ org, items: [ … ] }`, each item as
+/// `registry_create`'s body.
+async fn registry_create_many(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let org = s(&b, "org");
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    let list = b["items"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        return bad("pick at least one image");
+    }
+    if list.len() > 50 {
+        return bad("add at most 50 services at once");
+    }
+    let mut adds: Vec<(String, Vec<String>)> = Vec::new();
+    for item in list.iter() {
+        let label = match s(item, "name") {
+            n if n.is_empty() => s(item, "repo"),
+            n => n,
+        };
+        match registry_add_args(&org, item) {
+            Ok((name, _)) if adds.iter().any(|(n, _)| *n == name) => {
+                return bad(format!(
+                    "{name} is picked twice: give each service its own name"
+                ));
+            }
+            Ok(x) => adds.push(x),
+            Err(e) => return bad(format!("{label}: {e}")),
+        }
+    }
+    let steps: Vec<String> = adds.iter().map(|(n, _)| format!("Add {n}")).collect();
+    let refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let title = match adds.as_slice() {
+        [(name, _)] => format!("Add {name} to the {org} registry"),
+        _ => format!("Add {} services to the {org} registry", adds.len()),
+    };
+    let id = app.jobs.start(
+        request_key(&("registry-many", &b)),
+        &title,
+        "registry",
+        &refs,
+        move |ctx| async move {
+            for (name, args) in &adds {
+                ctx.step(&format!("Add {name}"));
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit(&refs).await?;
+            }
+            for (name, _) in &adds {
+                ctx.link(
+                    &format!("Open {name}"),
+                    format!("/registry/edit?org={org}&name={name}"),
+                );
+            }
+            ctx.link("Back to Services", format!("/registry?org={org}"));
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+/// `ikit registry add`'s arguments for one service from the wizard's fields, and its name.
+fn registry_add_args(org: &str, b: &Json) -> Result<(String, Vec<String>), String> {
+    let (name, category, mut version, mut image, icon) = (
+        s(b, "name"),
+        s(b, "category"),
+        s(b, "version"),
+        s(b, "image"),
+        s(b, "icon"),
+    );
+    // A tag picked from the list: `<version> <image>`.
+    if let Some((v, i)) = s(b, "tag").split_once(' ') {
+        (version, image) = (v.to_string(), i.to_string());
+    }
+    if !icon_ok(&icon) {
+        return Err("the icon must be an https:// image address".into());
+    }
+    if !name_ok(&name) {
+        return Err("name it with letters, digits and dashes, e.g. orders-api".into());
+    }
+    if !["app", "platform", "data"].contains(&category.as_str()) {
+        return Err("pick a category".into());
+    }
+    if !version_ok(&version) {
+        return Err("give a version such as 1.4.2".into());
+    }
+    if !image_ok(&image) {
+        return Err("give an image such as ghcr.io/acme/orders-api:1.4.2".into());
+    }
+    let mut args: Vec<String> = ["--org", org, "registry", "add", &name]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    args.extend([
+        format!("--category={category}"),
+        format!("--version={version}"),
+        format!("--image={image}"),
+    ]);
+    if !icon.is_empty() {
+        args.push(format!("--icon={icon}"));
+    }
+    for (field, flag) in [
+        ("displayName", "--display-name"),
+        ("description", "--description"),
+        ("owner", "--owner"),
+        ("homepage", "--homepage"),
+    ] {
+        let v = s(b, field);
+        if !text_ok(&v) {
+            return Err(format!("{field} is too long or has line breaks"));
+        }
+        if !v.is_empty() {
+            args.push(format!("{flag}={v}"));
+        }
+    }
+    args.extend(
+        checked(b, "tags", name_ok, "a tag")?
+            .into_iter()
+            .map(|t| format!("--tag={t}")),
+    );
+    spec_flags(b, &mut args)?;
+    let declared = args
+        .iter()
+        .filter_map(|a| a.strip_prefix("--env=").or(a.strip_prefix("--secret-env=")))
+        .map(|a| a.split('=').next().unwrap_or(a).to_string())
+        .collect();
+    let text = b["envFile"].as_str().unwrap_or("");
+    args.extend(env::dotenv_add_flags(text, &declared).map_err(|e| format!(".env: {e}"))?);
+    Ok((name, args))
+}
+
+async fn registry_edit_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    let (org, name) = (g("org"), g("name"));
+    if !name_ok(org) || !name_ok(name) {
+        return lost(&app, "There's no such service in the registry.").await;
+    }
+    let d = pages::registry_edit(org, name).await;
+    page(
+        &app,
+        "registry-edit",
+        "registry",
+        &format!("Edit {name}"),
+        d,
+    )
+    .await
+}
+
+/// Changes a service's details (`ikit registry set`): only what differs from now.
+async fn registry_update(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name) = (s(&b, "org"), s(&b, "name"));
+    if !name_ok(&org) || !name_ok(&name) {
+        return bad("no such service");
+    }
+    let now = match ikit::json(&["--org", &org, "registry", "show", &name]).await {
+        Ok(e) => e,
+        Err(e) => return bad(e),
+    };
+    let mut args: Vec<String> = ["--org", &org, "registry", "set", &name]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    for (field, key, flag) in [
+        ("displayName", "display_name", "--display-name"),
+        ("description", "description", "--description"),
+        ("owner", "owner", "--owner"),
+        ("homepage", "homepage", "--homepage"),
+    ] {
+        let v = s(&b, field);
+        if !text_ok(&v) {
+            return bad(format!("{field} is too long or has line breaks"));
+        }
+        if v != now[key].as_str().unwrap_or("") {
+            args.push(format!("{flag}={v}"));
+        }
+    }
+    let icon = s(&b, "icon");
+    if !icon_ok(&icon) {
+        return bad("the icon must be an https:// image address");
+    }
+    if icon != now["icon"].as_str().unwrap_or("") {
+        args.push(format!("--icon={icon}"));
+    }
+    let category = s(&b, "category");
+    if !["app", "platform", "data"].contains(&category.as_str()) {
+        return bad("pick a category");
+    }
+    if now["category"] != category.as_str() {
+        args.push(format!("--category={category}"));
+    }
+    let tags = match checked(&b, "tags", name_ok, "a tag") {
+        Ok(t) => t,
+        Err(e) => return bad(e),
+    };
+    let had: Vec<String> = now["tags"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    args.extend(
+        tags.iter()
+            .filter(|t| !had.contains(t))
+            .map(|t| format!("--add-tag={t}")),
+    );
+    args.extend(
+        had.iter()
+            .filter(|t| !tags.contains(t))
+            .map(|t| format!("--remove-tag={t}")),
+    );
+    if args.len() == 5 {
+        return bad("nothing changed");
+    }
+    registry_job(
+        &app,
+        &b,
+        format!("Edit {name} in the {org} registry"),
+        args,
+        org,
+        name,
+    )
+}
+
+/// Adds a version (`ikit registry version add`), its spec copied from `from` (default:
+/// the newest version).
+async fn registry_version_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name, version, image, from, notes) = (
+        s(&b, "org"),
+        s(&b, "name"),
+        s(&b, "version"),
+        s(&b, "image"),
+        s(&b, "from"),
+        s(&b, "notes"),
+    );
+    let (mut version, mut image) = (version, image);
+    // A tag picked from the image's list: `<version> <image>`.
+    if let Some((v, i)) = s(&b, "tag").split_once(' ') {
+        (version, image) = (v.to_string(), i.to_string());
+    }
+    if !name_ok(&org) || !name_ok(&name) {
+        return bad("no such service");
+    }
+    if !version_ok(&version) {
+        return bad("give a version such as 1.4.3");
+    }
+    if !image_ok(&image) {
+        return bad("give an image such as ghcr.io/acme/orders-api:1.4.3");
+    }
+    if !from.is_empty() && !version_ok(&from) {
+        return bad("pick the version to copy the settings from");
+    }
+    if !text_ok(&notes) {
+        return bad("the notes are too long or have line breaks");
+    }
+    let mut args: Vec<String> = ["--org", &org, "registry", "version", "add", &name, &version]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    args.push(format!("--image={image}"));
+    if !from.is_empty() {
+        args.push(format!("--from={from}"));
+    }
+    if !notes.is_empty() {
+        args.push(format!("--notes={notes}"));
+    }
+    registry_job(&app, &b, format!("Add {name} {version}"), args, org, name)
+}
+
+/// Newer version tags of every service's image (`ikit registry sync`, without adding them):
+/// `{ updates [{ name, current, newest, count }], note }`. Images on a moving tag (`latest`)
+/// have no versions to compare and are left out.
+async fn registry_updates_api(Query(q): Query<HashMap<String, String>>) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    let list = ikit::json_or(&["--org", &org, "registry", "list"], json!([])).await;
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut skipped = 0;
+    for s in pages::arr(&list) {
+        let name = pages::st(&s["name"]);
+        let newest = pages::arr(&s["versions"])
+            .into_iter()
+            .max_by_key(|v| v["id"].as_i64().unwrap_or(0))
+            .unwrap_or(Json::Null);
+        if ikit_core::registry::is_moving_tag(newest["image"].as_str().unwrap_or("")) {
+            skipped += 1;
+            continue;
+        }
+        let org = org.clone();
+        tasks.spawn(async move {
+            let r = ikit::json_or(&["--org", &org, "registry", "sync", &name], Json::Null).await;
+            (name, pages::st(&newest["version"]), r)
+        });
+    }
+    let mut updates = Vec::new();
+    let mut failed = 0;
+    while let Some(Ok((name, current, r))) = tasks.join_next().await {
+        if r.is_null() {
+            failed += 1;
+            continue;
+        }
+        let newer = pages::arr(&r["new_versions"]);
+        if let Some(first) = newer.first() {
+            updates.push(json!({ "name": name, "current": current, "newest": first[0], "count": newer.len() }));
+        }
+    }
+    updates.sort_by(|a, b| pages::st(&a["name"]).cmp(&pages::st(&b["name"])));
+    let mut note = Vec::new();
+    if skipped > 0 {
+        note.push(format!(
+            "{skipped} on :latest have no versions to compare (pin them instead)"
+        ));
+    }
+    if failed > 0 {
+        note.push(format!(
+            "{failed} couldn't be checked (a private registry needs a login)"
+        ));
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        AxJson(json!({ "updates": updates, "note": if note.is_empty() { "Open one to add its newer version.".to_string() } else { note.join("; ") + "." } })),
+    )
+        .into_response()
+}
+
+/// Adds every version of the image newer than the service's newest one (`ikit registry
+/// sync --add`), each with the newest one's settings.
+async fn registry_sync_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name) = (s(&b, "org"), s(&b, "name"));
+    if !name_ok(&org) || !name_ok(&name) {
+        return bad("no such service");
+    }
+    let args: Vec<String> = ["--org", &org, "registry", "sync", &name, "--add"]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    registry_job(
+        &app,
+        &b,
+        format!("Add the newer versions of {name}"),
+        args,
+        org,
+        name,
+    )
+}
+
+/// Changes a version in place (`ikit registry version set --yes`): image, notes,
+/// deprecation, env vars and ports. Workloads on it get the change on their next deploy.
+async fn registry_version_set(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name, version, image, notes) = (
+        s(&b, "org"),
+        s(&b, "name"),
+        s(&b, "version"),
+        s(&b, "image"),
+        s(&b, "notes"),
+    );
+    if !name_ok(&org) || !name_ok(&name) || !version_ok(&version) {
+        return bad("pick a version");
+    }
+    let mut args: Vec<String> = [
+        "--org", &org, "registry", "version", "set", &name, &version, "--yes",
+    ]
+    .iter()
+    .map(|x| x.to_string())
+    .collect();
+    let base = args.len();
+    if !image.is_empty() {
+        if !image_ok(&image) {
+            return bad("give an image such as ghcr.io/acme/orders-api:1.4.3");
+        }
+        args.push(format!("--image={image}"));
+    }
+    if !notes.is_empty() {
+        if !text_ok(&notes) {
+            return bad("the notes are too long or have line breaks");
+        }
+        args.push(format!("--notes={notes}"));
+    }
+    match &b["deprecated"] {
+        Json::Bool(true) => args.push("--deprecate".into()),
+        Json::Bool(false) => args.push("--undeprecate".into()),
+        _ => {}
+    }
+    if let Err(e) = spec_flags(&b, &mut args) {
+        return bad(e);
+    }
+    match checked(&b, "removeEnv", key_ok, "an env var name") {
+        Ok(v) => args.extend(v.into_iter().map(|x| format!("--remove-env={x}"))),
+        Err(e) => return bad(e),
+    }
+    if args.len() == base {
+        return bad("nothing to change");
+    }
+    let title = match &b["deprecated"] {
+        Json::Bool(true) => format!("Deprecate {name} {version}"),
+        Json::Bool(false) => format!("Undeprecate {name} {version}"),
+        _ => format!("Change {name} {version}"),
+    };
+    registry_job(&app, &b, title, args, org, name)
+}
+
+/// Pins a version to its image's current digest (`ikit registry version pin`), so deploys
+/// use `image@sha256:…`. Run again to re-pin after the tag was re-pushed.
+async fn registry_version_pin(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name, version) = (s(&b, "org"), s(&b, "name"), s(&b, "version"));
+    if !name_ok(&org) || !name_ok(&name) || !version_ok(&version) {
+        return bad("pick a version");
+    }
+    let args: Vec<String> = ["--org", &org, "registry", "version", "pin", &name, &version]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    let title = format!("Pin {name} {version}");
+    registry_job(&app, &b, title, args, org, name)
+}
+
+/// Pins the latest version of each picked service to its image's current digest, in one
+/// job (`ikit registry version pin` each): the Services page's bulk "Pin latest versions".
+/// The latest is the newest added, as the page shows it. One that fails is logged and the
+/// rest still run; the job fails at the end if any did. Body: `{ org, names: [ … ] }`.
+async fn registry_pin_many(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let org = s(&b, "org");
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    let names: Vec<String> = items(&b, "names");
+    if names.is_empty() {
+        return bad("select the services to pin");
+    }
+    if names.len() > 200 {
+        return bad("pin at most 200 services at once");
+    }
+    if let Some(n) = names.iter().find(|n| !name_ok(n)) {
+        return bad(format!("no such service: {n}"));
+    }
+    let mut steps: Vec<String> = vec!["Find the latest versions".into()];
+    steps.extend(names.iter().map(|n| format!("Pin {n}")));
+    let refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let title = match names.as_slice() {
+        [n] => format!("Pin {n}'s latest version"),
+        _ => format!("Pin the latest versions of {} services", names.len()),
+    };
+    let id = app.jobs.start(
+        request_key(&("registry-pin-many", &b)),
+        &title,
+        "registry",
+        &refs,
+        move |ctx| async move {
+            ctx.step("Find the latest versions");
+            let list = ctx.ikit_json(&["--org", &org, "registry", "list"]).await?;
+            let latest = |name: &str| -> Option<String> {
+                list.as_array()?.iter().find(|s| s["name"] == name)?["versions"]
+                    .as_array()?
+                    .iter()
+                    .max_by_key(|v| v["id"].as_i64().unwrap_or(0))?["version"]
+                    .as_str()
+                    .map(str::to_string)
+            };
+            let mut failed: Vec<String> = Vec::new();
+            for name in &names {
+                ctx.step(&format!("Pin {name}"));
+                let Some(version) = latest(name) else {
+                    ctx.warn(format!("{name}: not in the registry or has no versions"));
+                    failed.push(name.clone());
+                    continue;
+                };
+                let args = ["--org", &org, "registry", "version", "pin", name, &version];
+                if let Err(e) = ctx.ikit(&args).await {
+                    ctx.warn(format!("{name} {version}: {e}"));
+                    failed.push(name.clone());
+                }
+            }
+            ctx.link("Back to Services", format!("/registry?org={org}"));
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!(
+                    "couldn't pin {} of {}: {}",
+                    failed.len(),
+                    names.len(),
+                    failed.join(", ")
+                ))
+            }
+        },
+    );
+    started(id)
+}
+
+// ───────────────────────────── delete
+
+/// A route is `host` or `host/path`.
+fn route_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 255
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+}
+
+fn delete_args(kind: &str, org: &str, wl: &str, name: &str, version: &str) -> Option<Vec<String>> {
+    let v = |x: &[&str]| Some(x.iter().map(|s| s.to_string()).collect());
+    match kind {
+        "org" => v(&["org", "rm", name, "-y"]),
+        "target" => v(&["--org", org, "target", "detach", name, "-y"]),
+        "registry" => v(&["--org", org, "registry", "rm", name, "-y"]),
+        "version" => v(&[
+            "--org", org, "registry", "version", "rm", name, version, "-y",
+        ]),
+        "service" => v(&["--org", org, "--wl", wl, "svc", "rm", name, "-y"]),
+        "group" => v(&["--org", org, "--wl", wl, "sg", "rm", name, "-y"]),
+        "route" => v(&["--org", org, "--wl", wl, "route", "rm", name]),
+        "hook" => v(&["--org", org, "--wl", wl, "hook", "rm", name, "-y"]),
+        "script" => v(&["--org", org, "script", "rm", name, "-y"]),
+        _ => None,
+    }
+}
+
+/// Checks what a delete names; the error says what's wrong.
+fn delete_ok(
+    kind: &str,
+    org: &str,
+    wl: &str,
+    name: &str,
+    version: &str,
+) -> Result<(), &'static str> {
+    if !pages::DELETE_KINDS.contains(&kind) {
+        return Err("nothing to delete");
+    }
+    if !name_ok(org) && kind != "org" {
+        return Err("no such org");
+    }
+    if ["service", "group", "route", "hook"].contains(&kind) && !name_ok(wl) {
+        return Err("no such workload");
+    }
+    let named = if kind == "route" {
+        route_ok(name)
+    } else {
+        name_ok(name)
+    };
+    if !named {
+        return Err("no such thing to delete");
+    }
+    if kind == "version" && !name_ok(version) {
+        return Err("no such version");
+    }
+    if kind == "group" && !["app", "platform", "data"].contains(&name) {
+        return Err("no such group");
+    }
+    Ok(())
+}
+
+async fn delete_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let g = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    let (kind, org, wl, name, version) = (g("kind"), g("org"), g("wl"), g("name"), g("version"));
+    let org = if kind == "org" { name } else { org };
+    if delete_ok(kind, org, wl, name, version).is_err() {
+        return lost(&app, "There's nothing like that to delete.").await;
+    }
+    let d = pages::delete(kind, org, wl, name, version).await;
+    let title = d
+        .as_ref()
+        .map(|d| pages::st(&d["heading"]))
+        .unwrap_or_else(|_| "Delete".into());
+    page(&app, "delete", "", &title, d).await
+}
+
+/// Deletes one thing (see `delete_args`) once its name is typed back.
+async fn delete_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (kind, wl, name, version, confirm) = (
+        s(&b, "kind"),
+        s(&b, "wl"),
+        s(&b, "name"),
+        s(&b, "version"),
+        s(&b, "confirm"),
+    );
+    let org = if kind == "org" {
+        name.clone()
+    } else {
+        s(&b, "org")
+    };
+    if let Err(e) = delete_ok(&kind, &org, &wl, &name, &version) {
+        return bad(e);
+    }
+    let word = if kind == "version" {
+        format!("{name}@{version}")
+    } else {
+        name.clone()
+    };
+    if confirm != word {
+        return bad(format!("type {word} to confirm"));
+    }
+    let Some(args) = delete_args(&kind, &org, &wl, &name, &version) else {
+        return bad("nothing to delete");
+    };
+    let back = match kind.as_str() {
+        "org" => "/orgs".to_string(),
+        "target" => format!("/targets?org={org}"),
+        "registry" | "version" => format!("/registry?org={org}"),
+        "script" => "/".to_string(),
+        _ => format!("/workloads/{wl}?org={org}"),
+    };
+    let title = match kind.as_str() {
+        "target" => format!("Detach target {name}"),
+        "version" => format!("Delete {name} {version}"),
+        "service" | "group" | "route" | "hook" => format!("Remove {kind} {name} from {wl}"),
+        k => format!("Delete {k} {name}"),
+    };
+    let id = app.jobs.start(
+        request_key(&("delete", &b)),
+        &title,
+        if wl.is_empty() {
+            kind.as_str()
+        } else {
+            "workload"
+        },
+        &["Delete"],
+        move |ctx| async move {
+            if !wl.is_empty() {
+                ctx.about(&org, &wl);
+            }
+            ctx.step("Delete");
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            ctx.ikit(&refs).await?;
+            ctx.link("Back", back);
+            Ok(())
+        },
+    );
+    started(id)
+}
+
+/// The registry services a bulk delete names: each a valid name, once, at most
+/// [`pages::MAX_BULK_DELETE`] of them. `None` if any isn't.
+fn bulk_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names.into_iter().map(str::trim).filter(|n| !n.is_empty()) {
+        if !name_ok(n) {
+            return None;
+        }
+        if !out.iter().any(|o| o == n) {
+            out.push(n.to_string());
+        }
+    }
+    (!out.is_empty() && out.len() <= pages::MAX_BULK_DELETE).then_some(out)
+}
+
+/// Confirms deleting the registry services picked on the Services page
+/// (`?org=…&names=a,b`): only those no workload uses.
+async fn delete_services_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    let names = q.get("names").map(String::as_str).unwrap_or("");
+    let Some(names) = bulk_names(names.split(',')).filter(|_| name_ok(&org)) else {
+        return lost(&app, "There's nothing like that to delete.").await;
+    };
+    let d = pages::delete_services(&org, &names).await;
+    let title = d
+        .as_ref()
+        .map(|d| pages::st(&d["heading"]))
+        .unwrap_or_else(|_| "Delete services".into());
+    page(&app, "delete-services", "registry", &title, d).await
+}
+
+/// Deletes several registry services (`ikit registry rm` each) once `delete N` is typed
+/// back. What workloads use is checked again here and refused, not skipped.
+async fn delete_services_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, confirm) = (s(&b, "org"), s(&b, "confirm"));
+    let picked = b["names"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Json::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if !name_ok(&org) {
+        return bad("no such org");
+    }
+    let Some(names) = bulk_names(picked) else {
+        return bad("pick the services to delete");
+    };
+    let check = match pages::delete_services(&org, &names).await {
+        Ok(c) => c,
+        Err(e) => return bad(format!("{e:#}")),
+    };
+    let blocked: Vec<String> = pages::arr(&check["blocked"])
+        .iter()
+        .map(|b| pages::st(&b["text"]))
+        .collect();
+    if !blocked.is_empty() {
+        return bad(format!(
+            "only services no workload uses can be deleted: {}",
+            blocked.join("; ")
+        ));
+    }
+    let deletable: Vec<String> = pages::arr(&check["deletable"])
+        .iter()
+        .map(pages::st)
+        .collect();
+    if deletable.is_empty() {
+        return bad("nothing left to delete");
+    }
+    let word = pages::st(&check["confirmWord"]);
+    if confirm != word {
+        return bad(format!("type {word} to confirm"));
+    }
+    let steps: Vec<String> = deletable.iter().map(|n| format!("Delete {n}")).collect();
+    let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let job_steps = steps.clone();
+    let title = format!(
+        "Delete {} registry service{}",
+        deletable.len(),
+        if deletable.len() == 1 { "" } else { "s" }
+    );
+    let id = app.jobs.start(
+        request_key(&("delete-services", &b)),
+        &title,
+        "registry",
+        &step_refs,
+        move |ctx| async move {
+            let mut failed = Vec::new();
+            for (n, step) in deletable.iter().zip(&job_steps) {
+                ctx.step(step);
+                if let Err(e) = ctx.ikit(&["--org", &org, "registry", "rm", n, "-y"]).await {
+                    ctx.warn(format!("{n}: {e:#}"));
+                    failed.push(n.clone());
+                }
+            }
+            ctx.link("Back to Services", format!("/registry?org={org}"));
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("couldn't delete {}", failed.join(", ")))
+            }
+        },
+    );
+    started(id)
+}
+
+/// Undoes a failed launch: backs up their databases if asked, destroys the workloads it
+/// created (with their volumes) and removes them, with or without their buckets and queues.
+async fn job_cleanup(
+    State(app): State<Shared>,
+    AxPath(id): AxPath<u64>,
+    body: Option<AxJson<environment::RemoveOpts>>,
+) -> Response {
+    let opts = body.map(|AxJson(o)| o).unwrap_or_default();
+    if let Err(e) = opts.check() {
+        return bad(e);
+    }
+    match clean_up(&app, id, opts) {
         Ok(new) => started(new),
         Err(e) => bad(e),
     }
 }
 
-fn clean_up(app: &App, id: u64) -> Result<u64> {
+fn clean_up(app: &App, id: u64, opts: environment::RemoveOpts) -> Result<u64> {
     let Some(job) = app.jobs.get(id) else {
         bail!("no such job")
     };
@@ -1077,10 +4439,11 @@ fn clean_up(app: &App, id: u64) -> Result<u64> {
         bail!("this job created no workloads");
     }
     let jobs = app.jobs.clone();
-    let steps: Vec<String> = created
-        .iter()
-        .rev()
-        .map(|(_, w)| format!("Remove {w}"))
+    let backup = !opts.storage.is_empty();
+    let steps: Vec<String> = backup
+        .then(|| "Back up".to_string())
+        .into_iter()
+        .chain(created.iter().rev().map(|(_, w)| format!("Remove {w}")))
         .collect();
     let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
     Ok(app.jobs.start(
@@ -1090,14 +4453,25 @@ fn clean_up(app: &App, id: u64) -> Result<u64> {
         &step_refs,
         move |ctx| async move {
             jobs.mark_cleaned(id, ctx.id());
+            // Every backup before any destroy: one that can't be taken leaves them all as
+            // they were.
+            if backup {
+                ctx.step("Back up");
+                for (org, wl) in created.iter().rev() {
+                    if let Err(e) = environment::backup(&ctx, org, wl, &opts.storage).await {
+                        jobs.unmark_cleaned(id);
+                        return Err(e);
+                    }
+                }
+            }
             for (org, wl) in created.iter().rev() {
                 ctx.step(&format!("Remove {wl}"));
-                if let Err(e) = environment::remove(&ctx, org, wl).await {
+                if let Err(e) = environment::remove(&ctx, org, wl, opts.resources).await {
                     jobs.unmark_cleaned(id);
                     return Err(e);
                 }
             }
-            ctx.link("Environments", "/workloads");
+            ctx.link("Workloads", "/workloads");
             Ok(())
         },
     ))
@@ -1129,31 +4503,6 @@ async fn secret_reveal(Query(q): Query<HashMap<String, String>>) -> Response {
     }
 }
 
-async fn launch_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
-    let key = request_key(&("launch", &b));
-    let req: launch::Launch = match serde_json::from_value(b) {
-        Ok(r) => r,
-        Err(e) => return bad(format!("bad request: {e}")),
-    };
-    if let Err(e) = req.validate() {
-        return bad(e);
-    }
-    let steps = req.steps();
-    let title = format!(
-        "Launch {} in {}",
-        req.env.trim(),
-        if req.org_mode == "new" {
-            req.new_org.trim()
-        } else {
-            req.org.trim()
-        }
-    );
-    let id = app.jobs.start(key, &title, "launch", &steps, move |ctx| {
-        launch::run(ctx, req)
-    });
-    started(id)
-}
-
 async fn css() -> impl IntoResponse {
     let css = render::Files::from_env()
         .read("console.css")
@@ -1167,25 +4516,140 @@ async fn css() -> impl IntoResponse {
     )
 }
 
+async fn version_api() -> AxJson<Json> {
+    AxJson(version::current().await)
+}
+
 async fn favicon() -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "image/svg+xml"),
             (header::CACHE_CONTROL, "public, max-age=86400"),
         ],
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#051827"/><path d="m16 7 9 5-9 5-9-5zM7 17l9 5 9-5" fill="none" stroke="#1ea0ff" stroke-width="2.5" stroke-linecap="round"/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#171717"/><path d="m16 7 9 5-9 5-9-5zM7 17l9 5 9-5" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/></svg>"##,
     )
 }
 
-fn router(app: Shared) -> Router {
+/// The console's typefaces from ui/fonts: Geist and Geist Mono (OFL), and Product Sans where someone put its files there
+/// (a personal-use licence, so git-ignored and never in a release; console.css falls back
+/// to the fonts after it). Served from here so pages load nothing from elsewhere. Only
+/// plain `name.woff2` / `name.ttf` names.
+async fn font(AxPath(file): AxPath<String>) -> Response {
+    let kind = match file.rsplit_once('.') {
+        Some((name, ext))
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
+        {
+            match ext {
+                "woff2" => "font/woff2",
+                "ttf" => "font/ttf",
+                _ => return StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match render::Files::from_env().read_bytes(&format!("fonts/{file}")) {
+        Some(bytes) => (
+            [
+                (header::CONTENT_TYPE, kind),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn irender_asset(State(app): State<Shared>, AxPath(file): AxPath<String>) -> Response {
+    app.ui.asset(&file)
+}
+
+fn router(app: Shared, shared: bool) -> Router {
     Router::new()
         .route("/", get(dashboard))
         .route("/orgs", get(orgs))
         .route("/targets", get(targets))
         .route("/registry", get(registry))
         .route("/workloads", get(workloads))
+        .route("/environments", get(environments))
+        .route("/environments/new", get(environment_new))
+        .route("/api/environments/add", post(environment_add))
+        .route("/workloads/new", get(workload_new))
         .route("/workloads/{name}", get(workload))
+        .route("/workloads/{name}/plan", get(plan_page))
+        .route("/services/security", get(service_security_page))
+        .route("/environments/security", get(env_security_page))
+        .route("/api/hardening", post(hardening_action))
+        .route("/secrets/new", get(secret_new))
+        .route("/orgs/edit", get(org_edit_page))
+        .route("/api/orgs/edit", post(org_update))
+        .route("/orgs/secrets", get(org_secrets_page))
+        .route("/api/orgs/secrets/init", post(org_secrets_init))
+        .route("/api/orgs/secrets/grant", post(org_secrets_grant))
+        .route("/api/orgs/secrets/revoke", post(org_secrets_revoke))
+        .route("/api/orgs/secrets/forget", post(org_secrets_forget))
+        .route("/api/identity/keypair", post(identity_keypair))
+        .route("/registry/new", get(registry_new_page))
+        .route("/registry/edit", get(registry_edit_page))
+        .route("/api/registry", post(registry_create))
+        .route("/api/registry/many", post(registry_create_many))
+        .route("/api/catalog", get(catalog_api))
+        .route("/api/catalog/tags", get(catalog_tags_api))
+        .route("/api/registry/ghcr", get(registry_ghcr_api))
+        .route("/api/registry/edit", post(registry_update))
+        .route("/api/registry/versions", post(registry_version_add))
+        .route("/api/registry/sync", post(registry_sync_add))
+        .route("/api/registry/updates", get(registry_updates_api))
+        .route("/api/registry/version", post(registry_version_set))
+        .route("/api/registry/env", post(env::registry_env_save))
+        .route("/api/registry/env/remove", post(env::registry_env_remove))
+        .route("/api/registry/env/preview", post(env::registry_env_preview))
+        .route("/api/registry/env/import", post(env::registry_env_import))
+        .route("/api/registry/env/export", get(env::registry_env_export))
+        .route("/services/env", get(env::service_env_page))
+        .route("/api/services/env", post(env::service_env_set))
+        .route("/api/services/env/preview", post(env::service_env_preview))
+        .route("/api/services/env/import", post(env::service_env_import))
+        .route("/api/services/env/export", get(env::service_env_export))
+        .route(
+            "/api/services/env/restore/preview",
+            post(env::service_env_restore_preview),
+        )
+        .route("/api/services/env/restore", post(env::service_env_restore))
+        .route("/registry/env-compare", get(env::env_compare_page))
+        .route("/api/registry/pin", post(registry_version_pin))
+        .route("/api/registry/pin-many", post(registry_pin_many))
+        .route("/services/new", get(service_new))
+        .route("/services/edit", get(service_edit_page))
+        .route("/api/services", post(service_add))
+        .route("/api/services/values", post(service_values))
+        .route("/api/services/edit", post(service_edit))
+        .route("/delete", get(delete_page))
+        .route("/api/delete", post(delete_api))
+        .route("/delete/services", get(delete_services_page))
+        .route("/api/delete/services", post(delete_services_api))
+        .route("/api/workloads", post(workload_create))
+        .route("/api/workloads/values", post(workload_values))
+        .route("/api/secrets", post(secret_set))
         .route("/new", get(new_page))
+        .route("/stacks", get(stacks_page))
+        .route("/api/expose/check", get(expose_check_api))
+        .route("/api/expose", post(expose_api))
+        .route("/api/routes/status", get(routes_status_api))
+        .route("/credentials", get(credentials_page))
+        .route("/api/credentials/rotate", post(credentials_rotate))
+        .route("/targets/ports", get(ports_page))
+        .route("/api/targets/ports/reserve", post(ports_reserve))
+        .route("/environments/promote", get(promote_page))
+        .route("/api/promote", post(promote_api))
+        .route("/stacks/save", get(stack_save_page))
+        .route("/api/stacks/save", post(stack_save))
+        .route("/stacks/{id}", get(stack_page))
+        .route("/api/stacks/check", post(stack_check))
+        .route("/api/stacks/launch", post(stack_launch))
         .route("/connect/{wl}", get(connect_page))
         .route("/logs/{wl}/{svc}", get(logs_page))
         .route("/api/overview", get(overview_api))
@@ -1197,11 +4661,40 @@ fn router(app: Shared) -> Router {
         .route("/api/logs/{wl}/{svc}", get(logs_api))
         .route("/api/jobs/{id}/stop", post(job_stop))
         .route("/api/jobs/{id}/retry", post(job_retry))
+        .route("/runbooks", get(runbooks_page))
+        .route("/runbooks/{name}", get(runbook_page))
+        .route("/api/runbooks", post(runbook_api))
+        .route("/timeline", get(timeline_page))
+        .route("/access", get(access_page))
+        .route("/api/access", post(access_create))
+        .route("/api/access/revoke", post(access_revoke))
+        .route("/alerts", get(alerts_page))
+        .route("/api/alerts", post(alerts_api))
+        .route("/ops", get(ops_page))
+        .route("/ops/logs", get(ops_logs_page))
+        .route("/api/ops", post(ops_api))
+        .route("/manage", get(manage_index))
+        .route("/manage/{id}", get(manage_page))
+        .route("/api/manage", post(manage_api))
+        .route(
+            "/scripts",
+            get(|| async { axum::response::Redirect::to("/manage/scripts") }),
+        )
+        .route(
+            "/backups",
+            get(|| async { axum::response::Redirect::to("/manage/backups") }),
+        )
+        .route("/scripts/edit", get(script_edit_page))
+        .route("/api/scripts", post(script_save))
         .route("/console.css", get(css))
+        .route("/_samples/{name}", get(sample_page))
         .route("/launch", get(launch_page))
         .route("/jobs", get(jobs_page))
         .route("/jobs/{id}", get(job_page))
+        .route("/api/version", get(version_api))
         .route("/favicon.svg", get(favicon))
+        .route("/fonts/{file}", get(font))
+        .route("/irender/{file}", get(irender_asset))
         .route("/api/jobs/{id}", get(job_api))
         .route("/api/secret", get(secret_reveal))
         .route("/api/orgs", post(org_create))
@@ -1211,14 +4704,15 @@ fn router(app: Shared) -> Router {
         .route("/api/targets/edge", post(target_edge))
         .route("/api/registry/import", post(registry_import))
         .route("/api/workloads/action", post(workload_action))
-        .route("/api/launch", post(launch_api))
+        .route("/api/ports", post(ports_action))
+        .route("/api/workloads/first-login", post(first_login_save))
         .route("/api/jobs/{id}/cleanup", post(job_cleanup))
         .route("/orgs/new", get(org_new))
         .route("/targets/new", get(target_new))
         .route("/registry/import", get(registry_import_page))
         .route("/activity", get(jobs_page))
         .fallback(not_found)
-        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .layer(middleware::from_fn_with_state((app.clone(), shared), guard))
         .with_state(app)
 }
 
@@ -1305,6 +4799,10 @@ async fn main() -> Result<()> {
         );
     }
     let token = load_token()?;
+    let share = access::share_addr()?;
+    if share.is_some() && token.is_none() {
+        bail!("IKIT_CONSOLE_SHARE_ADDR needs sign-in on (unset IKIT_CONSOLE_AUTH=off)");
+    }
     let jobs = Jobs::load();
     let watch = watch::Watch::load();
     watch.spawn();
@@ -1318,11 +4816,15 @@ async fn main() -> Result<()> {
             }
         });
     }
+    let alert_log = alerts::Log::default();
+    alerts::spawn(watch.clone(), alert_log.clone());
     let app = Arc::new(App {
         jobs: jobs.clone(),
         ui,
         port: addr.port(),
         token: token.clone(),
+        alerts: alert_log,
+        share,
         watch,
         news: Default::default(),
     });
@@ -1340,8 +4842,49 @@ async fn main() -> Result<()> {
             println!("\n  ikit console: http://{addr}/  (sign-in off: IKIT_CONSOLE_AUTH=off)\n")
         }
     }
-    axum::serve(listener, router(app))
+    if let Some(a) = share {
+        let l = tokio::net::TcpListener::bind(a).await?;
+        println!("  read-only links also work at http://{a}/ (make them on Access)\n");
+        let r = router(app.clone(), true);
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(l, r).await {
+                tracing::error!("share listener: {e}");
+            }
+        });
+    }
+    axum::serve(listener, router(app, false))
         .with_graceful_shutdown(shutdown(jobs))
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{slug_name, slug_ok};
+
+    #[test]
+    fn spaces_become_dashes() {
+        assert_eq!(slug_name("  My Server  2 "), "my-server-2");
+        assert_eq!(slug_name("acme"), "acme");
+        assert!(slug_ok(&slug_name("Test Dec 2")));
+        assert!(!slug_ok(&slug_name("my_server")));
+    }
+
+    #[test]
+    fn org_names_are_slugs_like_ikit_takes() {
+        for ok in ["acme", "acme-2", "9lives", "wl-acme"] {
+            assert!(slug_ok(ok), "{ok}");
+        }
+        for bad in [
+            "acme_corp",
+            "Acme",
+            "acme corp",
+            "acme.io",
+            "-acme",
+            "acme-",
+            "",
+        ] {
+            assert!(!slug_ok(bad), "{bad}");
+        }
+    }
 }

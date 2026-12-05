@@ -114,14 +114,15 @@ fn answer(question: &str, problems: &[Value], envs: &[Value]) -> (String, Vec<St
         }
         s
     };
-    // `dev-007` or the whole name.
+    // `dev-00007` (`dev-007` before) or the whole name.
     let named = envs.iter().find(|e| {
         ["app", "platform", "name"].iter().any(|k| {
             let n = text(e, k);
-            let short: Vec<&str> = n.rsplitn(3, '-').collect();
-            !n.is_empty()
-                && (q.contains(&n)
-                    || (short.len() == 3 && q.contains(&format!("{}-{}", short[1], short[0]))))
+            let short = n
+                .parse::<ikit_core::WorkloadName>()
+                .ok()
+                .map(|w| format!("{}-{}", w.env, n.rsplit('-').next().unwrap_or_default()));
+            !n.is_empty() && (q.contains(&n) || short.is_some_and(|s| q.contains(&s)))
         })
     });
     if let Some(e) = named {
@@ -166,7 +167,7 @@ fn answer(question: &str, problems: &[Value], envs: &[Value]) -> (String, Vec<St
         return ("Environments:".into(), envs.iter().map(env_line).collect());
     }
     (
-        "I answer from what ikit knows: what is broken, how to open an environment, what is running, or one by name (e.g. dev-007).".into(),
+        "I answer from what ikit knows: what is broken, how to open an environment, what is running, or one by name (e.g. dev-00007).".into(),
         vec![],
     )
 }
@@ -178,22 +179,22 @@ mod tests {
     #[test]
     fn answers() {
         let envs = [
-            json!({ "name": "dev 007", "app": "wl-o-dev-007", "platform": "", "state": "last deploy failed", "url": "http://localhost:10000" }),
+            json!({ "name": "dev 00007", "app": "dev-wl-o-00007", "platform": "", "state": "last deploy failed", "url": "http://localhost:10000" }),
         ];
         let p = [
-            json!({ "title": "wl-o-dev-007: the last deploy failed", "detail": "Why.", "workload": "wl-o-dev-007", "fix": "deploy again", "fix_args": ["--wl", "wl-o-dev-007", "apply"] }),
+            json!({ "title": "dev-wl-o-00007: the last deploy failed", "detail": "Why.", "workload": "dev-wl-o-00007", "fix": "deploy again", "fix_args": ["--wl", "dev-wl-o-00007", "apply"] }),
         ];
         assert_eq!(answer("What is broken?", &p, &envs).0, "1 thing needs you:");
         assert_eq!(answer("what is broken", &[], &envs).0, "Nothing needs you.");
         // A target's problem names no workload: not this environment's.
         let target =
             json!({ "title": "box isn't answering", "detail": "", "fix": "", "fix_args": [] });
-        let (_, lines) = answer("dev-007", &[target], &envs);
+        let (_, lines) = answer("dev-00007", &[target], &envs);
         assert!(lines.is_empty(), "{lines:?}");
-        let (title, lines) = answer("why did dev-007 fail", &p, &envs);
+        let (title, lines) = answer("why did dev-00007 fail", &p, &envs);
         assert!(
             title.contains("last deploy failed")
-                && lines[0].contains("ikit --wl wl-o-dev-007 apply")
+                && lines[0].contains("ikit --wl dev-wl-o-00007 apply")
         );
         assert!(answer("how do I open them", &p, &envs).1[0].contains("10000"));
         assert!(answer("hm", &p, &envs).1.is_empty());

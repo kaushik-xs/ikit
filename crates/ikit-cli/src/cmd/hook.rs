@@ -265,7 +265,13 @@ pub async fn run(ctx: &Ctx, cmd: HookCmd) -> anyhow::Result<()> {
                     h.phase.to_string(),
                     h.action.kind().to_string(),
                     if h.fail_on_error { "fail" } else { "warn" }.to_owned(),
-                    h.action.describe(),
+                    match &h.auto {
+                        Some(s) => format!(
+                            "{} (attached by ikit: `{s}` declares it)",
+                            h.action.describe()
+                        ),
+                        None => h.action.describe(),
+                    },
                 ]);
             }
             println!("{t}");

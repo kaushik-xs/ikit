@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use ikit_core::{Connection, PortDefaults, PortRange, PublishedPort, Workload, WorkloadStatus};
+use ikit_provider::edge::{HostProbe, ProxyConfig, ProxyRoute};
 use ikit_provider::listeners::{self, ClaimedPort, Holder, OrgClaims};
 
 use crate::edge::Root;
@@ -43,6 +44,10 @@ pub(crate) enum Owner {
         workload: String,
         service: String,
     },
+    /// A `reverse_proxy` upstream (or listen port) in the Caddy config that ikit did not
+    /// write, for these hosts (none: the site answers any host). Auto-picks skip it; a port
+    /// someone chose only warns, since the hand-written route may point at that very service.
+    Proxy { hosts: Vec<String> },
 }
 
 impl Owner {
@@ -53,7 +58,8 @@ impl Owner {
             Owner::Site { .. }
             | Owner::Process(_)
             | Owner::Container { .. }
-            | Owner::OrgClaim { .. } => None,
+            | Owner::OrgClaim { .. }
+            | Owner::Proxy { .. } => None,
         }
     }
 }
@@ -68,6 +74,7 @@ impl Owner {
             Owner::Process(_) => "process",
             Owner::Container { .. } => "container",
             Owner::OrgClaim { .. } => "org-claim",
+            Owner::Proxy { .. } => "proxy",
         }
     }
 
@@ -92,6 +99,8 @@ impl Owner {
                 workload,
                 service,
             } => format!("org {org}: {workload} / {service}"),
+            Owner::Proxy { hosts } if hosts.is_empty() => "caddy config".to_owned(),
+            Owner::Proxy { hosts } => format!("caddy config: {}", hosts.join(", ")),
         }
     }
 }
@@ -111,6 +120,9 @@ pub struct PortReport {
     /// Ports ikit never hands out, with why.
     pub reserved: Vec<String>,
     pub ports: Vec<PortEntry>,
+    /// The host's private addresses (LAN, ZeroTier, Tailscale): where a port can be
+    /// published for a network but not the internet.
+    pub private_addresses: Vec<String>,
     /// Why the host's listeners are not (fully) known, if they are not.
     pub notes: Vec<String>,
 }
@@ -121,7 +133,7 @@ pub struct PortEntry {
     pub protocol: String,
     /// `None`: every address.
     pub bind: Option<String>,
-    /// service, route, org-route, org-claim, process or container.
+    /// service, route, org-route, org-claim, process, container or proxy.
     pub kind: String,
     pub holder: String,
     /// This org's workload holding it, if one does.
@@ -163,6 +175,14 @@ impl fmt::Display for Owner {
                 workload,
                 service,
             } => write!(f, "claimed by org `{org}` for `{service}` of {workload}"),
+            Owner::Proxy { hosts } if hosts.is_empty() => {
+                write!(f, "used by the hand-written Caddy config")
+            }
+            Owner::Proxy { hosts } => write!(
+                f,
+                "the upstream of {} in the hand-written Caddy config",
+                hosts.join(", ")
+            ),
         }
     }
 }
@@ -197,6 +217,8 @@ pub(crate) struct HostPorts {
     pub policy: PortDefaults,
     /// Why the host's listeners are not (fully) known, if they are not.
     pub notes: Vec<String>,
+    /// The host's own addresses, when the probe could list them (empty: not known).
+    pub addrs: Vec<String>,
 }
 
 /// Which workloads count when collecting claims.
@@ -211,9 +233,19 @@ pub(crate) struct ClaimScope<'a> {
 }
 
 impl HostPorts {
-    /// The claim `p` cannot be bound next to, if any.
+    /// The claim `p` cannot be bound next to, if any. A hand-written Caddy upstream is not
+    /// one: see [`HostPorts::proxy_upstream`].
     pub(crate) fn clash(&self, p: &PublishedPort) -> Option<&Claim> {
-        self.claims.iter().find(|c| p.clashes(&c.port))
+        self.claims
+            .iter()
+            .find(|c| !matches!(c.owner, Owner::Proxy { .. }) && p.clashes(&c.port))
+    }
+
+    /// The hand-written Caddy route that points at `p`'s host port, if one does.
+    pub(crate) fn proxy_upstream(&self, p: &PublishedPort) -> Option<&Claim> {
+        self.claims
+            .iter()
+            .find(|c| matches!(c.owner, Owner::Proxy { .. }) && p.clashes(&c.port))
     }
 
     /// Whether ikit may hand out `port` (for TCP or UDP): nobody holds it on any address and
@@ -224,6 +256,40 @@ impl HostPorts {
                 .claims
                 .iter()
                 .any(|c| c.port.host == port && c.port.udp == udp)
+    }
+
+    /// Why `bind` can't be published on, if it can't: it isn't one of the host's addresses.
+    /// Every address, loopback, and anything when the addresses aren't known, can be.
+    ///
+    /// On a host running Docker natively, an address on Docker's private range 172.16.0.0/12
+    /// may be the gateway of a network Compose creates on `up`, so it isn't held against it.
+    pub(crate) fn missing_address(&self, bind: &str) -> Option<String> {
+        use std::net::IpAddr;
+        let ip: IpAddr = bind.trim_matches(['[', ']']).parse().ok()?;
+        if self.addrs.is_empty() || ip.is_unspecified() || ip.is_loopback() {
+            return None;
+        }
+        let parsed = || self.addrs.iter().filter_map(|a| a.parse::<IpAddr>().ok());
+        if parsed().any(|a| a == ip) {
+            return None;
+        }
+        let docker_range = |a: &IpAddr| match a {
+            IpAddr::V4(v) => v.octets()[0] == 172 && (16..32).contains(&v.octets()[1]),
+            IpAddr::V6(_) => false,
+        };
+        if docker_range(&ip) && parsed().any(|a| docker_range(&a)) {
+            return None;
+        }
+        let why = if bind == "172.17.0.1" {
+            " (it is Docker's bridge on a Linux host; under Docker Desktop, OrbStack or Colima \
+             the engine runs in a VM and the host has no such address)"
+        } else {
+            ""
+        };
+        Some(format!(
+            "{bind} is not an address of `{}`{why}",
+            self.target
+        ))
     }
 
     /// The first port in `range` that ikit may hand out.
@@ -285,9 +351,21 @@ impl App {
             }
         }
         let t = self.target_show(target).await?;
-        if t.edge.is_some()
-            && let Ok(probe) = self.edge_probe(&t.name).await
-        {
+        let policy = self.config()?.ports;
+        let mut notes = Vec::new();
+        let probe_host =
+            scope.probe && policy.probe && !matches!(t.connection, Connection::K8s { .. });
+        // Read even when ikit doesn't run the proxy: a hand-installed Caddy routes to ports too.
+        let mut edge = None;
+        if t.edge.is_some() || probe_host {
+            match self.edge_probe(&t.name).await {
+                Ok(p) => edge = Some(p),
+                Err(e) => notes.push(format!(
+                    "could not read the reverse proxy on `{target}`: {e}"
+                )),
+            }
+        }
+        if let Some(probe) = &edge {
             for header in probe.sites.iter().filter_map(|(_, h)| h.as_ref()) {
                 if header.org == self.org.name {
                     continue;
@@ -308,9 +386,8 @@ impl App {
                 );
             }
         }
-        let policy = self.config()?.ports;
-        let mut notes = Vec::new();
-        if scope.probe && policy.probe && !matches!(t.connection, Connection::K8s { .. }) {
+        let mut addrs = Vec::new();
+        if probe_host {
             match self.probe_listeners(&t).await {
                 Ok(found) => {
                     for bad in &found.bad_claims {
@@ -328,10 +405,11 @@ impl App {
                     }
                     if found.no_ss {
                         notes.push(format!(
-                            "`ss` is not installed on `{target}`, so only container ports were checked; \
+                            "neither `ss` nor `lsof` is installed on `{target}`, so only container ports were checked; \
                              install iproute2 to see every listening port"
                         ));
                     }
+                    addrs = found.addrs;
                     for l in found.listeners {
                         let same = |p: &PublishedPort| p.host == l.port && p.udp == l.udp;
                         // The excluded workload's running containers, and sockets that may be
@@ -355,6 +433,7 @@ impl App {
                                 host: l.port,
                                 container: l.port,
                                 udp: l.udp,
+                                auto: false,
                             },
                             owner: match l.holder {
                                 Holder::Process(name) => Owner::Process(name),
@@ -370,11 +449,24 @@ impl App {
                 )),
             }
         }
+        // After the listeners: a backend that is up stays a hard clash under its own name.
+        if let Some(probe) = &edge {
+            match &probe.caddy_config {
+                Some(Err(e)) => notes.push(format!(
+                    "could not read the Caddy config on `{target}`: {e}"
+                )),
+                Some(Ok(config)) => {
+                    claims.extend(proxy_claims(probe, config, &addrs, &claims));
+                }
+                None => {}
+            }
+        }
         Ok(HostPorts {
             target: target.to_owned(),
             claims,
             policy,
             notes,
+            addrs,
         })
     }
 
@@ -429,6 +521,14 @@ impl App {
             upstream_range: PortRange::new(ufirst, ulast).to_string(),
             reserved,
             ports: entries,
+            private_addresses: ports
+                .addrs
+                .iter()
+                .filter(|a| ikit_core::Exposure::of(Some(a)) == ikit_core::Exposure::Private)
+                // Docker's own bridges are not a network anyone else is on.
+                .filter(|a| !a.starts_with("172.17.") && !a.starts_with("fe80:"))
+                .cloned()
+                .collect(),
             notes: ports.notes,
         })
     }
@@ -580,12 +680,62 @@ impl App {
     }
 }
 
+/// Host ports the hand-written Caddy config uses: upstreams on this host (`localhost`,
+/// loopback, every-address, or one of `addrs`) and its servers' listen ports. Ports already
+/// claimed are left out.
+fn proxy_claims(
+    probe: &HostProbe,
+    config: &ProxyConfig,
+    addrs: &[String],
+    claims: &[Claim],
+) -> Vec<Claim> {
+    use std::net::IpAddr;
+    let local = |h: &str| {
+        h.is_empty()
+            || h == "localhost"
+            || h.parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+            || addrs.iter().any(|a| a == h)
+    };
+    let mut found: Vec<(u16, Vec<String>)> = probe
+        .hand_written_routes()
+        .into_iter()
+        .flat_map(|r| {
+            r.dials
+                .iter()
+                .filter_map(|d| ProxyRoute::dial_port(d))
+                .filter(|(h, _)| local(h))
+                .map(|(_, p)| (p, r.hosts.clone()))
+        })
+        .collect();
+    found.extend(config.listen.iter().map(|p| (*p, vec![])));
+    let mut out: Vec<Claim> = Vec::new();
+    for (port, hosts) in found {
+        let same = |q: &PublishedPort| q.host == port && !q.udp;
+        if claims.iter().chain(&out).any(|c| same(&c.port)) {
+            continue;
+        }
+        out.push(Claim {
+            port: PublishedPort {
+                bind: None,
+                host: port,
+                container: port,
+                udp: false,
+                auto: false,
+            },
+            owner: Owner::Proxy { hosts },
+        });
+    }
+    out
+}
+
 fn loopback(host: u16, container: u16) -> PublishedPort {
     PublishedPort {
         bind: Some("127.0.0.1".to_owned()),
         host,
         container,
         udp: false,
+        auto: false,
     }
 }
 
@@ -602,7 +752,38 @@ mod tests {
                 ..PortDefaults::default()
             },
             notes: vec![],
+            addrs: vec![],
         }
+    }
+
+    #[test]
+    fn bind_addresses_must_be_on_the_host() {
+        let mut p = ports(vec![], vec![]);
+        // Not known: nothing is held against it.
+        assert_eq!(p.missing_address("172.17.0.1"), None);
+        // A Mac under Docker Desktop: no bridge address.
+        p.addrs = vec!["127.0.0.1".into(), "::1".into(), "192.168.1.20".into()];
+        let why = p.missing_address("172.17.0.1").unwrap();
+        assert!(
+            why.contains("not an address of `box`") && why.contains("Docker Desktop"),
+            "{why}"
+        );
+        assert!(p.missing_address("10.0.0.9").is_some());
+        for ok in [
+            "127.0.0.1",
+            "0.0.0.0",
+            "::",
+            "[::1]",
+            "192.168.1.20",
+            "localhost",
+        ] {
+            assert_eq!(p.missing_address(ok), None, "{ok}");
+        }
+        // Linux with Docker: the bridge is there, and other Docker gateways may come with `up`.
+        p.addrs = vec!["127.0.0.1".into(), "10.0.0.4".into(), "172.17.0.1".into()];
+        assert_eq!(p.missing_address("172.17.0.1"), None);
+        assert_eq!(p.missing_address("172.18.0.1"), None);
+        assert!(p.missing_address("10.0.0.5").is_some());
     }
 
     fn svc(p: &str) -> Claim {

@@ -44,13 +44,42 @@ fn default_bridge() -> String {
     "172.17.0.1".into()
 }
 fn default_tenant() -> String {
-    "siemens_energy".into()
+    recipe_defaults(&deploy_dir()).tenant
 }
 fn default_tenant_name() -> String {
-    "Siemens Energy".into()
+    recipe_defaults(&deploy_dir()).tenant_name
 }
 fn default_logo() -> String {
-    "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f2/Siemens_Energy_logo.svg/1280px-Siemens_Energy_logo.svg.png".into()
+    recipe_defaults(&deploy_dir()).logo_url
+}
+
+/// What the recipe (`<deploy>/recipe.yaml`) answers by default for the first tenant: the
+/// same values `ikit up` and `env-up.sh` use. Empty when the recipe or an answer is missing.
+#[derive(Debug, Default, PartialEq)]
+pub struct RecipeDefaults {
+    pub tenant: String,
+    pub tenant_name: String,
+    pub logo_url: String,
+}
+
+pub fn recipe_defaults(deploy: &std::path::Path) -> RecipeDefaults {
+    let Ok(text) = std::fs::read_to_string(deploy.join("recipe.yaml")) else {
+        return RecipeDefaults::default();
+    };
+    let v: serde_json::Value = serde_yaml_ng::from_str(&text).unwrap_or_default();
+    let ask = |name: &str| {
+        v["asks"]
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x["name"] == name))
+            .and_then(|x| x["default"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    RecipeDefaults {
+        tenant: ask("tenant"),
+        tenant_name: ask("tenant_name"),
+        logo_url: ask("logo_url"),
+    }
 }
 
 /// What the wizard sends. Strings may come as numbers from the form; [`num`] reads either.
@@ -263,6 +292,9 @@ impl Launch {
         if self.smtp_pass.is_empty() && self.expose != "domains" {
             bail!("enter the SMTP password (authrs, common-services and message-flow send mail)");
         }
+        if self.tenant.trim().is_empty() || self.tenant_name.trim().is_empty() {
+            bail!("enter the first tenant's id and name (the recipe has no default)");
+        }
         if self.vapid_mode == "provide"
             && (self.vapid_public.trim().is_empty() || self.vapid_private.trim().is_empty())
         {
@@ -332,19 +364,113 @@ fn secret_env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 /// The host port a service is published at on `bind`, from `svc list`.
-async fn published_port(ctx: &Ctx, org: &str, wl: &str, svc: &str, bind: &str) -> Result<u16> {
-    let list = ctx
-        .ikit_json(&["--org", org, "--wl", wl, "svc", "list"])
-        .await?;
+/// Docker's bridge gateway on a Linux host: containers on that host reach it there.
+pub const BRIDGE_IP: &str = "172.17.0.1";
+/// What containers call the host under Docker Desktop.
+pub const DESKTOP_HOST: &str = "host.docker.internal";
+
+/// Whether a target (`ikit target show -o json`) runs Docker Desktop (macOS, Windows). Its
+/// engine runs in a VM, so the bridge gateway isn't an address of the host and can't be
+/// published on. Known from the target's last test (Desktop's compose reports a version like
+/// `2.40.3-desktop.1`) and, for this machine, from its OS.
+pub fn is_desktop(target: &Json) -> bool {
+    let local = target["connection"]["type"] == "local";
+    (local && !cfg!(target_os = "linux"))
+        || target["last_checks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c["detail"].as_str().unwrap_or("").contains("-desktop"))
+}
+
+/// Where a platform's gateway and sockudo are published for apps on the same machine
+/// (`bind`), and the host those apps reach them at.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SameHost {
+    pub bind: String,
+    pub host: String,
+}
+
+/// The Docker bridge on Linux; on Docker Desktop the host's loopback, reached from
+/// containers as `host.docker.internal`. A bridge address other than the default is kept.
+pub fn same_host(target: &Json, bridge_ip: &str) -> SameHost {
+    let b = bridge_ip.trim();
+    if is_desktop(target) && (b.is_empty() || b == BRIDGE_IP) {
+        return SameHost {
+            bind: "127.0.0.1".into(),
+            host: DESKTOP_HOST.into(),
+        };
+    }
+    let b = if b.is_empty() { BRIDGE_IP } else { b };
+    SameHost {
+        bind: b.into(),
+        host: b.into(),
+    }
+}
+
+/// A target as `ikit target show` gives it; `org` is `None` for the active org.
+pub async fn target_json(ctx: &Ctx, org: Option<&str>, target: &str) -> Result<Json> {
+    let mut a = vec![];
+    if let Some(o) = org {
+        a.extend(["--org", o]);
+    }
+    a.extend(["target", "show", target]);
+    ctx.ikit_json(&a).await
+}
+
+/// The host ports of `svc` published on `bind` for `container`.
+fn published(list: &Json, svc: &str, bind: &str, container: u64) -> Vec<u64> {
     list.as_array()
         .into_iter()
         .flatten()
         .filter(|s| s["name"] == svc)
         .flat_map(|s| s["publish"].as_array().cloned().unwrap_or_default())
-        .find(|p| p["bind"].as_str() == Some(bind))
-        .and_then(|p| p["host"].as_u64())
-        .and_then(|p| u16::try_from(p).ok())
-        .ok_or_else(|| anyhow!("{svc} in {wl} has no port published on {bind}"))
+        .filter(|p| p["bind"].as_str() == Some(bind) && p["container"].as_u64() == Some(container))
+        .filter_map(|p| p["host"].as_u64())
+        .collect()
+}
+
+/// Publishes `container` of `svc` on `bind` unless it already is, and gives its host port.
+/// Publishing on another address drops one on the Linux bridge address: on Docker Desktop
+/// that can't be bound, and the whole deploy fails on it. Returns whether anything changed.
+pub async fn ensure_published(
+    ctx: &Ctx,
+    org: &str,
+    wl: &str,
+    svc: &str,
+    bind: &str,
+    container: u64,
+) -> Result<(u16, bool)> {
+    let list_args = ["--org", org, "--wl", wl, "svc", "list"];
+    let list = ctx.ikit_json(&list_args).await?;
+    let mut changed = false;
+    if bind != BRIDGE_IP {
+        for port in published(&list, svc, BRIDGE_IP, container) {
+            let port = port.to_string();
+            ctx.info(format!(
+                "{svc}: dropping its port on {BRIDGE_IP}, which this Docker can't bind"
+            ));
+            ctx.ikit(&[
+                "--org", org, "--wl", wl, "svc", "publish", svc, "--remove", &port,
+            ])
+            .await?;
+            changed = true;
+        }
+    }
+    let list = if published(&list, svc, bind, container).is_empty() {
+        let spec = format!("{bind}::{container}");
+        ctx.ikit(&["--org", org, "--wl", wl, "svc", "publish", svc, &spec])
+            .await?;
+        changed = true;
+        ctx.ikit_json(&list_args).await?
+    } else {
+        list
+    };
+    let port = published(&list, svc, bind, container)
+        .first()
+        .and_then(|p| u16::try_from(*p).ok())
+        .ok_or_else(|| anyhow!("{svc} in {wl} has no port published on {bind}"))?;
+    Ok((port, changed))
 }
 
 async fn vapid_pair(ctx: &Ctx) -> Result<(String, String)> {
@@ -406,6 +532,9 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
             .await
             .with_context(|| format!("target `{t}` doesn't answer"))?;
     }
+    // Decides where the platform's gateway is opened for an app on the same machine.
+    let pf_target =
+        target_json(&ctx, (req.org_mode != "new").then_some(org.as_str()), &pf_t).await?;
     let exists = orgs
         .as_array()
         .into_iter()
@@ -578,20 +707,8 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
         );
     }
     if !req.ghcr_token.is_empty() {
-        let user = if req.ghcr_user.trim().is_empty() {
-            "token"
-        } else {
-            req.ghcr_user.trim()
-        };
-        ctx.ikit_env(
-            &[
-                &org_args[..],
-                &["registry", "login", "ghcr.io", "--username", user],
-            ]
-            .concat(),
-            &secret_env(&[("IKIT_REGISTRY_PASSWORD", &req.ghcr_token)]),
-        )
-        .await?;
+        crate::setup::registry_login(&ctx, &org, "ghcr.io", &req.ghcr_user, &req.ghcr_token)
+            .await?;
     }
 
     // ── Resource backends
@@ -618,95 +735,19 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
             ctx.info(format!("env `{env}` keeps its bound backends"));
         }
         kind => {
-            let profiles = ctx.ikit_json(&["--org", &org, "profile", "list"]).await?;
-            let name = req.profile_name.trim();
-            let have = profiles
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|p| p["kind"] == "aws" && p["name"] == name);
-            let region = if req.region.trim().is_empty() {
-                "us-east-1"
-            } else {
-                req.region.trim()
+            let b = crate::setup::Backends {
+                mode: kind.to_string(),
+                profile_name: req.profile_name.clone(),
+                aws_profile: req.aws_profile.clone(),
+                region: req.region.clone(),
+                s3_endpoint: req.s3_endpoint.clone(),
+                sqs_endpoint: req.sqs_endpoint.clone(),
+                access_key: req.access_key.clone(),
+                secret_key: req.secret_key.clone(),
+                ..Default::default()
             };
-            let region_set = format!("region={region}");
-            if have {
-                ctx.info(format!("aws profile `{name}` exists; using it"));
-            } else if kind == "aws" {
-                let mut a = vec![
-                    "--org",
-                    org.as_str(),
-                    "profile",
-                    "add",
-                    "aws",
-                    name,
-                    "--set",
-                    region_set.as_str(),
-                ];
-                let p;
-                if !req.aws_profile.trim().is_empty() {
-                    p = format!("aws_profile={}", req.aws_profile.trim());
-                    a.extend(["--set", p.as_str()]);
-                }
-                ctx.ikit(&a).await?;
-            } else {
-                let k = format!("access_key_id={}", req.access_key.trim());
-                ctx.ikit_env(
-                    &[
-                        "--org",
-                        &org,
-                        "profile",
-                        "add",
-                        "aws",
-                        name,
-                        "--set",
-                        &region_set,
-                        "--set",
-                        &k,
-                    ],
-                    &secret_env(&[("IKIT_SECRET_SECRET_ACCESS_KEY", &req.secret_key)]),
-                )
-                .await?;
-            }
-            let backends = ctx
-                .ikit_json(&["--org", &org, "res", "backend", "list"])
-                .await?;
-            let (s3, sqs) = (format!("{name}-s3"), format!("{name}-sqs"));
-            for (b, api, endpoint) in [
-                (&s3, "s3", req.s3_endpoint.trim()),
-                (&sqs, "sqs", req.sqs_endpoint.trim()),
-            ] {
-                if backends["backends"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|x| x["name"] == b.as_str())
-                {
-                    ctx.info(format!("backend `{b}` exists"));
-                    continue;
-                }
-                let mut a = vec![
-                    "--org",
-                    org.as_str(),
-                    "res",
-                    "backend",
-                    "add",
-                    b.as_str(),
-                    "--api",
-                    api,
-                    "--profile",
-                    name,
-                ];
-                if kind == "endpoint" {
-                    a.extend(["--endpoint", endpoint]);
-                } else {
-                    a.extend(["--region", region]);
-                }
-                ctx.ikit(&a).await?;
-            }
-            ctx.ikit(&["--org", &org, "res", "backend", "bind", &env, &s3, &sqs])
-                .await?;
+            let apis = ["s3".to_string(), "sqs".to_string()];
+            crate::setup::backends(&ctx, &org, &env, &apis, &b).await?;
         }
     }
 
@@ -851,18 +892,21 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
         ),
     ]);
     ik!(&pf, env pf_env, ["sg", "add", "platform", "--services", PLATFORM_SERVICES, "--set", format!("message-flow.MF_CHANNELS__PUSH__VAPID_PUBLIC_KEY={vapid_public}")])?;
-    ik!(
-        &pf,
-        [
-            "hook",
-            "add",
-            "service-dbs",
-            "--script",
-            "create-service-dbs",
-            "--phase",
-            "post-data"
-        ]
-    )?;
+    // ikit attaches it itself when the org's script says `attach:`; older copies don't.
+    if !has_hook(&ctx, &w(&pf), "service-dbs").await {
+        ik!(
+            &pf,
+            [
+                "hook",
+                "add",
+                "service-dbs",
+                "--script",
+                "create-service-dbs",
+                "--phase",
+                "post-data"
+            ]
+        )?;
+    }
     let allowed = if req.gateway == "bridge" {
         DOCKER_NETS.to_string()
     } else {
@@ -893,12 +937,18 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
     )?;
     // How the app's containers reach the gateway and sockudo.
     let (gw_url, sockudo_url) = if req.gateway == "bridge" {
-        let b = req.bridge_ip.trim().to_string();
-        ik!(&pf, ["svc", "publish", "platform-gw", format!("{b}::8080")])?;
-        ik!(&pf, ["svc", "publish", "sockudo", format!("{b}::6002")])?;
-        let gp = published_port(&ctx, &org, &pf, "platform-gw", &b).await?;
-        let sp = published_port(&ctx, &org, &pf, "sockudo", &b).await?;
-        (format!("http://{b}:{gp}"), format!("http://{b}:{sp}"))
+        let at = same_host(&pf_target, &req.bridge_ip);
+        if at.host == DESKTOP_HOST {
+            ctx.info(format!(
+                "{pf_t} runs Docker Desktop: the gateway is published on 127.0.0.1 and the app reaches it at {DESKTOP_HOST}"
+            ));
+        }
+        let (gp, _) = ensure_published(&ctx, &org, &pf, "platform-gw", &at.bind, 8080).await?;
+        let (sp, _) = ensure_published(&ctx, &org, &pf, "sockudo", &at.bind, 6002).await?;
+        (
+            format!("http://{}:{gp}", at.host),
+            format!("http://{}:{sp}", at.host),
+        )
     } else {
         let ip = req.platform_ip.trim().to_string();
         let (gp, sp) = (num(&req.gw_port, 18080), num(&req.rt_net_port, 16003));
@@ -936,18 +986,20 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
         "--set", format!("launchpad.PLATFORM_GW_URL={gw_url}"),
     ])?;
     ik!(&app, env secret_env(&[("IKIT_SECRET_LAUNCHPAD_PLATFORM_GW_API_KEY", &key)]), ["svc", "set", "launchpad", "--secret", "PLATFORM_GW_API_KEY"])?;
-    ik!(
-        &app,
-        [
-            "hook",
-            "add",
-            "service-dbs",
-            "--script",
-            "create-service-dbs",
-            "--phase",
-            "post-data"
-        ]
-    )?;
+    if !has_hook(&ctx, &w(&app), "service-dbs").await {
+        ik!(
+            &app,
+            [
+                "hook",
+                "add",
+                "service-dbs",
+                "--script",
+                "create-service-dbs",
+                "--phase",
+                "post-data"
+            ]
+        )?;
+    }
     ik!(
         &app,
         [
@@ -1065,6 +1117,17 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
 }
 
 /// The app's key for a platform's gateway, as `seed-platform-gw` issues it.
+/// Whether the workload `wl_args` (`--org o --wl w`) has a hook named `name`.
+async fn has_hook(ctx: &Ctx, wl_args: &[String], name: &str) -> bool {
+    let mut a: Vec<&str> = wl_args.iter().map(String::as_str).collect();
+    a.extend(["hook", "list"]);
+    ctx.ikit_json(&a)
+        .await
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .is_some_and(|hooks| hooks.iter().any(|h| h["name"] == name))
+}
+
 pub async fn gateway_key(ctx: &Ctx, org: &str, pf: &str) -> Result<String> {
     let seed = ctx
         .ikit_quiet(&[
@@ -1145,4 +1208,91 @@ fn dedup<'a>(items: &[&'a String]) -> Vec<&'a str> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(connection: &str, compose: &str) -> Json {
+        serde_json::json!({
+            "connection": { "type": connection },
+            "last_checks": [
+                { "name": "docker engine", "ok": true, "detail": "server 29.0.1" },
+                { "name": "docker compose", "ok": true, "detail": compose },
+            ],
+        })
+    }
+
+    #[test]
+    fn docker_desktop_is_reached_at_host_docker_internal() {
+        let desktop = target("ssh", "compose 2.40.3-desktop.1");
+        assert!(is_desktop(&desktop));
+        assert_eq!(
+            same_host(&desktop, BRIDGE_IP),
+            SameHost {
+                bind: "127.0.0.1".into(),
+                host: DESKTOP_HOST.into()
+            }
+        );
+        // A bridge address someone chose is kept.
+        assert_eq!(same_host(&desktop, "10.0.0.2").bind, "10.0.0.2");
+    }
+
+    #[test]
+    fn a_linux_server_keeps_the_docker_bridge() {
+        let linux = target("ssh", "compose 2.39.1");
+        assert!(!is_desktop(&linux));
+        assert_eq!(
+            same_host(&linux, ""),
+            SameHost {
+                bind: BRIDGE_IP.into(),
+                host: BRIDGE_IP.into()
+            }
+        );
+        // This machine: Desktop unless it's Linux.
+        assert_eq!(
+            is_desktop(&target("local", "compose 2.39.1")),
+            !cfg!(target_os = "linux")
+        );
+    }
+
+    #[test]
+    fn finds_the_port_published_on_an_address() {
+        let list = serde_json::json!([
+            { "name": "sockudo", "publish": [
+                { "bind": "172.17.0.1", "host": 10001, "container": 6002 },
+                { "bind": "127.0.0.1", "host": 10002, "container": 6002 },
+            ] },
+        ]);
+        assert_eq!(published(&list, "sockudo", "127.0.0.1", 6002), [10002]);
+        assert_eq!(published(&list, "sockudo", BRIDGE_IP, 6002), [10001]);
+        assert!(published(&list, "platform-gw", BRIDGE_IP, 8080).is_empty());
+    }
+
+    #[test]
+    fn tenant_defaults_come_from_the_recipe() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/regere");
+        let r = recipe_defaults(&repo);
+        assert!(!r.tenant.is_empty() && !r.tenant_name.is_empty() && !r.logo_url.is_empty());
+
+        let dir = std::env::temp_dir().join(format!("ikit-recipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.yaml"),
+            "asks:\n- {name: tenant, default: demo}\n- {name: tenant_name, default: Demo}\n",
+        )
+        .unwrap();
+        let r = recipe_defaults(&dir);
+        assert_eq!(
+            (
+                r.tenant.as_str(),
+                r.tenant_name.as_str(),
+                r.logo_url.as_str()
+            ),
+            ("demo", "Demo", "")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(recipe_defaults(&dir), RecipeDefaults::default());
+    }
 }

@@ -1,0 +1,65 @@
+# Edit one service of a workload (`ikit svc edit`): move it to another group and/or switch
+# its version constraint, then deploy if asked. Env values have their own screen (Set a
+# secret or value); removing it goes through Delete.
+# Data: org, wl, crumbs, service { name, group, registry, constraint, version, image },
+# groupOptions [{ value, label }] ("" keeps the group), versionOptions [{ value, label }]
+# (the first is the constraint it has).
+version: 1
+state:
+  group: ''
+  to: '{{ service.constraint }}'
+  deploy: false
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - { type: include, props: { name: head-text, with: { title: "Edit {{ service.name }}", text: "Move it to another group or switch its version. It changes when the workload is next deployed." } } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 340px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-card
+          props: { title: Change }
+          children:
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - type: ui-field
+                  props: { label: Group, description: "Each group has a network of its own: moving it recreates its container on the next deploy." }
+                  children: [ { type: ui-select, props: { options: "{{ groupOptions }}", bind: group } } ]
+                - type: ui-field
+                  props: { label: Version, description: "A range follows new registry versions on upgrade; an exact version stays put." }
+                  children: [ { type: ui-select, props: { options: "{{ versionOptions }}", bind: to } } ]
+                - { type: ui-switch, props: { label: Deploy now so it takes effect, bind: deploy } }
+                - type: ui-button
+                  props: { label: "{{ deploy ? 'Save and deploy' : 'Save' }}", disabled: "{{ (group == '' || group == service.group) && to == service.constraint }}" }
+                  style: { width: 100% }
+                  on:
+                    click:
+                      - action: submit
+                        endpoint: /api/services/edit
+                        body: { org: "{{ org }}", wl: "{{ wl }}", name: "{{ service.name }}", group: "{{ group == service.group ? '' : group }}", to: "{{ to == service.constraint ? '' : to }}", deploy: "{{ deploy }}" }
+                        into: resp
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+        - type: stack
+          props: { gap: 16 }
+          children:
+            - type: ui-card
+              props: { title: Now }
+              children:
+                - type: ui-description-list
+                  props: { divided: true }
+                  children:
+                    - { type: ui-description-item, props: { label: Group, value: "{{ service.group }}" } }
+                    - { type: ui-description-item, props: { label: Registry service, value: "{{ service.registry }}" } }
+                    - { type: ui-description-item, props: { label: Constraint, value: "{{ service.constraint }}" } }
+                    - { type: ui-description-item, props: { label: Version, value: "{{ service.version }}" } }
+                    - { type: ui-description-item, props: { label: Image, value: "{{ service.image }}" } }
+            - type: ui-card
+              props: { title: More }
+              children:
+                - type: stack
+                  props: { gap: 8 }
+                  children:
+                    - { type: ui-button, props: { label: Change its env values, variant: outline, href: "{{ '/services/env?org=' + org + '&wl=' + wl + '&svc=' + service.name }}" }, style: { width: 100% } }
+                    - { type: ui-button, props: { label: "Remove {{ service.name }}…", variant: destructive, href: "{{ '/delete?kind=service&org=' + org + '&wl=' + wl + '&name=' + service.name }}" }, style: { width: 100% } }

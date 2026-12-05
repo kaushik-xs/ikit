@@ -9,7 +9,41 @@ use std::process::{Command, Output};
 struct Ikit {
     home: tempfile::TempDir,
     org: String,
+    /// A throwaway private key, so no test reads or moves this machine's own (the identity
+    /// file or an old keychain entry).
+    key: String,
 }
+
+/// A new private key, not stored anywhere.
+fn throwaway_key() -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_ikit"))
+        .args(["-o", "json", "identity", "create", "--print-only"])
+        .env("HOME", std::env::temp_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pair: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    pair["private"].as_str().unwrap().to_owned()
+}
+
+/// A redis the tests deploy: the built-ins carry valkey instead.
+const TEST_EXTRA: &str = include_str!("../../ikit-app/testdata/registry-extra.yaml");
+
+const TEST_REDIS: &str = r#"
+services:
+  - name: redis
+    category: data
+    versions:
+      - version: "7.4.1"
+        image: redis:7.4.1
+        ports: [{container: 6379, name: redis}]
+        volumes: [{name: data, path: /data}]
+        healthcheck: {command: [redis-cli, ping], interval: 10s, timeout: 3s, retries: 5}
+"#;
 
 impl Ikit {
     /// A fresh ikit home with one org. The org name is unique per process so Docker
@@ -17,9 +51,24 @@ impl Ikit {
     fn new(tag: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let org = format!("it{tag}{}", std::process::id());
-        let ikit = Self { home, org };
+        let ikit = Self {
+            home,
+            org,
+            key: throwaway_key(),
+        };
         ikit.ok(&["init"]);
         ikit.ok(&["org", "create", &ikit.org.clone()]);
+        // A new org's registry is empty; the tests deploy the built-ins, the services that
+        // used to be built in (mysql, nginx, traefik) and a redis.
+        ikit.ok(&["registry", "builtin", "add", "postgres", "valkey"]);
+        for (file, yaml) in [
+            ("test-extra.yaml", TEST_EXTRA),
+            ("test-redis.yaml", TEST_REDIS),
+        ] {
+            let path = ikit.home.path().join(file);
+            std::fs::write(&path, yaml).unwrap();
+            ikit.ok(&["registry", "import", &path.display().to_string()]);
+        }
         ikit
     }
 
@@ -39,6 +88,10 @@ impl Ikit {
             .args(args)
             .env_remove("IKIT_WL")
             .env_remove("IKIT_ORG")
+            .env_remove("IKIT_IDENTITY_FILE")
+            .env("IKIT_AGE_IDENTITY", &self.key)
+            // ~/.config/ikit/identity.txt is under the test's home, never the real one.
+            .env("HOME", self.home.path())
             .output()
             .unwrap()
     }
@@ -62,7 +115,7 @@ impl Ikit {
     }
 
     fn wl(&self) -> String {
-        format!("wl-{}-dev-001", self.org)
+        format!("dev-wl-{}-00001", self.org)
     }
 }
 
@@ -93,6 +146,70 @@ fn workload_definition_round_trip() {
     // Nothing applied yet: no drift, and nothing is outdated against the seeds.
     ikit.ok(&["status", "--drift"]);
     assert_eq!(ikit.json(&["registry", "outdated"]), serde_json::json!([]));
+}
+
+#[test]
+fn services_add_edit_and_remove_one_by_one_or_in_bulk() {
+    let ikit = Ikit::new("svc");
+    ikit.ok(&["target", "attach", "vm", "laptop", "--local"]);
+    ikit.ok(&["wl", "create", "--env", "dev", "--target", "laptop"]);
+    let groups = |ikit: &Ikit| -> Vec<(String, String)> {
+        ikit.json(&["svc", "list"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["name"].as_str().unwrap().to_owned(),
+                    s["group"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+
+    // One at a time, in the group of its registry category.
+    ikit.ok(&["svc", "add", "redis@7"]);
+    // Several at once, and a second redis under its own name.
+    ikit.ok(&["svc", "add", "nginx", "traefik", "--group", "app"]);
+    ikit.ok(&["svc", "add", "redis@7", "--name", "cache"]);
+    assert_eq!(
+        groups(&ikit),
+        [
+            ("nginx".into(), "app".into()),
+            ("traefik".into(), "app".into()),
+            ("cache".into(), "data".into()),
+            ("redis".into(), "data".into()),
+        ]
+    );
+    let dup = ikit.run(&["svc", "add", "redis@7"]);
+    assert!(!dup.status.success());
+    let both = ikit.run(&["svc", "add", "redis", "nginx", "--name", "x"]);
+    assert!(!both.status.success());
+
+    // Edit: move groups; a failing edit changes nothing.
+    ikit.ok(&["svc", "edit", "cache", "--group", "platform"]);
+    let bad = ikit.run(&["svc", "edit", "traefik", "--group", "data", "NOPE=1"]);
+    assert!(!bad.status.success());
+    assert_eq!(
+        groups(&ikit),
+        [
+            ("nginx".into(), "app".into()),
+            ("traefik".into(), "app".into()),
+            ("cache".into(), "platform".into()),
+            ("redis".into(), "data".into()),
+        ]
+    );
+    assert!(!ikit.run(&["svc", "edit", "cache"]).status.success());
+
+    // Remove several at once.
+    ikit.ok(&["svc", "rm", "nginx", "traefik", "--yes"]);
+    assert_eq!(
+        groups(&ikit),
+        [
+            ("cache".into(), "platform".into()),
+            ("redis".into(), "data".into()),
+        ]
+    );
 }
 
 #[test]

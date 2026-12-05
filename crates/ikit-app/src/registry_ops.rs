@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use ikit_core::version::parse_version;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -95,7 +94,7 @@ fn parse_challenge(header: &str) -> Option<(String, Vec<(String, String)>)> {
     Some((realm?, params))
 }
 
-fn next_link(header: Option<&reqwest::header::HeaderValue>) -> Option<String> {
+pub(crate) fn next_link(header: Option<&reqwest::header::HeaderValue>) -> Option<String> {
     let value = header?.to_str().ok()?;
     let start = value.find('<')? + 1;
     let end = value.find('>')?;
@@ -175,7 +174,7 @@ impl App {
 
     /// Tags of an image repository, via the OCI distribution API (anonymous, or with the
     /// stored registry login).
-    async fn list_tags(&self, image: &ImageRef) -> Result<Vec<String>> {
+    pub(crate) async fn list_tags(&self, image: &ImageRef) -> Result<Vec<String>> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .user_agent(concat!("ikit/", env!("CARGO_PKG_VERSION")))
@@ -288,21 +287,12 @@ impl App {
             .ok_or_else(|| AppError::Invalid(format!("{service} has no versions")))?;
         let image = ImageRef::parse(&newest.image);
         let tags = self.list_tags(&image).await?;
-        let mut found: Vec<(Version, String)> = Vec::new();
-        for tag in &tags {
-            // Only plain version tags: `17.2`, `v1.4.2`, `1.4.2-rc.1`; not `17-alpine`.
-            let Ok(v) = parse_version(tag) else { continue };
-            if !v.build.is_empty() || (!v.pre.is_empty() && !include_pre) || tag.contains('_') {
-                continue;
-            }
-            if v > newest.version
-                && entry.version(&v).is_none()
-                && !found.iter().any(|(f, _)| *f == v)
-            {
-                found.push((v, ImageRef::with_tag(&newest.image, tag)));
-            }
-        }
-        found.sort_by(|a, b| b.0.cmp(&a.0));
+        // Only plain version tags: `17.2`, `v1.4.2`, `1.4.2-rc.1`; not `17-alpine`.
+        let found: Vec<(Version, String)> = crate::catalog::version_tags(&tags, include_pre)
+            .into_iter()
+            .filter(|(v, _)| *v > newest.version && entry.version(v).is_none())
+            .map(|(v, tag)| (v, ImageRef::with_tag(&newest.image, &tag)))
+            .collect();
         if add {
             for (version, img) in found.iter().rev() {
                 let req = AddVersion {

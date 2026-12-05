@@ -107,8 +107,8 @@ pub struct IkitServer {
     /// Random per-process key: plan IDs and destroy tokens cannot be forged or reused across
     /// server restarts.
     key: Arc<String>,
-    /// Pending destroy confirmations: token → (workload, issued at).
-    destroy_tokens: Arc<Mutex<HashMap<String, (String, Instant)>>>,
+    /// Pending confirmations of destructive calls: token → (what it confirms, issued at).
+    confirm_tokens: Arc<Mutex<HashMap<String, (String, Instant)>>>,
     /// One tool call at a time touches an org with remote state: each refreshes the shared
     /// local copy before running and pushes after.
     remote_turn: Arc<tokio::sync::Mutex<()>>,
@@ -129,6 +129,8 @@ const READ_TOOLS: &[&str] = &[
     "registry_list",
     "registry_show",
     "registry_outdated",
+    "catalog_search",
+    "image_tags",
     "hook_list",
     "deploy_plan",
     "deploy_status",
@@ -153,7 +155,7 @@ fn digest(parts: &[&str]) -> String {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WorkloadArgs {
-    /// Workload name, e.g. wl-acme-dev-001.
+    /// Workload name, e.g. dev-wl-acme-00001.
     pub workload: String,
 }
 
@@ -182,6 +184,22 @@ pub struct RegistryListArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct CatalogSearchArgs {
+    /// Image name to look for, e.g. `rabbitmq`; leave out to list official images.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Only images that fit this category: app, platform or data.
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ImageTagsArgs {
+    /// Image without a tag, e.g. `postgres` or `ghcr.io/acme/api`.
+    pub image: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct NameArgs {
     /// Registry service name, e.g. postgres.
     pub name: String,
@@ -201,19 +219,62 @@ pub struct WorkloadCreateArgs {
     pub env: String,
     /// Target to run on (see target_list).
     pub target: String,
+    /// Its name; may use {org}, {prefix}, {env}, {target} and {nnnnn} (the env's next
+    /// number, 00001…). Leave out for <env>-<prefix>-<nnnnn>.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ServiceAddArgs {
     pub workload: String,
-    /// Group: app, platform or data.
-    pub group: String,
-    /// Registry services as `name` or `name@constraint`, e.g. `postgres@16`.
+    /// Group: app, platform or data; leave out to put each service in the group of its
+    /// registry category.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Registry services as `name` or `name@constraint`, e.g. `postgres@16`. One or many.
     pub services: Vec<String>,
+    /// Instance name, to run a registry service under another name or twice (e.g. a second
+    /// postgres); only with a single service. Default: the registry name.
+    #[serde(default)]
+    pub name: Option<String>,
     /// Non-secret env values per service, e.g. {"postgres": {"POSTGRES_DB": "orders"}}.
     /// Secrets cannot be set over MCP; services needing one must be added with the CLI.
     #[serde(default)]
     pub env: BTreeMap<String, BTreeMap<String, String>>,
+    /// Backends for services' own buckets and queues, per service then need, e.g.
+    /// {"sim": {"jobs": "rabbitmq"}}. Each must speak one of the APIs the need lists; needs
+    /// left out go on the env's binding.
+    #[serde(default)]
+    pub backends: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ServiceEditArgs {
+    pub workload: String,
+    pub service: String,
+    /// Move the service to this group: app, platform or data.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// New version constraint, e.g. `^17` or `17.2.0`; the newest matching version is used.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Non-secret env values to set.
+    #[serde(default)]
+    pub set: BTreeMap<String, String>,
+    /// Non-secret env keys to unset.
+    #[serde(default)]
+    pub unset: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ServiceRemoveArgs {
+    pub workload: String,
+    /// Service instance names to remove, one or many.
+    pub services: Vec<String>,
+    /// Leave empty to get a confirmation token; call again with it within 5 minutes to remove.
+    #[serde(default)]
+    pub confirm: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -335,7 +396,7 @@ impl IkitServer {
                 &std::process::id().to_string(),
                 &format!("{:p}", &TOKEN_TTL),
             ])),
-            destroy_tokens: Arc::default(),
+            confirm_tokens: Arc::default(),
             remote_turn: Arc::default(),
             identity: IdentityOptions::default(),
             tool_router: Self::tool_router()
@@ -373,8 +434,12 @@ impl IkitServer {
     async fn app(&self) -> Result<App, String> {
         let secrets = ikit_app::org_secret_store(&self.paths, &self.org, &self.identity)
             .map_err(|e| e.to_string())?;
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "unknown".into());
         App::open(&self.paths, &self.org, secrets)
             .await
+            .map(|app| app.with_actor(format!("mcp:{user}")))
             .map_err(|e| e.to_string())
     }
 
@@ -389,6 +454,33 @@ impl IkitServer {
             &plan.rendered.compose,
             &plan.rendered.secrets,
         ])
+    }
+
+    /// Two-step confirmation of a destructive call. Without `confirm`, issues a token for
+    /// `subject` (returned as `Ok(Some(token))`); with one, accepts it once if it was issued
+    /// for the same `subject` within [`TOKEN_TTL`] (`Ok(None)`: go ahead).
+    fn confirmation(
+        &self,
+        tool: &str,
+        subject: &str,
+        confirm: Option<String>,
+    ) -> Result<Option<String>, String> {
+        let mut tokens = self.confirm_tokens.lock().expect("token map");
+        tokens.retain(|_, (_, at)| at.elapsed() < TOKEN_TTL);
+        match confirm {
+            None => {
+                let token = digest(&[&self.key, subject, &format!("{:?}", Instant::now())])[..12]
+                    .to_owned();
+                tokens.insert(token.clone(), (subject.to_owned(), Instant::now()));
+                Ok(Some(token))
+            }
+            Some(token) => match tokens.remove(&token) {
+                Some((s, _)) if s == subject => Ok(None),
+                _ => Err(format!(
+                    "unknown or expired confirmation token; call {tool} without `confirm` first"
+                )),
+            },
+        }
     }
 
     /// The app, after checking `workload` is in scope and `mcp.yaml` allows changing its
@@ -557,6 +649,36 @@ impl IkitServer {
     }
 
     #[tool(
+        description = "Search the public image catalog (Docker Hub) for images to add to the registry: name, description, official or verified, stars, logo URL and the ikit category it fits. Without a query, lists official images (of `category`, if given)."
+    )]
+    async fn catalog_search(&self, Parameters(args): Parameters<CatalogSearchArgs>) -> ToolResult {
+        let app = self.app().await?;
+        let category = args
+            .category
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|e: ikit_core::UnknownVariant| e.to_string())?;
+        json(
+            &app.catalog_search(args.query.as_deref().unwrap_or(""), category, 20)
+                .await
+                .map_err(err)?,
+        )
+    }
+
+    #[tool(
+        description = "An image's version tags, newest first, with the registry version each makes (e.g. tag v3.2.3 is version 3.2.3): from Docker Hub, GHCR or any registry the org has a login for."
+    )]
+    async fn image_tags(&self, Parameters(args): Parameters<ImageTagsArgs>) -> ToolResult {
+        let app = self.app().await?;
+        json(
+            &app.image_tags(&args.image, false, Some(100))
+                .await
+                .map_err(err)?,
+        )
+    }
+
+    #[tool(
         description = "Show what `ikit apply` would change for a workload on its target (added, removed and updated services). Read-only: nothing is applied. Secret values are never shown, only which secret keys changed."
     )]
     async fn deploy_plan(
@@ -673,7 +795,7 @@ impl IkitServer {
 #[tool_router(router = mutate_router)]
 impl IkitServer {
     #[tool(
-        description = "Create a workload (named <prefix>-<env>-<nnn>) on a target. Needs `mutate` for the env in the org's mcp.yaml. Does not deploy."
+        description = "Create a workload on a target, named <env>-<prefix>-<nnnnn> unless `name` is given (a template with {org}, {prefix}, {env}, {target}, {nnnnn}). Needs `mutate` for the env in the org's mcp.yaml. Does not deploy."
     )]
     async fn workload_create(
         &self,
@@ -684,14 +806,14 @@ impl IkitServer {
         let app = self.app().await?;
         app.mcp_check_mutate(&args.env).map_err(err)?;
         json(
-            &app.workload_create(&args.env, &args.target)
+            &app.workload_create(&args.env, &args.target, args.name.as_deref())
                 .await
                 .map_err(err)?,
         )
     }
 
     #[tool(
-        description = "Add registry services to a workload's group (app, platform or data). Non-secret env only; services that require a secret must be added with the CLI. Needs `mutate` in mcp.yaml. Does not deploy."
+        description = "Add one or many registry services to a workload, each in the group of its registry category unless `group` (app, platform or data) is given; `name` runs a single service under another name. Non-secret env only (keyed by instance name); services that require a secret must be added with the CLI. Needs `mutate` in mcp.yaml. Does not deploy."
     )]
     async fn service_add(
         &self,
@@ -699,40 +821,154 @@ impl IkitServer {
         ext: Extensions,
     ) -> ToolResult {
         let app = self.mutable(&self.scope(&ext), &args.workload).await?;
-        let group = args
+        let group: Option<ikit_core::Category> = args
             .group
-            .parse()
+            .as_deref()
+            .map(str::parse)
+            .transpose()
             .map_err(|e: ikit_core::UnknownVariant| e.to_string())?;
+        if args.name.is_some() && args.services.len() != 1 {
+            return Err("`name` renames one service; add the others in their own call".to_owned());
+        }
         let mut requests = Vec::new();
+        let mut backends = args.backends.clone();
         for s in &args.services {
             let dep: ikit_core::Dependency = s.parse().map_err(err)?;
-            let (_, version) = app
+            let (entry, version) = app
                 .registry_resolve(&dep.name, &dep.constraint)
                 .await
                 .map_err(err)?;
-            let env = args.env.get(&dep.name).cloned().unwrap_or_default();
+            let name = args.name.clone().unwrap_or_else(|| dep.name.clone());
+            let env = args.env.get(&name).cloned().unwrap_or_default();
             if let Some(k) = env
                 .keys()
                 .find(|k| version.spec.env_var(k).is_some_and(|v| v.secret))
             {
                 return Err(format!(
-                    "{}.{k} is a secret; secrets can only be set with the ikit CLI",
-                    dep.name
+                    "{name}.{k} is a secret; secrets can only be set with the ikit CLI"
                 ));
             }
             requests.push(ikit_app::ServiceRequest {
-                name: None,
                 registry: dep.name,
                 constraint: dep.constraint,
-                group,
+                group: group.unwrap_or(entry.service.category),
                 env,
+                backends: backends
+                    .remove(&name)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(need, backend)| ikit_app::NeedBackend { need, backend })
+                    .collect(),
+                name: Some(name),
             });
+        }
+        if let Some(service) = backends.keys().next() {
+            return Err(format!(
+                "`backends` names `{service}`, which is not one of the services being added"
+            ));
         }
         json(
             &app.services_add(&args.workload, requests)
                 .await
                 .map_err(err)?,
         )
+    }
+
+    #[tool(
+        description = "Edit a service in one step: move it to another group, switch its version constraint, and set or unset non-secret env values. Everything is checked first, so a failed edit changes nothing. A group move recreates its container on the next apply. Needs `mutate` in mcp.yaml. Takes effect on the next apply."
+    )]
+    async fn service_edit(
+        &self,
+        Parameters(args): Parameters<ServiceEditArgs>,
+        ext: Extensions,
+    ) -> ToolResult {
+        let app = self.mutable(&self.scope(&ext), &args.workload).await?;
+        let group = args
+            .group
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|e: ikit_core::UnknownVariant| e.to_string())?;
+        let constraint: Option<ikit_core::VersionConstraint> = args
+            .version
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(err)?;
+        let (service, current) = app
+            .service_show(&args.workload, &args.service)
+            .await
+            .map_err(err)?;
+        // Secrets are told apart by the version the service ends up on, and by what it has.
+        let spec = match &constraint {
+            Some(c) => {
+                app.registry_resolve(&service.registry_service, c)
+                    .await
+                    .map_err(err)?
+                    .1
+                    .spec
+            }
+            None => current.spec,
+        };
+        for k in args.set.keys().chain(&args.unset) {
+            if spec.env_var(k).is_some_and(|v| v.secret) || service.secret_env.contains(k) {
+                return Err(format!(
+                    "{k} is a secret; secrets can only be changed with the ikit CLI"
+                ));
+            }
+        }
+        let edit = ikit_app::ServiceEdit {
+            group,
+            constraint,
+            set: args.set,
+            unset: args.unset,
+            generate: vec![],
+        };
+        json(
+            &app.service_edit(&args.workload, &args.service, edit)
+                .await
+                .map_err(err)?,
+        )
+    }
+
+    #[tool(
+        description = "Remove one or many services from a workload, with their stored secrets and routes. The first call returns a confirmation token; after the user approves, call again with `confirm` set to it within 5 minutes. Needs `mutate` in mcp.yaml. Their containers go on the next apply."
+    )]
+    async fn service_remove(
+        &self,
+        Parameters(args): Parameters<ServiceRemoveArgs>,
+        ext: Extensions,
+    ) -> ToolResult {
+        let app = self.mutable(&self.scope(&ext), &args.workload).await?;
+        if args.services.is_empty() {
+            return Err("name at least one service to remove".to_owned());
+        }
+        let mut names = args.services.clone();
+        names.sort();
+        names.dedup();
+        // Check the names before asking, so a typo fails without a confirmation round.
+        let existing = app.services_list(&args.workload).await.map_err(err)?;
+        if let Some(n) = names
+            .iter()
+            .find(|n| !existing.iter().any(|s| &s.name == *n))
+        {
+            return Err(format!("service `{n}` not found in {}", args.workload));
+        }
+        let subject = format!("service_remove {} {}", args.workload, names.join(","));
+        if let Some(token) = self.confirmation("service_remove", &subject, args.confirm)? {
+            return json(&serde_json::json!({
+                "confirm_with": token,
+                "message": format!(
+                    "This removes {} from {}, with their stored secrets (which cannot be recovered) and routes. Ask the user to confirm, then call service_remove again with the same services and confirm set to this token.",
+                    names.join(", "),
+                    args.workload
+                ),
+            }));
+        }
+        app.services_remove(&args.workload, &names)
+            .await
+            .map_err(err)?;
+        json(&serde_json::json!({ "removed": names, "workload": args.workload }))
     }
 
     #[tool(
@@ -947,21 +1183,7 @@ impl IkitServer {
         let app = self.app().await?;
         let env = app.workload_get(&args.workload).await.map_err(err)?.env;
         app.mcp_check_deploy(&env).map_err(err)?;
-        let token = {
-            let mut tokens = self.destroy_tokens.lock().expect("token map");
-            tokens.retain(|_, (_, at)| at.elapsed() < TOKEN_TTL);
-            match args.confirm {
-                None => {
-                    let token = digest(&[&self.key, &args.workload, &format!("{:?}", Instant::now())])[..12].to_owned();
-                    tokens.insert(token.clone(), (args.workload.clone(), Instant::now()));
-                    Some(token)
-                }
-                Some(token) => match tokens.remove(&token) {
-                    Some((wl, _)) if wl == args.workload => None,
-                    _ => return Err("unknown or expired confirmation token; call deploy_destroy without `confirm` first".to_owned()),
-                },
-            }
-        };
+        let token = self.confirmation("deploy_destroy", &args.workload, args.confirm)?;
         if let Some(token) = token {
             return json(&serde_json::json!({
                 "confirm_with": token,
@@ -1182,8 +1404,8 @@ impl ServerHandler for IkitServer {
             .with_instructions(format!(
                 "Access to ikit org `{}`: workloads, targets, the service registry, hooks, deploy plans, container \
                  status, run history and ZeroTier networks. Tools that change definitions or deploy only work where the org's mcp.yaml \
-                 allows them; deploy_apply needs the plan_id from deploy_plan, and deploy_destroy needs a \
-                 confirmation token the user must approve. Secret values are never returned and cannot be set.{}",
+                 allows them; deploy_apply needs the plan_id from deploy_plan, and deploy_destroy and \
+                 service_remove need a confirmation token the user must approve. Secret values are never returned and cannot be set.{}",
                 self.org,
                 match &self.scope.0 {
                     None => String::new(),
@@ -1309,6 +1531,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "catalog_search",
                 "deploy_apply",
                 "deploy_destroy",
                 "deploy_drift",
@@ -1316,6 +1539,7 @@ mod tests {
                 "deploy_status",
                 "hook_add_sql",
                 "hook_list",
+                "image_tags",
                 "registry_list",
                 "registry_outdated",
                 "registry_show",
@@ -1324,7 +1548,9 @@ mod tests {
                 "route_remove",
                 "route_snippet",
                 "service_add",
+                "service_edit",
                 "service_publish",
+                "service_remove",
                 "service_set_env",
                 "target_list",
                 "target_ports",
@@ -1471,6 +1697,19 @@ mod tests {
         assert!(err.contains("org `acme`"), "{err}");
     }
 
+    /// A new org's registry is empty: these tests add redis and postgres to it.
+    async fn add_redis(app: &App) {
+        let file: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(
+            "services:\n- name: redis\n  category: data\n  versions:\n  - version: 7.4.1\n    image: redis:7.4.1\n\
+             - name: postgres\n  category: data\n  versions:\n  - version: 16.4.0\n    image: postgres:16.4\n\
+             \x20   env: [{name: POSTGRES_PASSWORD, secret: true, required: true}]\n",
+        )
+        .unwrap();
+        app.registry_import(&file, ikit_core::registry::ImportMode::Merge)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn definition_tools_are_gated_by_mcp_yaml() {
         let dir = std::env::temp_dir().join(format!("ikit-mcp-test-{}", std::process::id()));
@@ -1490,10 +1729,12 @@ mod tests {
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
+        add_redis(&app).await;
 
         let create = || WorkloadCreateArgs {
             env: "dev".into(),
             target: "laptop".into(),
+            name: None,
         };
         let e = server
             .workload_create(Parameters(create()), Extensions::default())
@@ -1511,23 +1752,141 @@ mod tests {
             .await
             .unwrap();
         let add = ServiceAddArgs {
-            workload: "wl-acme-dev-001".into(),
-            group: "data".into(),
+            workload: "dev-wl-acme-00001".into(),
+            group: None,
             services: vec!["redis@7".into()],
+            name: None,
             env: BTreeMap::new(),
+            backends: BTreeMap::new(),
         };
         server
             .service_add(Parameters(add), Extensions::default())
             .await
             .unwrap();
+        // A second redis under its own name, in a group of its own.
+        let add = ServiceAddArgs {
+            workload: "dev-wl-acme-00001".into(),
+            group: Some("app".into()),
+            services: vec!["redis@7".into()],
+            name: Some("cache".into()),
+            env: BTreeMap::new(),
+            backends: BTreeMap::new(),
+        };
+        server
+            .service_add(Parameters(add), Extensions::default())
+            .await
+            .unwrap();
+        let groups = || async {
+            app.services_list("dev-wl-acme-00001")
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|s| (s.name, s.group.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            groups().await,
+            [
+                ("cache".into(), "app".into()),
+                ("redis".into(), "data".into())
+            ]
+        );
+
+        // Edit moves it; a secret cannot be touched; a bad edit changes nothing.
+        let edit = |group: &str, set: &[(&str, &str)]| ServiceEditArgs {
+            workload: "dev-wl-acme-00001".into(),
+            service: "cache".into(),
+            group: Some(group.into()),
+            version: None,
+            set: set
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            unset: vec![],
+        };
+        server
+            .service_edit(Parameters(edit("platform", &[])), Extensions::default())
+            .await
+            .unwrap();
+        let e = server
+            .service_edit(
+                Parameters(edit("data", &[("NOPE", "1")])),
+                Extensions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.contains("NOPE"), "{e}");
+        assert_eq!(
+            groups().await,
+            [
+                ("cache".into(), "platform".into()),
+                ("redis".into(), "data".into())
+            ]
+        );
+
+        // Remove asks for a token first, which only confirms the same services.
+        let remove = |services: &[&str], confirm: Option<String>| ServiceRemoveArgs {
+            workload: "dev-wl-acme-00001".into(),
+            services: services.iter().map(|s| s.to_string()).collect(),
+            confirm,
+        };
+        let asked = server
+            .service_remove(
+                Parameters(remove(&["cache", "redis"], None)),
+                Extensions::default(),
+            )
+            .await
+            .unwrap();
+        let token = serde_json::from_str::<serde_json::Value>(&asked).unwrap()["confirm_with"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(groups().await.len(), 2, "nothing removed before confirming");
+        assert!(
+            server
+                .service_remove(
+                    Parameters(remove(&["cache"], Some(token.clone()))),
+                    Extensions::default()
+                )
+                .await
+                .is_err(),
+            "a token confirms only the services it was issued for"
+        );
+        let asked = server
+            .service_remove(
+                Parameters(remove(&["redis", "cache"], None)),
+                Extensions::default(),
+            )
+            .await
+            .unwrap();
+        let token = serde_json::from_str::<serde_json::Value>(&asked).unwrap()["confirm_with"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        server
+            .service_remove(
+                Parameters(remove(&["cache", "redis"], Some(token))),
+                Extensions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(groups().await.is_empty());
+        assert!(
+            server
+                .service_remove(Parameters(remove(&["nope"], None)), Extensions::default())
+                .await
+                .is_err()
+        );
         let secret = ServiceAddArgs {
-            workload: "wl-acme-dev-001".into(),
-            group: "data".into(),
+            workload: "dev-wl-acme-00001".into(),
+            group: Some("data".into()),
             services: vec!["postgres@16".into()],
+            name: None,
             env: BTreeMap::from([(
                 "postgres".into(),
                 BTreeMap::from([("POSTGRES_PASSWORD".into(), "x".into())]),
             )]),
+            backends: BTreeMap::new(),
         };
         let e = server
             .service_add(Parameters(secret), Extensions::default())
@@ -1538,6 +1897,7 @@ mod tests {
         let prod = WorkloadCreateArgs {
             env: "prod".into(),
             target: "laptop".into(),
+            name: None,
         };
         assert!(
             server
@@ -1579,21 +1939,24 @@ mod tests {
         .unwrap();
         let org = IkitServer::new(paths.clone(), "acme".into());
         let app = org.app().await.unwrap();
+        add_redis(&app).await;
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
         app.target_attach("edge", ikit_core::Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
-        app.workload_create("dev", "edge").await.unwrap();
-        let (one, two) = ("wl-acme-dev-001", "wl-acme-dev-002");
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        app.workload_create("dev", "edge", None).await.unwrap();
+        let (one, two) = ("dev-wl-acme-00001", "dev-wl-acme-00002");
         let none = Extensions::default;
         let redis = |workload: &str| ServiceAddArgs {
             workload: workload.into(),
-            group: "data".into(),
+            group: Some("data".into()),
             services: vec!["redis@7".into()],
+            name: None,
             env: BTreeMap::new(),
+            backends: BTreeMap::new(),
         };
         org.service_add(Parameters(redis(two)), none())
             .await
@@ -1621,12 +1984,12 @@ mod tests {
             .workload_show(Parameters(show(two)), none())
             .await
             .unwrap_err();
-        assert_eq!(hidden, "workload `wl-acme-dev-002` not found");
+        assert_eq!(hidden, "workload `dev-wl-acme-00002` not found");
         let e = org
-            .workload_show(Parameters(show("wl-acme-dev-009")), none())
+            .workload_show(Parameters(show("dev-wl-acme-00009")), none())
             .await
             .unwrap_err();
-        assert_eq!(e, "workload `wl-acme-dev-009` not found");
+        assert_eq!(e, "workload `dev-wl-acme-00009` not found");
 
         let e = server
             .service_add(Parameters(redis(two)), none())
@@ -1670,6 +2033,7 @@ mod tests {
         let create = WorkloadCreateArgs {
             env: "dev".into(),
             target: "laptop".into(),
+            name: None,
         };
         let e = server
             .workload_create(Parameters(create), none())
@@ -1738,10 +2102,10 @@ mod tests {
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
 
         let apply = |id: &str| DeployApplyArgs {
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             plan_id: id.into(),
         };
         let e = server
@@ -1766,7 +2130,7 @@ mod tests {
 
         // Destroy needs a token, and a token works once.
         let destroy = |confirm: Option<&str>| DeployDestroyArgs {
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             confirm: confirm.map(Into::into),
         };
         let first: serde_json::Value = serde_json::from_str(

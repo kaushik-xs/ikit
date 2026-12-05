@@ -9,23 +9,24 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 |---|---|---|
 | `ikit init` | Creates `~/.ikit` and migrates org DBs | First install, and **after every upgrade** |
 | `ikit identity create` / `show` | Machine key for encrypted org secrets | Before joining or sharing a team org |
-| `ikit tui` | Terminal UI over everything below (`:` runs any command) | Any time you prefer a UI to the CLI |
+| `ikit-console` | Web console over everything below, on this machine | Any time you prefer a UI to the CLI |
 
 ## 1. Org (the tenant boundary)
 
 | Cmd | Use | When |
 |---|---|---|
 | `org create acme [--prefix gx --envs dev,uat,prod]` | New org with its own state.db and seeded registry | New client or project |
+| `org set [org] --color '#22c55e' --logo URL [--display-name]` | The org's accent color and logo in the console ("" clears) | Telling orgs apart |
 | `org list` / `show` / `use <org>` | Pick the active org | Switching context (or pass `--org` / `IKIT_ORG`) |
 | `org add-env <name>` | Add an environment name to the org | Before `wl create` in a new env |
-| `org rm` | Delete the org folder and keychain entries | Org retired. Refused while workloads exist |
+| `org rm` | Delete the org folder and its secrets | Org retired. Refused while workloads exist |
 
 ## 2. Profiles (cloud credentials)
 
 | Cmd | Use | When |
 |---|---|---|
 | `profile fields <kind>` | Shows the fields aws, azure, gcp, zerotier or k8s accept | Before `add` |
-| `profile add <kind> <name> --set k=v` | Stores creds (secrets go to the keychain) | Before storage, ZeroTier or resources |
+| `profile add <kind> <name> --set k=v` | Stores creds (secrets go to the org's encrypted `secrets/org.age`) | Before storage, ZeroTier or resources |
 | `profile set` / `list` / `show` / `rm` | Edit or inspect | Rotating keys |
 
 ## 3. Registry (the service catalog)
@@ -33,9 +34,11 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 | Cmd | Use | When |
 |---|---|---|
 | `registry list` / `show <svc>` | Browse services | Before adding services to a workload |
-| `registry add <svc> --image --port --env --depends-on` | New service plus its first version | Onboarding your own app |
+| `registry search [query] [--category data]` / `tags <image>` | Find images on Docker Hub (with logos) and list their version tags | Picking what to add instead of typing it |
+| `registry add <svc> --image --port --env --depends-on [--icon]` | New service plus its first version | Onboarding your own app |
 | `registry import file.yaml [--replace]` / `export -f` | Full specs in bulk | Complex specs, backup, copying to another org |
-| `registry set` | Edit metadata (desc, tags, owner) | Housekeeping |
+| `registry set` | Edit metadata (desc, tags, owner, icon) | Housekeeping |
+| `registry icons` | Fill in Docker Hub logos for services without an icon | After importing or seeding |
 | `registry version add` / `set` / `pin` | New version; needs/env-from; pin to a digest | New release. **`pin` is required for prod** |
 | `registry sync <svc> [--add]` | Finds newer image tags | Before upgrades |
 | `registry outdated` | Lists services behind the registry (exits 2) | CI or cron upgrade alerts |
@@ -70,15 +73,17 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 
 | Cmd | Use | When |
 |---|---|---|
-| `sg add <group> [--services 'x@^1' --with-deps --set]` | Adds services to the app, platform or data group | Building the workload |
+| `svc add <svc[@c]>... [--group --name --with-deps --set]` | Adds one or many services, each in its registry category's group unless `--group`; `--name` runs a second copy | Building the workload |
+| `sg add <group> [--services 'x@^1' --with-deps --set]` | Adds services to the app, platform or data group | Building one group, or picking interactively |
 | `sg list` / `rm` | Inspect or drop a group | |
 | `svc list` / `show [--resolved]` | Services and env schema; `--resolved` shows final values of references | Checking what a container actually gets |
+| `svc edit <svc> [--group --to K=V --secret --unset --generate]` | Moves group, switches version and changes env in one checked step | Any change to a service |
 | `svc set <svc> K=V [--generate VAR]` | Env values; generate or rotate a secret | Config change |
 | `svc upgrade <svc> [--to '^17']` | Bump the version | After `registry sync` |
 | `svc deploy <svc> --version 1.4.0 [--image --digest]` | Register, pin, apply one exact version; rolls back on failure | UAT and prod releases (see `docs/deploy-triggers.md`) |
-| `svc publish <svc> 8080:8080 \| --auto` | Expose ports on the host | Direct access without the proxy |
+| `svc publish <svc> 8080:8080 \| --auto` | Expose ports on the host (127.0.0.1 unless a bind address is given) | Direct access without the proxy |
 | `svc secret show <svc> <KEY>` | Print one secret value in clear text | Debugging creds |
-| `svc rm` | Remove a service | Then run `res rm` for any orphaned resources |
+| `svc rm <svc>...` | Remove one or several services | Then run `res rm` for any orphaned resources |
 
 ## 7. Resources (buckets and queues), optional
 
@@ -133,7 +138,6 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 | `env check <name>` / `env new [name] [--target t]` | Check, then create both workloads end to end | New local environment |
 | `env connect <app> [--platform p]` | Point an app at a platform and deploy | App without a platform |
 | `env retry <name>` / `env undo <name>` | Try again / remove everything it made, **with data** | After a failed or interrupted `env new` |
-| TUI: `W` environments, `0` problems | The same, with keys | `ikit tui` |
 
 ## 11. Storage and backups
 

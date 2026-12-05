@@ -10,7 +10,7 @@ use semver::Version;
 use sqlx::types::Json;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::{RegistryRepo, Result, StateError, map_constraint};
+use crate::{EnvHistoryWrite, RegistryRepo, Result, StateError, map_constraint};
 
 pub(super) struct SqliteRegistry {
     pool: SqlitePool,
@@ -31,6 +31,7 @@ struct ServiceRow {
     tags_json: Json<Vec<String>>,
     owner: Option<String>,
     homepage: Option<String>,
+    icon: Option<String>,
     source: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -66,6 +67,7 @@ impl TryFrom<ServiceRow> for RegistryService {
             tags: r.tags_json.0,
             owner: r.owner,
             homepage: r.homepage,
+            icon: r.icon,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -94,7 +96,7 @@ async fn load(conn: &mut SqliteConnection, name: Option<&str>) -> Result<Vec<Reg
     let services = sqlx::query_as!(
         ServiceRow,
         r#"SELECT id AS "id!", name, display_name, description, category,
-                  tags_json AS "tags_json: Json<Vec<String>>", owner, homepage, source,
+                  tags_json AS "tags_json: Json<Vec<String>>", owner, homepage, icon, source,
                   created_at AS "created_at: DateTime<Utc>", updated_at AS "updated_at: DateTime<Utc>"
            FROM registry_services WHERE ?1 IS NULL OR name = ?1 ORDER BY name"#,
         name,
@@ -145,8 +147,8 @@ async fn insert_service(
     let source = source.as_str();
     let id = sqlx::query_scalar!(
         r#"INSERT INTO registry_services
-               (name, display_name, description, category, tags_json, owner, homepage, source, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               (name, display_name, description, category, tags_json, owner, homepage, icon, source, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            RETURNING id AS "id!""#,
         def.name,
         def.display_name,
@@ -155,6 +157,7 @@ async fn insert_service(
         tags,
         def.owner,
         def.homepage,
+        def.icon,
         source,
         now,
         now,
@@ -202,7 +205,7 @@ async fn update_service(conn: &mut SqliteConnection, id: i64, def: &ServiceDef) 
     let tags = Json(&def.tags);
     sqlx::query!(
         "UPDATE registry_services
-         SET display_name = ?, description = ?, category = ?, tags_json = ?, owner = ?, homepage = ?, updated_at = ?
+         SET display_name = ?, description = ?, category = ?, tags_json = ?, owner = ?, homepage = ?, icon = ?, updated_at = ?
          WHERE id = ?",
         def.display_name,
         def.description,
@@ -210,6 +213,7 @@ async fn update_service(conn: &mut SqliteConnection, id: i64, def: &ServiceDef) 
         tags,
         def.owner,
         def.homepage,
+        def.icon,
         now,
         id,
     )
@@ -260,6 +264,7 @@ fn service_changed(existing: &RegistryService, def: &ServiceDef) -> bool {
         || existing.tags != def.tags
         || existing.owner != def.owner
         || existing.homepage != def.homepage
+        || existing.icon != def.icon
 }
 
 fn version_changed(existing: &RegistryVersion, def: &VersionDef) -> bool {
@@ -364,6 +369,34 @@ impl RegistryRepo for SqliteRegistry {
             Some(id) => update_version(&mut conn, id, def).await.map(|()| true),
             None => Ok(false),
         }
+    }
+
+    async fn update_versions(
+        &self,
+        service: &str,
+        defs: &[VersionDef],
+        history: Option<EnvHistoryWrite<'_>>,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for def in defs {
+            let version = def.version.to_string();
+            let id = sqlx::query_scalar!(
+                r#"SELECT v.id AS "id!" FROM registry_versions v
+                   JOIN registry_services s ON s.id = v.service_id
+                   WHERE s.name = ? AND v.version = ?"#,
+                service,
+                version,
+            )
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| StateError::NotFound(format!("{service}@{version}")))?;
+            update_version(&mut tx, id, def).await?;
+        }
+        if let Some(h) = &history {
+            super::env_history::insert(&mut tx, h).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn delete_service(&self, name: &str) -> Result<bool> {
@@ -494,6 +527,31 @@ impl RegistryRepo for SqliteRegistry {
         rows.into_iter()
             .map(|r| {
                 Ok(Usage {
+                    registry: name.to_owned(),
+                    version: Version::parse(&r.version).map_err(|e| corrupt(&r.version, e))?,
+                    workload: r.workload,
+                    service: r.service,
+                })
+            })
+            .collect()
+    }
+
+    async fn usage_all(&self) -> Result<Vec<Usage>> {
+        let rows = sqlx::query!(
+            r#"SELECT r.name AS "registry!", w.name AS "workload!", s.name AS "service!",
+                      v.version AS "version!"
+               FROM services s
+               JOIN workloads w ON w.id = s.workload_id
+               JOIN registry_services r ON r.id = s.registry_service_id
+               JOIN registry_versions v ON v.id = s.registry_version_id
+               ORDER BY r.name, w.name, s.name"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(Usage {
+                    registry: r.registry,
                     version: Version::parse(&r.version).map_err(|e| corrupt(&r.version, e))?,
                     workload: r.workload,
                     service: r.service,
@@ -533,6 +591,32 @@ impl RegistryRepo for SqliteRegistry {
             .await?;
         Ok(result.rows_affected() > 0)
     }
+    async fn ghcr_owners(&self) -> Result<Vec<String>> {
+        Ok(
+            sqlx::query_scalar!(r#"SELECT owner AS "owner!" FROM ghcr_owners ORDER BY owner"#)
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    async fn add_ghcr_owner(&self, owner: &str) -> Result<bool> {
+        let now = Utc::now();
+        let result = sqlx::query!(
+            "INSERT INTO ghcr_owners (owner, added_at) VALUES (?, ?) ON CONFLICT (owner) DO NOTHING",
+            owner,
+            now,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn remove_ghcr_owner(&self, owner: &str) -> Result<bool> {
+        let result = sqlx::query!("DELETE FROM ghcr_owners WHERE owner = ?", owner)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
 }
 
 #[cfg(test)]
@@ -559,6 +643,7 @@ mod tests {
             tags: vec![],
             owner: None,
             homepage: None,
+            icon: None,
             versions: versions
                 .iter()
                 .map(|v| {
@@ -717,5 +802,18 @@ mod tests {
         assert_eq!(entry.service.tags, ["sql"]);
         assert_eq!(entry.versions[0].image, "postgres:16.4-alpine");
         assert_eq!(entry.versions[0].digest.as_deref(), Some("sha256:abc"));
+    }
+
+    #[tokio::test]
+    async fn ghcr_owners_add_and_remove() {
+        let (_dir, store) = store().await;
+        let repo = store.registry();
+        assert!(repo.add_ghcr_owner("regere-ai").await.unwrap());
+        assert!(repo.add_ghcr_owner("acme").await.unwrap());
+        assert!(!repo.add_ghcr_owner("acme").await.unwrap());
+        assert_eq!(repo.ghcr_owners().await.unwrap(), ["acme", "regere-ai"]);
+        assert!(repo.remove_ghcr_owner("acme").await.unwrap());
+        assert!(!repo.remove_ghcr_owner("acme").await.unwrap());
+        assert_eq!(repo.ghcr_owners().await.unwrap(), ["regere-ai"]);
     }
 }

@@ -5,7 +5,6 @@ use std::fs;
 use std::path::PathBuf;
 
 use ikit_core::Config;
-use ikit_core::registry::{ImportMode, Source};
 use ikit_core::workload::WorkloadName;
 use ikit_state::{SqliteStore, StateStore};
 use serde::Serialize;
@@ -21,12 +20,28 @@ pub struct NewOrg {
     pub prefix: Option<String>,
     /// Defaults to dev, qa, stg, prod.
     pub envs: Option<Vec<String>>,
+    /// `#rrggbb`: the console's accent for this org.
+    pub color: Option<String>,
+    /// `https://` image URL shown next to the org's name.
+    pub logo: Option<String>,
+}
+
+/// Changes to an org's own details in its `config.yaml`; `Some(None)` clears one.
+#[derive(Debug, Clone, Default)]
+pub struct OrgChanges {
+    pub display_name: Option<Option<String>>,
+    pub color: Option<Option<String>>,
+    pub logo: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct OrgSummary {
     pub name: String,
     pub display_name: Option<String>,
+    /// `#rrggbb`, when the org has one.
+    pub color: Option<String>,
+    /// Logo URL, when the org has one.
+    pub logo: Option<String>,
     pub prefix: String,
     pub envs: Vec<String>,
     /// ACME account email for the org's certificates (`edge.acme_email`).
@@ -108,6 +123,106 @@ pub fn org_add_env(paths: &Paths, org: &str, env: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Keeps ikit off host `port` (`reserve`), or lets it hand the port out again, in the org's
+/// `config.yaml` (`ports.reserved`). Returns whether anything changed. A port inside a
+/// reserved range can't be freed alone: change the range in config.yaml.
+pub fn org_reserve_port(paths: &Paths, org: &str, port: u16, reserve: bool) -> Result<bool> {
+    if port < 1024 {
+        return Err(AppError::Invalid(format!(
+            "{port} is below 1024: ikit never hands those out anyway"
+        )));
+    }
+    let mut config = org_config(paths, org)?;
+    let one = ikit_core::PortRange::one(port);
+    let changed = if reserve {
+        if config.ports.reserved.iter().any(|r| r.contains(port)) {
+            false
+        } else {
+            config.ports.reserved.push(one);
+            true
+        }
+    } else {
+        let before = config.ports.reserved.len();
+        config.ports.reserved.retain(|r| *r != one);
+        if config.ports.reserved.len() == before
+            && config.ports.reserved.iter().any(|r| r.contains(port))
+        {
+            return Err(AppError::Invalid(format!(
+                "{port} is inside a reserved range; change it in {}",
+                paths.org(org).config_file().display()
+            )));
+        }
+        config.ports.reserved.len() != before
+    };
+    if changed {
+        write_org_config(paths, org, &config)?;
+    }
+    Ok(changed)
+}
+
+/// Changes an org's display name, color and logo, editing only those lines of its
+/// `config.yaml` (comments and the rest stay as they are).
+pub async fn org_set(paths: &Paths, org: &str, changes: OrgChanges) -> Result<OrgSummary> {
+    if changes.display_name.is_none() && changes.color.is_none() && changes.logo.is_none() {
+        return Err(AppError::Invalid(
+            "nothing to change: pass --display-name, --color or --logo".to_owned(),
+        ));
+    }
+    let mut config = org_config(paths, org)?;
+    let path = paths.org(org).config_file();
+    let mut text = fs::read_to_string(&path).unwrap_or_default();
+    if let Some(v) = changes.display_name {
+        config.display_name = v.filter(|v| !v.trim().is_empty());
+        text = set_top_level(&text, "display_name", config.display_name.as_deref());
+    }
+    if let Some(v) = changes.color {
+        config.color = v
+            .filter(|v| !v.trim().is_empty())
+            .map(|c| c.trim().to_ascii_lowercase());
+        text = set_top_level(&text, "color", config.color.as_deref());
+    }
+    if let Some(v) = changes.logo {
+        config.logo = v
+            .filter(|v| !v.trim().is_empty())
+            .map(|l| l.trim().to_owned());
+        text = set_top_level(&text, "logo", config.logo.as_deref());
+    }
+    config.validate().map_err(AppError::Invalid)?;
+    // Only when the edited file then says exactly that.
+    if serde_yaml_ng::from_str::<Config>(&text).is_ok_and(|c| c == config) {
+        fs::write(&path, text)?;
+    } else {
+        write_org_config(paths, org, &config)?;
+    }
+    let ctx = Context::load(paths)?;
+    summary(paths, org, &ctx).await
+}
+
+/// `text` with the top-level `key:` line set to `value` (quoted), added at the top when
+/// missing, or removed for `None`.
+fn set_top_level(text: &str, key: &str, value: Option<&str>) -> String {
+    let prefix = format!("{key}:");
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let at = lines.iter().position(|l| l.starts_with(&prefix));
+    let line = value.map(|v| {
+        format!(
+            "{key}: {}",
+            serde_json::to_string(v).expect("a string serializes")
+        )
+    });
+    match (at, line) {
+        (Some(i), Some(l)) => lines[i] = l,
+        (Some(i), None) => {
+            lines.remove(i);
+        }
+        (None, Some(l)) => lines.insert(0, l),
+        (None, None) => {}
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
 /// `text` with `env` at the end of its `envs:` block list, if it has one.
 fn insert_env(text: &str, env: &str) -> Option<String> {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
@@ -122,23 +237,16 @@ fn insert_env(text: &str, env: &str) -> Option<String> {
     Some(lines.join("\n") + "\n")
 }
 
-/// Opens (migrating) an org's store and adds any missing built-in registry services.
-/// Returns the store with what was migrated and seeded.
-pub(crate) async fn open_and_seed(
+/// Opens (migrating) an org's store. Its registry starts empty: the built-in services are
+/// added only when asked for (`ikit registry builtin add`).
+pub(crate) async fn open_org(
     paths: &Paths,
     name: &str,
-) -> Result<(SqliteStore, ikit_state::OpenReport, Vec<String>)> {
-    let (store, report) = SqliteStore::open(&paths.org(name).state_db()).await?;
-    let seeds = crate::registry::seeds();
-    let seeded = store
-        .registry()
-        .import(&seeds.services, ImportMode::InsertMissing, Source::Seed)
-        .await?
-        .versions_added;
-    Ok((store, report, seeded))
+) -> Result<(SqliteStore, ikit_state::OpenReport)> {
+    Ok(SqliteStore::open(&paths.org(name).state_db()).await?)
 }
 
-/// Creates an org folder with its config and a seeded state database. The first org
+/// Creates an org folder with its config and a state database. The first org
 /// created becomes the active one.
 pub async fn org_create(paths: &Paths, req: NewOrg) -> Result<OrgSummary> {
     if !ikit_core::is_slug(&req.name) {
@@ -161,6 +269,8 @@ pub async fn org_create(paths: &Paths, req: NewOrg) -> Result<OrgSummary> {
 
     let mut config = Config::for_org(&req.name);
     config.display_name = req.display_name;
+    config.color = req.color.map(|c| c.to_ascii_lowercase());
+    config.logo = req.logo.filter(|l| !l.trim().is_empty());
     if let Some(prefix) = req.prefix {
         config.prefix = prefix;
     }
@@ -181,7 +291,7 @@ pub async fn org_create(paths: &Paths, req: NewOrg) -> Result<OrgSummary> {
     fs::create_dir_all(&org.dir)?;
     let created = async {
         write_org_config(paths, &req.name, &config)?;
-        open_and_seed(paths, &req.name).await?;
+        open_org(paths, &req.name).await?;
         Ok::<_, AppError>(())
     }
     .await;
@@ -205,6 +315,8 @@ async fn summary(paths: &Paths, name: &str, ctx: &Context) -> Result<OrgSummary>
     Ok(OrgSummary {
         name: name.to_owned(),
         display_name: config.display_name,
+        color: config.color,
+        logo: config.logo,
         prefix: config.prefix,
         envs: config.envs,
         acme_email: config.edge.acme_email,
@@ -282,8 +394,17 @@ pub async fn org_remove(paths: &Paths, name: &str, secrets: &dyn SecretStore) ->
     ctx.save(paths)
 }
 
-/// The org whose prefix matches `workload`'s, if any.
+/// The one org with a workload named `workload`, else the org whose prefix matches the
+/// name's, if any.
 pub fn find_org_for_workload(paths: &Paths, workload: &str) -> Result<Option<String>> {
+    if ikit_core::is_slug(workload) {
+        let mut having = org_names(paths)?
+            .into_iter()
+            .filter(|o| paths.org(o).workload_spec(workload).exists());
+        if let (Some(org), None) = (having.next(), having.next()) {
+            return Ok(Some(org));
+        }
+    }
     let Ok(parsed) = workload.parse::<WorkloadName>() else {
         return Ok(None);
     };
@@ -312,6 +433,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn named_workloads_are_found_by_their_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let secrets = Arc::new(MemorySecretStore::default());
+        let mut apps = Vec::new();
+        for org in ["acme", "globex"] {
+            org_create(&paths, new_org(org)).await.unwrap();
+            crate::testing::no_port_probe(&paths, org);
+            let app = App::open(&paths, org, secrets.clone()).await.unwrap();
+            app.target_attach("vm", Connection::Local).await.unwrap();
+            apps.push(app);
+        }
+        apps[1]
+            .workload_create("dev", "vm", Some("api-{env}"))
+            .await
+            .unwrap();
+        assert_eq!(
+            find_org_for_workload(&paths, "api-dev").unwrap().as_deref(),
+            Some("globex")
+        );
+        // A name two orgs use is found in neither.
+        for app in &apps {
+            app.workload_create("dev", "vm", Some("shared"))
+                .await
+                .unwrap();
+        }
+        assert_eq!(find_org_for_workload(&paths, "shared").unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn orgs_are_isolated_and_named_by_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path());
@@ -333,36 +484,36 @@ mod tests {
         for (org, target) in [("acme", "vm"), ("globex", "vm")] {
             let app = App::open(&paths, org, secrets.clone()).await.unwrap();
             app.target_attach(target, Connection::Local).await.unwrap();
-            app.workload_create("dev", target).await.unwrap();
+            app.workload_create("dev", target, None).await.unwrap();
         }
         let acme_app = App::open(&paths, "acme", secrets.clone()).await.unwrap();
         let globex_app = App::open(&paths, "globex", secrets.clone()).await.unwrap();
         assert_eq!(
             acme_app.workload_list(None).await.unwrap()[0].name,
-            "wl-acme-dev-001"
+            "dev-wl-acme-00001"
         );
         assert_eq!(
             globex_app.workload_list(None).await.unwrap()[0].name,
-            "gx-dev-001"
+            "dev-gx-00001"
         );
         assert!(
-            globex_app.workload_create("qa", "vm").await.is_err(),
+            globex_app.workload_create("qa", "vm", None).await.is_err(),
             "globex has no qa env"
         );
 
         assert_eq!(
-            find_org_for_workload(&paths, "gx-dev-001")
+            find_org_for_workload(&paths, "dev-gx-00001")
                 .unwrap()
                 .as_deref(),
             Some("globex")
         );
         assert_eq!(
-            find_org_for_workload(&paths, "wl-acme-dev-001")
+            find_org_for_workload(&paths, "dev-wl-acme-00001")
                 .unwrap()
                 .as_deref(),
             Some("acme")
         );
-        assert_eq!(find_org_for_workload(&paths, "zz-dev-001").unwrap(), None);
+        assert_eq!(find_org_for_workload(&paths, "dev-zz-00001").unwrap(), None);
 
         let listed = org_list(&paths).await.unwrap();
         assert_eq!(
@@ -413,13 +564,13 @@ mod tests {
         };
         app.profile_add(profile).await.unwrap();
         app.target_attach("vm", Connection::Local).await.unwrap();
-        app.workload_create("dev", "vm").await.unwrap();
+        app.workload_create("dev", "vm", None).await.unwrap();
 
         assert!(matches!(
             org_remove(&paths, "acme", secrets.as_ref()).await,
             Err(AppError::Invalid(_))
         ));
-        app.workload_remove("wl-acme-dev-001", crate::ResourcePolicy::Refuse)
+        app.workload_remove("dev-wl-acme-00001", crate::ResourcePolicy::Refuse)
             .await
             .unwrap();
         drop(app);
@@ -427,6 +578,45 @@ mod tests {
         assert!(!paths.org("acme").dir.exists());
         assert_eq!(secrets.get("org/acme/profile/zerotier/zt").unwrap(), None);
         assert_eq!(Context::load(&paths).unwrap().org, None);
+    }
+
+    #[tokio::test]
+    async fn reserving_ports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path());
+        org_create(
+            &paths,
+            NewOrg {
+                name: "acme".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(org_reserve_port(&paths, "acme", 9000, true).unwrap());
+        assert!(
+            !org_reserve_port(&paths, "acme", 9000, true).unwrap(),
+            "once"
+        );
+        assert!(
+            org_config(&paths, "acme")
+                .unwrap()
+                .ports
+                .reserved_by_org(9000)
+                .is_some()
+        );
+        assert!(org_reserve_port(&paths, "acme", 9000, false).unwrap());
+        assert!(
+            org_config(&paths, "acme")
+                .unwrap()
+                .ports
+                .reserved_by_org(9000)
+                .is_none()
+        );
+        assert!(
+            org_reserve_port(&paths, "acme", 80, true).is_err(),
+            "below 1024"
+        );
     }
 
     #[tokio::test]
@@ -459,5 +649,83 @@ mod tests {
         fs::write(&file, "prefix: wl-acme\nenvs: [dev]\n").unwrap();
         org_add_env(&paths, "acme", "demo").unwrap();
         assert_eq!(org_config(&paths, "acme").unwrap().envs, ["dev", "demo"]);
+    }
+
+    #[tokio::test]
+    async fn colors_are_set_on_create_changed_in_place_and_cleared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path());
+        let made = org_create(
+            &paths,
+            NewOrg {
+                name: "acme".into(),
+                color: Some("#0D8AF0".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(made.color.as_deref(), Some("#0d8af0"));
+        let bad = org_create(
+            &paths,
+            NewOrg {
+                name: "globex".into(),
+                color: Some("blue".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(matches!(bad, Err(AppError::Invalid(m)) if m.contains("color")));
+
+        // Changing it edits that line only; comments stay.
+        let file = paths.org("acme").config_file();
+        fs::write(
+            &file,
+            "# ours\ncolor: \"#0d8af0\"\nprefix: wl-acme\nenvs:\n- dev\n",
+        )
+        .unwrap();
+        let set = |color: Option<&str>| OrgChanges {
+            color: Some(color.map(String::from)),
+            ..Default::default()
+        };
+        let s = org_set(&paths, "acme", set(Some("#22C55E"))).await.unwrap();
+        assert_eq!(s.color.as_deref(), Some("#22c55e"));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "# ours\ncolor: \"#22c55e\"\nprefix: wl-acme\nenvs:\n- dev\n"
+        );
+        assert!(org_set(&paths, "acme", set(Some("#12345"))).await.is_err());
+        assert_eq!(
+            org_config(&paths, "acme").unwrap().color.as_deref(),
+            Some("#22c55e")
+        );
+
+        let s = org_set(&paths, "acme", set(None)).await.unwrap();
+        assert_eq!(s.color, None);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "# ours\nprefix: wl-acme\nenvs:\n- dev\n"
+        );
+        assert!(
+            org_set(&paths, "acme", OrgChanges::default())
+                .await
+                .is_err()
+        );
+
+        let logo = |l: &str| OrgChanges {
+            logo: Some(Some(l.to_owned())),
+            ..Default::default()
+        };
+        let s = org_set(&paths, "acme", logo("https://acme.dev/logo.svg"))
+            .await
+            .unwrap();
+        assert_eq!(s.logo.as_deref(), Some("https://acme.dev/logo.svg"));
+        for bad in [
+            "http://acme.dev/logo.png",
+            "javascript:alert(1)",
+            "https://x/\"onload=1",
+        ] {
+            assert!(org_set(&paths, "acme", logo(bad)).await.is_err(), "{bad}");
+        }
     }
 }

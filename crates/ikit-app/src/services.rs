@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use ikit_core::env_history::{self, EnvChangeEntry};
 use ikit_core::registry::unknown_env;
 use ikit_core::{
-    Category, Dependency, Generate, PortRequest, PublishedPort, RegistryVersion, ServiceInstance,
-    ServiceSpec, VersionConstraint,
+    Category, Dependency, Exposure, Generate, PortRequest, PublishedPort, RegistryVersion,
+    ServiceInstance, ServiceSpec, VersionConstraint,
 };
-use ikit_state::{NewService, ServiceUpdate};
+use ikit_state::{EnvHistoryWrite, NewService, ServiceUpdate};
 use semver::Version;
 use serde::Serialize;
 
@@ -22,6 +23,8 @@ pub struct ServiceRequest {
     pub group: Category,
     /// Env values, secret and non-secret; split by the version's env schema.
     pub env: BTreeMap<String, String>,
+    /// Backends chosen for its own resources; the env's binding serves the rest.
+    pub backends: Vec<crate::resources::NeedBackend>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,6 +39,39 @@ pub struct AddServicesReport {
     /// Dependencies no service in the workload satisfies. Not an error: the dependency may
     /// live outside the workload (e.g. a managed database).
     pub unmet: Vec<UnmetDependency>,
+}
+
+/// Changes to one service of a workload, made together by [`App::service_edit`]: every part
+/// is checked against the result before anything is written.
+#[derive(Debug, Clone, Default)]
+pub struct ServiceEdit {
+    /// Move the service to this group.
+    pub group: Option<Category>,
+    /// Switch to the newest registry version matching this constraint.
+    pub constraint: Option<VersionConstraint>,
+    /// Env values to set, secret and non-secret (split by the resulting version's schema).
+    pub set: BTreeMap<String, String>,
+    /// Env values to unset.
+    pub unset: Vec<String>,
+    /// `generate:` secrets to (re)generate.
+    pub generate: Vec<String>,
+}
+
+impl ServiceEdit {
+    pub fn is_empty(&self) -> bool {
+        self.group.is_none()
+            && self.constraint.is_none()
+            && self.set.is_empty()
+            && self.unset.is_empty()
+            && self.generate.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceEdited {
+    pub service: ServiceInstance,
+    pub previous_group: Category,
+    pub previous_version: Version,
 }
 
 /// Validates `env` against `spec`; returns (non-secret, secret) values.
@@ -160,22 +196,43 @@ pub(crate) fn fill_generated(
     made
 }
 
-/// Dependencies of `services` not met by any of them.
-fn unmet(services: &[(String, String, Version, ServiceSpec)]) -> Vec<UnmetDependency> {
+/// Dependencies of `services` not met by any of them: their `depends_on`, and the services
+/// their env vars read (`from: service:<name>.…`) unless a linked workload runs it
+/// (`provided`).
+fn unmet(
+    services: &[(String, String, Version, ServiceSpec)],
+    provided: &BTreeSet<String>,
+) -> Vec<UnmetDependency> {
     let installed: Vec<(&str, &Version)> = services
         .iter()
         .map(|(_, r, v, _)| (r.as_str(), v))
         .collect();
+    let has = |n: &str| services.iter().any(|(i, r, _, _)| i == n || r == n);
     services
         .iter()
         .flat_map(|(name, _, _, spec)| {
-            spec.depends_on
+            let declared = spec
+                .depends_on
                 .iter()
                 .filter(|d| !d.satisfied_by(installed.iter().copied()))
-                .map(|d| UnmetDependency {
-                    service: name.clone(),
-                    dependency: d.clone(),
-                })
+                .cloned();
+            let read = spec
+                .env
+                .iter()
+                .filter_map(|e| e.from.as_deref()?.strip_prefix("service:"))
+                .filter_map(|rest| rest.split('.').next())
+                .filter(|n| !n.contains('/') && !has(n) && !provided.contains(*n))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter(|n| !spec.depends_on.iter().any(|d| d.name == *n))
+                .map(|n| Dependency {
+                    name: n.to_owned(),
+                    constraint: VersionConstraint::Latest,
+                });
+            declared.chain(read).map(|dependency| UnmetDependency {
+                service: name.clone(),
+                dependency,
+            })
         })
         .collect()
 }
@@ -211,9 +268,8 @@ impl App {
                 "stored secrets of `{name}` in {workload}; set them with `ikit svc set {name} --secret {key}`"
             ))
         })?;
-        let values: BTreeMap<String, String> = serde_json::from_str(&json).map_err(|e| {
-            AppError::Invalid(format!("keychain entry {store_key} is not valid JSON: {e}"))
-        })?;
+        let values: BTreeMap<String, String> = serde_json::from_str(&json)
+            .map_err(|e| AppError::Invalid(format!("secret {store_key} is not valid JSON: {e}")))?;
         values.get(key).cloned().ok_or_else(|| {
             AppError::NotFound(format!(
                 "a value for `{key}` of `{name}`; set it with `ikit svc set {name} --secret {key}`"
@@ -262,6 +318,7 @@ impl App {
             version: RegistryVersion,
             env: BTreeMap<String, String>,
             secrets: BTreeMap<String, String>,
+            backends: Vec<crate::resources::NeedBackend>,
         }
         let mut prepared = Vec::new();
         for req in requests {
@@ -282,7 +339,10 @@ impl App {
             }
             let (env, mut secrets) = split_env(&name, &version.spec, req.env)?;
             fill_generated(&version.spec, &mut secrets);
+            self.check_need_backends(&name, &version.spec, &req.backends)
+                .await?;
             prepared.push(Prepared {
+                backends: req.backends,
                 name,
                 group: req.group,
                 registry_id: entry.service.id,
@@ -327,13 +387,21 @@ impl App {
             }
         }
         self.write_spec(workload).await?;
+        // Checked above; recorded now that the services' resources exist as pending rows.
+        for p in &prepared {
+            for c in &p.backends {
+                self.resource_bind(workload, &format!("{}.{}", p.name, c.need), &c.backend)
+                    .await?;
+            }
+        }
 
         self.after_services_changed(workload).await;
 
         let all = self.store.workloads().services(wl.id).await?;
         let added_names: BTreeSet<&str> = prepared.iter().map(|p| p.name.as_str()).collect();
         let specs = self.specs_for(&all).await?;
-        let unmet = unmet(&specs)
+        let provided = self.linked_services(workload).await?;
+        let unmet = unmet(&specs, &provided)
             .into_iter()
             .filter(|u| added_names.contains(u.service.as_str()))
             .collect();
@@ -361,7 +429,7 @@ impl App {
         // The stored values must still fit the new version's env schema.
         let mut env = service.env.clone();
         for key in &service.secret_env {
-            env.insert(key.clone(), "<keychain>".to_owned());
+            env.insert(key.clone(), "<secret>".to_owned());
         }
         if let Some(unknown) = unknown_env(&version.spec, &env) {
             return Err(AppError::Invalid(format!(
@@ -393,7 +461,7 @@ impl App {
         let mut secrets: BTreeMap<String, String> = if generates_new {
             match self.secrets.get(&key)? {
                 Some(json) => serde_json::from_str(&json).map_err(|e| {
-                    AppError::Invalid(format!("keychain entry {key} is not valid JSON: {e}"))
+                    AppError::Invalid(format!("secret {key} is not valid JSON: {e}"))
                 })?,
                 None => BTreeMap::new(),
             }
@@ -414,6 +482,7 @@ impl App {
             env: &service.env,
             secret_env: &secret_env,
             publish: &service.publish,
+            history: None,
         };
         self.store
             .workloads()
@@ -448,68 +517,240 @@ impl App {
         unset: &[String],
         generate: &[String],
     ) -> Result<ServiceInstance> {
-        let (service, version) = self.service_show(workload, name).await?;
-        let spec = &version.spec;
-        let key = self.service_secret_key(workload, name);
-        let mut secrets: BTreeMap<String, String> = match self.secrets.get(&key)? {
-            Some(json) => serde_json::from_str(&json).map_err(|e| {
-                AppError::Invalid(format!("keychain entry {key} is not valid JSON: {e}"))
-            })?,
-            None => BTreeMap::new(),
+        let edit = ServiceEdit {
+            set,
+            unset: unset.to_vec(),
+            generate: generate.to_vec(),
+            ..ServiceEdit::default()
         };
+        Ok(self.service_edit(workload, name, edit).await?.service)
+    }
+
+    /// Changes a service's group, version constraint and env values in one step. The result
+    /// is checked as a whole (env values against the version it ends up on) before anything
+    /// is written, so a failed edit changes nothing. Secret values go to the keychain, which
+    /// is only opened when the edit touches a secret or the new version generates one.
+    /// Takes effect on the next apply.
+    pub async fn service_edit(
+        &self,
+        workload: &str,
+        name: &str,
+        edit: ServiceEdit,
+    ) -> Result<ServiceEdited> {
+        self.service_edit_noted(workload, name, edit, None).await
+    }
+
+    /// [`App::service_edit`], with `note` on each env change it records (e.g. that it was
+    /// a restore).
+    pub(crate) async fn service_edit_noted(
+        &self,
+        workload: &str,
+        name: &str,
+        edit: ServiceEdit,
+        note: Option<&str>,
+    ) -> Result<ServiceEdited> {
+        if edit.is_empty() {
+            return Err(AppError::Invalid(format!(
+                "nothing to change for `{name}`: give a group, a version or env values"
+            )));
+        }
+        let (service, current) = self.service_show(workload, name).await?;
+        let (constraint, version) = match edit.constraint {
+            Some(c) => {
+                let (_, v) = self.registry_resolve(&service.registry_service, &c).await?;
+                (c, v)
+            }
+            None => (service.constraint.clone(), current),
+        };
+        let spec = &version.spec;
+        let version_changed = version.id != service.version_id;
+
+        // The keychain is only read when needed, so other edits never prompt for it.
+        // A version switch generates the `generate:` secrets the service doesn't have yet
+        // (as an upgrade does); otherwise nothing is generated unasked, so unsetting a
+        // generated secret leaves it unset instead of rotating it.
+        let to_generate: Vec<&str> = if version_changed {
+            spec.env
+                .iter()
+                .filter(|v| {
+                    v.generate.is_some()
+                        && !service.secret_env.contains(&v.name)
+                        && !edit.unset.contains(&v.name)
+                })
+                .map(|v| v.name.as_str())
+                .collect()
+        } else {
+            vec![]
+        };
+        let generates_new = !to_generate.is_empty();
+        let touches_secrets = !edit.generate.is_empty()
+            || edit
+                .set
+                .keys()
+                .any(|k| spec.env_var(k).is_some_and(|e| e.secret))
+            || edit.unset.iter().any(|k| service.secret_env.contains(k));
+        let key = self.service_secret_key(workload, name);
+        let mut secrets: Option<BTreeMap<String, String>> = if touches_secrets || generates_new {
+            Some(match self.secrets.get(&key)? {
+                Some(json) => serde_json::from_str(&json).map_err(|e| {
+                    AppError::Invalid(format!("secret {key} is not valid JSON: {e}"))
+                })?,
+                None => BTreeMap::new(),
+            })
+        } else {
+            None
+        };
+        // The secrets as they were, to tell which ones this edit changes.
+        let old_secret_values = secrets.clone();
+
         let mut env = service.env.clone();
-        for k in unset {
-            if env.remove(k).is_none() && secrets.remove(k).is_none() {
+        for k in &edit.unset {
+            let was_secret = secrets.as_mut().is_some_and(|s| s.remove(k).is_some());
+            if env.remove(k).is_none() && !was_secret {
                 return Err(AppError::Invalid(format!(
                     "`{name}` has no value set for {k}"
                 )));
             }
         }
-        for k in generate {
+        for k in &edit.generate {
             let kind = spec.env_var(k).and_then(|e| e.generate).ok_or_else(|| {
                 AppError::Invalid(format!(
                     "{}@{} does not generate {k}",
                     service.registry_service, version.version
                 ))
             })?;
-            secrets.insert(k.clone(), generate_secret(kind));
+            secrets
+                .as_mut()
+                .expect("opened for generate")
+                .insert(k.clone(), generate_secret(kind));
         }
-        for (k, v) in set {
+        for (k, v) in edit.set {
             if spec.env_var(&k).is_some_and(|e| e.secret) {
-                secrets.insert(k, v);
+                secrets.as_mut().expect("opened for secrets").insert(k, v);
             } else {
                 env.insert(k, v);
             }
         }
+        if let Some(secrets) = secrets.as_mut() {
+            for name in &to_generate {
+                if let Some(kind) = spec.env_var(name).and_then(|v| v.generate)
+                    && !secrets.contains_key(*name)
+                {
+                    secrets.insert((*name).to_owned(), generate_secret(kind));
+                }
+            }
+        }
 
-        // Validate the combined result, then persist.
+        // Validate the combined result against the version the service ends up on. Unread
+        // secrets stand in with a value their var accepts.
         let mut combined = env.clone();
-        combined.extend(secrets.clone());
-        split_env(name, spec, combined)?;
+        match &secrets {
+            Some(s) => combined.extend(s.clone()),
+            None => combined.extend(service.secret_env.iter().map(|k| {
+                let stand_in = spec
+                    .env_var(k)
+                    .and_then(|v| v.allowed.first().cloned())
+                    .unwrap_or_else(|| "<secret>".to_owned());
+                (k.clone(), stand_in)
+            })),
+        }
+        split_env(name, spec, combined).map_err(|e| match e {
+            AppError::Invalid(msg) if version_changed => AppError::Invalid(format!(
+                "{msg} on {}@{}; unset or set it in the same edit",
+                service.registry_service, version.version
+            )),
+            e => e,
+        })?;
 
-        let secret_env: Vec<String> = secrets.keys().cloned().collect();
-        if secrets.is_empty() {
-            self.secrets.delete(&key)?;
-        } else {
-            self.secrets.set(
-                &key,
-                &serde_json::to_string(&secrets).expect("string map serializes"),
-            )?;
+        let secret_env: Vec<String> = match &secrets {
+            Some(s) => s.keys().cloned().collect(),
+            None => service.secret_env.clone(),
+        };
+        if let Some(secrets) = &secrets {
+            if secrets.is_empty() {
+                self.secrets.delete(&key)?;
+            } else {
+                self.secrets.set(
+                    &key,
+                    &serde_json::to_string(secrets).expect("string map serializes"),
+                )?;
+            }
         }
         let wl = self.workload_get(workload).await?;
+        let changed_secrets: Vec<String> = match (&old_secret_values, &secrets) {
+            (Some(old), Some(new)) => new
+                .iter()
+                .filter(|(k, v)| old.get(*k) != Some(*v))
+                .map(|(k, _)| k.clone())
+                .collect(),
+            _ => vec![],
+        };
+        let mut generated: Vec<String> = edit.generate.clone();
+        generated.extend(to_generate.iter().map(|n| (*n).to_owned()));
+        let entries: Vec<EnvChangeEntry> = env_history::service_changes(
+            &service.env,
+            &env,
+            &service.secret_env,
+            &secret_env,
+            &changed_secrets,
+            &generated,
+        )
+        .into_iter()
+        .map(|d| {
+            let first = d.secret && !service.secret_env.contains(&d.name);
+            EnvChangeEntry {
+                workload: Some(workload.to_owned()),
+                service: Some(name.to_owned()),
+                registry: service.registry_service.clone(),
+                version: version.version.to_string(),
+                detail: match (note, first) {
+                    (Some(n), true) => Some(format!("{n}; {}", crate::env_history::NOT_SET_BEFORE)),
+                    (Some(n), false) => Some(n.to_owned()),
+                    (None, true) => Some(crate::env_history::NOT_SET_BEFORE.to_owned()),
+                    (None, false) => None,
+                },
+                name: d.name,
+                change: d.change,
+                secret: d.secret,
+                old_value: d.old_value,
+                new_value: d.new_value,
+            }
+        })
+        .collect();
+        let batch = crate::env_history::batch_id();
         let update = ServiceUpdate {
-            version_id: service.version_id,
-            constraint: &service.constraint,
+            version_id: version.id,
+            constraint: &constraint,
             env: &env,
             secret_env: &secret_env,
             publish: &service.publish,
+            history: (!entries.is_empty()).then_some(EnvHistoryWrite {
+                batch: &batch,
+                actor: &self.actor,
+                entries: &entries,
+            }),
         };
         self.store
             .workloads()
             .update_service(wl.id, name, update)
             .await?;
+        let group_changed = edit.group.is_some_and(|g| g != service.group);
+        if let Some(group) = edit.group.filter(|_| group_changed) {
+            self.store
+                .workloads()
+                .move_service(wl.id, name, group)
+                .await?;
+        }
         self.write_spec(workload).await?;
-        Ok(self.service_show(workload, name).await?.0)
+        if version_changed || group_changed {
+            // Automatic routes follow groups, and a new version may name its ports differently.
+            self.after_services_changed(workload).await;
+        }
+        Ok(ServiceEdited {
+            service: self.service_show(workload, name).await?.0,
+            previous_group: service.group,
+            previous_version: service.version,
+        })
     }
 
     /// Publishes container ports on the target's host (`add`) and stops publishing host
@@ -542,7 +783,18 @@ impl App {
             }
         }
         let mut picker: Option<HostPorts> = None;
-        for req in add {
+        let wl = self.workload_get(workload).await?;
+        let refused = self.config()?.ports.refuse_all_interfaces.contains(&wl.env);
+        for mut req in add {
+            // Secure by default: this machine only, unless an address is asked for.
+            req.bind.get_or_insert_with(|| "127.0.0.1".to_owned());
+            if refused && Exposure::of(req.bind.as_deref()) == Exposure::All {
+                return Err(AppError::Invalid(format!(
+                    "`{}` does not publish on every interface (ports.refuse_all_interfaces); \
+                     bind one address, e.g. 127.0.0.1 or a private one",
+                    wl.env
+                )));
+            }
             let p = match req.host {
                 Some(host) => req.with_host(host),
                 None => {
@@ -562,7 +814,10 @@ impl App {
                             ports.target
                         ))
                     })?;
-                    req.with_host(host)
+                    PublishedPort {
+                        auto: true,
+                        ..req.with_host(host)
+                    }
                 }
             };
             self.check_not_reserved(name, &p)?;
@@ -592,13 +847,13 @@ impl App {
                 )));
             }
         }
-        let wl = self.workload_get(workload).await?;
         let update = ServiceUpdate {
             version_id: service.version_id,
             constraint: &service.constraint,
             env: &service.env,
             secret_env: &service.secret_env,
             publish: &publish,
+            history: None,
         };
         self.store
             .workloads()
@@ -686,7 +941,7 @@ impl App {
             if let Some(json) = self.secrets.get(&key)? {
                 let secrets: BTreeMap<String, String> =
                     serde_json::from_str(&json).map_err(|e| {
-                        AppError::Invalid(format!("keychain entry {key} is not valid JSON: {e}"))
+                        AppError::Invalid(format!("secret {key} is not valid JSON: {e}"))
                     })?;
                 env.extend(secrets);
             }
@@ -727,6 +982,10 @@ impl App {
                 .delete(&self.service_secret_key(workload, &s.name))?;
         }
         self.write_spec(workload).await?;
+        // A hook ikit attached for them may not be needed any more.
+        if let Err(e) = self.sync_auto_hooks(workload).await {
+            tracing::warn!("attaching hooks to {workload}: {e}");
+        }
         // Their published ports and route upstreams are free now.
         self.share_port_claims(&wl.target).await;
         Ok(())
@@ -754,7 +1013,22 @@ impl App {
         workload: &str,
     ) -> Result<Vec<UnmetDependency>> {
         let services = self.services_list(workload).await?;
-        Ok(unmet(&self.specs_for(&services).await?))
+        let provided = self.linked_services(workload).await?;
+        Ok(unmet(&self.specs_for(&services).await?, &provided))
+    }
+
+    /// The registry services the workloads `workload` links to run.
+    async fn linked_services(&self, workload: &str) -> Result<BTreeSet<String>> {
+        let mut out = BTreeSet::new();
+        for l in self.workload_links(workload).await?.links_to {
+            out.extend(
+                self.services_list(&l)
+                    .await?
+                    .into_iter()
+                    .map(|s| s.registry_service),
+            );
+        }
+        Ok(out)
     }
 
     /// `(instance, registry service, version, spec)` for each service.
@@ -769,7 +1043,8 @@ impl App {
         Ok(services
             .iter()
             .map(|s| {
-                let spec = specs.remove(&s.version_id).unwrap_or_default();
+                // Two instances of one version share its spec.
+                let spec = specs.get(&s.version_id).cloned().unwrap_or_default();
                 (
                     s.name.clone(),
                     s.registry_service.clone(),
@@ -805,6 +1080,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
+            backends: Vec::new(),
         }
     }
 
@@ -817,7 +1093,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let mut api = VersionDef::new(
             Version::new(1, 4, 2),
             "ghcr.io/acme/orders-api:1.4.2".into(),
@@ -832,6 +1108,7 @@ mod tests {
             tags: vec![],
             owner: None,
             homepage: None,
+            icon: None,
             versions: vec![api],
         })
         .await
@@ -845,7 +1122,7 @@ mod tests {
 
         let report = app
             .services_add(
-                "wl-acme-dev-001",
+                "dev-wl-acme-00001",
                 vec![req("orders-api", "^1", Category::App, &[])],
             )
             .await
@@ -860,7 +1137,10 @@ mod tests {
             Category::Data,
             &[("POSTGRES_PASSWORD", "pw"), ("POSTGRES_DB", "orders")],
         );
-        let report = app.services_add("wl-acme-dev-001", vec![pg]).await.unwrap();
+        let report = app
+            .services_add("dev-wl-acme-00001", vec![pg])
+            .await
+            .unwrap();
         let svc = &report.added[0];
         assert_eq!(svc.version, Version::new(16, 6, 0));
         assert_eq!(
@@ -870,19 +1150,19 @@ mod tests {
         assert_eq!(svc.secret_env, ["POSTGRES_PASSWORD"]);
         assert_eq!(
             secrets
-                .get("org/acme/workload/wl-acme-dev-001/postgres")
+                .get("org/acme/workload/dev-wl-acme-00001/postgres")
                 .unwrap()
                 .as_deref(),
             Some(r#"{"POSTGRES_PASSWORD":"pw"}"#)
         );
         assert!(
-            app.workload_unmet_dependencies("wl-acme-dev-001")
+            app.workload_unmet_dependencies("dev-wl-acme-00001")
                 .await
                 .unwrap()
                 .is_empty()
         );
 
-        let spec = std::fs::read_to_string(app.org().workload_spec("wl-acme-dev-001")).unwrap();
+        let spec = std::fs::read_to_string(app.org().workload_spec("dev-wl-acme-00001")).unwrap();
         assert!(
             spec.contains("resolved: 16.6.0") && !spec.contains("pw"),
             "{spec}"
@@ -894,14 +1174,14 @@ mod tests {
         let (_dir, app, _) = setup().await;
         let missing = app
             .services_add(
-                "wl-acme-dev-001",
+                "dev-wl-acme-00001",
                 vec![req("postgres", "16", Category::Data, &[])],
             )
             .await;
         assert!(matches!(missing, Err(AppError::Invalid(m)) if m.contains("POSTGRES_PASSWORD")));
         let unknown = app
             .services_add(
-                "wl-acme-dev-001",
+                "dev-wl-acme-00001",
                 vec![req(
                     "postgres",
                     "16",
@@ -919,11 +1199,11 @@ mod tests {
             &[("POSTGRES_PASSWORD", "x")],
         );
         let dup = app
-            .services_add("wl-acme-dev-001", vec![pg.clone(), pg])
+            .services_add("dev-wl-acme-00001", vec![pg.clone(), pg])
             .await;
         assert!(matches!(dup, Err(AppError::AlreadyExists(_))));
         assert!(
-            app.services_list("wl-acme-dev-001")
+            app.services_list("dev-wl-acme-00001")
                 .await
                 .unwrap()
                 .is_empty(),
@@ -940,9 +1220,11 @@ mod tests {
             Category::Data,
             &[("POSTGRES_PASSWORD", "pw"), ("POSTGRES_DB", "orders")],
         );
-        app.services_add("wl-acme-dev-001", vec![pg]).await.unwrap();
+        app.services_add("dev-wl-acme-00001", vec![pg])
+            .await
+            .unwrap();
 
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         assert_eq!(
             app.service_secret_value(wl, "postgres", "POSTGRES_PASSWORD")
                 .await
@@ -972,10 +1254,16 @@ mod tests {
             Category::Data,
             &[("POSTGRES_PASSWORD", "pw")],
         );
-        app.services_add("wl-acme-dev-001", vec![pg]).await.unwrap();
+        app.services_add("dev-wl-acme-00001", vec![pg])
+            .await
+            .unwrap();
 
         let (old, new) = app
-            .service_upgrade("wl-acme-dev-001", "postgres", Some("^17".parse().unwrap()))
+            .service_upgrade(
+                "dev-wl-acme-00001",
+                "postgres",
+                Some("^17".parse().unwrap()),
+            )
             .await
             .unwrap();
         assert_eq!(old, Version::new(16, 6, 0));
@@ -987,13 +1275,13 @@ mod tests {
             ("POSTGRES_PASSWORD".to_owned(), "new".to_owned()),
         ]);
         let svc = app
-            .service_set_env("wl-acme-dev-001", "postgres", set, &[])
+            .service_set_env("dev-wl-acme-00001", "postgres", set, &[])
             .await
             .unwrap();
         assert_eq!(svc.env["POSTGRES_DB"], "x");
         assert_eq!(
             secrets
-                .get("org/acme/workload/wl-acme-dev-001/postgres")
+                .get("org/acme/workload/dev-wl-acme-00001/postgres")
                 .unwrap()
                 .as_deref(),
             Some(r#"{"POSTGRES_PASSWORD":"new"}"#)
@@ -1001,7 +1289,7 @@ mod tests {
         // The password is required, so it cannot be unset.
         assert!(
             app.service_set_env(
-                "wl-acme-dev-001",
+                "dev-wl-acme-00001",
                 "postgres",
                 BTreeMap::new(),
                 &["POSTGRES_PASSWORD".into()]
@@ -1011,14 +1299,14 @@ mod tests {
         );
 
         assert_eq!(
-            app.group_remove("wl-acme-dev-001", Category::Data)
+            app.group_remove("dev-wl-acme-00001", Category::Data)
                 .await
                 .unwrap(),
             ["postgres"]
         );
         assert_eq!(
             secrets
-                .get("org/acme/workload/wl-acme-dev-001/postgres")
+                .get("org/acme/workload/dev-wl-acme-00001/postgres")
                 .unwrap(),
             None
         );
@@ -1029,16 +1317,187 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn edit_moves_groups_and_changes_version_and_env_together() {
+        let (_dir, app, secrets) = setup().await;
+        let wl = "dev-wl-acme-00001";
+        let pg = req(
+            "postgres",
+            "16",
+            Category::Data,
+            &[("POSTGRES_PASSWORD", "pw")],
+        );
+        app.services_add(wl, vec![pg]).await.unwrap();
+
+        // Group, version and env in one edit; the keychain value is left alone.
+        let edited = app
+            .service_edit(
+                wl,
+                "postgres",
+                ServiceEdit {
+                    group: Some(Category::Platform),
+                    constraint: Some("^17".parse().unwrap()),
+                    set: BTreeMap::from([("POSTGRES_DB".to_owned(), "orders".to_owned())]),
+                    ..ServiceEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(edited.previous_group, Category::Data);
+        assert_eq!(edited.previous_version, Version::new(16, 6, 0));
+        let svc = &edited.service;
+        assert_eq!(svc.group, Category::Platform);
+        assert_eq!(svc.version, Version::new(17, 2, 0));
+        assert_eq!(svc.constraint.to_string(), "^17");
+        assert_eq!(svc.env["POSTGRES_DB"], "orders");
+        assert_eq!(svc.secret_env, ["POSTGRES_PASSWORD"]);
+        assert_eq!(
+            secrets
+                .get("org/acme/workload/dev-wl-acme-00001/postgres")
+                .unwrap()
+                .as_deref(),
+            Some(r#"{"POSTGRES_PASSWORD":"pw"}"#)
+        );
+        let spec = std::fs::read_to_string(app.org().workload_spec(wl)).unwrap();
+        assert!(spec.contains("platform"), "{spec}");
+
+        // A bad part fails the whole edit: the group does not move either.
+        let bad = app
+            .service_edit(
+                wl,
+                "postgres",
+                ServiceEdit {
+                    group: Some(Category::App),
+                    set: BTreeMap::from([("NOPE".to_owned(), "1".to_owned())]),
+                    ..ServiceEdit::default()
+                },
+            )
+            .await;
+        assert!(matches!(bad, Err(AppError::Invalid(m)) if m.contains("NOPE")));
+        let (svc, _) = app.service_show(wl, "postgres").await.unwrap();
+        assert_eq!(svc.group, Category::Platform);
+        assert!(!svc.env.contains_key("NOPE"));
+
+        // An empty edit and an unknown service are errors.
+        assert!(matches!(
+            app.service_edit(wl, "postgres", ServiceEdit::default())
+                .await,
+            Err(AppError::Invalid(_))
+        ));
+        assert!(matches!(
+            app.service_edit(
+                wl,
+                "nope",
+                ServiceEdit {
+                    group: Some(Category::App),
+                    ..ServiceEdit::default()
+                }
+            )
+            .await,
+            Err(AppError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn generated_secrets_come_only_with_adds_and_version_switches() {
+        use ikit_core::registry::EnvVar;
+        let (_dir, app, secrets) = setup().await;
+        let wl = "dev-wl-acme-00001";
+        let key = "org/acme/workload/dev-wl-acme-00001/worker";
+        let generated = |name: &str| EnvVar {
+            name: name.into(),
+            secret: true,
+            generate: Some(Generate::Password),
+            ask: None,
+            ask_key: None,
+            ask_scope: None,
+            ..EnvVar::default()
+        };
+        let spec = |env: Vec<EnvVar>| ServiceSpec {
+            env,
+            ..ServiceSpec::default()
+        };
+        let one = VersionDef::new(
+            Version::new(1, 0, 0),
+            "worker:1".into(),
+            spec(vec![generated("TOKEN")]),
+        );
+        let two = VersionDef::new(
+            Version::new(2, 0, 0),
+            "worker:2".into(),
+            spec(vec![generated("TOKEN"), generated("PEPPER")]),
+        );
+        app.registry_add(ServiceDef {
+            name: "worker".into(),
+            display_name: None,
+            description: None,
+            category: Category::App,
+            tags: vec![],
+            owner: None,
+            homepage: None,
+            icon: None,
+            versions: vec![one, two],
+        })
+        .await
+        .unwrap();
+        app.services_add(wl, vec![req("worker", "1", Category::App, &[])])
+            .await
+            .unwrap();
+        let stored = |s: &crate::MemorySecretStore| -> BTreeMap<String, String> {
+            serde_json::from_str(&s.get(key).unwrap().unwrap_or_else(|| "{}".into())).unwrap()
+        };
+        assert!(stored(&secrets).contains_key("TOKEN"));
+
+        // Unsetting a generated secret leaves it unset: it is not rotated behind your back.
+        let svc = app
+            .service_set_env(wl, "worker", BTreeMap::new(), &["TOKEN".into()])
+            .await
+            .unwrap();
+        assert!(svc.secret_env.is_empty());
+        assert!(!stored(&secrets).contains_key("TOKEN"));
+
+        // A group move alone generates nothing either.
+        let edited = app
+            .service_edit(
+                wl,
+                "worker",
+                ServiceEdit {
+                    group: Some(Category::Platform),
+                    ..ServiceEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(edited.service.secret_env.is_empty());
+
+        // Switching to a version generates what the service lacks, except what is unset.
+        let edited = app
+            .service_edit(
+                wl,
+                "worker",
+                ServiceEdit {
+                    constraint: Some("2".parse().unwrap()),
+                    ..ServiceEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(edited.service.version, Version::new(2, 0, 0));
+        assert_eq!(edited.service.secret_env, ["PEPPER", "TOKEN"]);
+        let s = stored(&secrets);
+        assert!(s.contains_key("PEPPER") && s.contains_key("TOKEN"));
+    }
+
+    #[tokio::test]
     async fn registry_entries_in_use_cannot_be_removed() {
         let (_dir, app, _) = setup().await;
         app.services_add(
-            "wl-acme-dev-001",
+            "dev-wl-acme-00001",
             vec![req("redis", "latest", Category::Data, &[])],
         )
         .await
         .unwrap();
         match app.registry_remove("redis").await {
-            Err(AppError::InUse { by, .. }) => assert_eq!(by, ["wl-acme-dev-001/redis"]),
+            Err(AppError::InUse { by, .. }) => assert_eq!(by, ["dev-wl-acme-00001/redis"]),
             other => panic!("{other:?}"),
         }
         assert!(matches!(

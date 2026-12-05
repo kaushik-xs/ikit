@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT v.id AS \"id!\", v.checksum, v.body, v.source, v.saved_by,\n                      v.saved_at AS \"saved_at: DateTime<Utc>\"\n               FROM script_versions v JOIN scripts s ON s.id = v.script_id\n               WHERE s.name = ? ORDER BY v.id DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "checksum",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "body",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "source",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "saved_by",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "saved_at: DateTime<Utc>",
+        "ordinal": 5,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "e3550df4659fbff59925f0986f4705b8f5f94cc618275ca4baf9cc2da84c4005"
+}

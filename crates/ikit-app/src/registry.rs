@@ -6,7 +6,8 @@ use semver::Version;
 
 use crate::{App, AppError, Result};
 
-/// Built-in services imported by `ikit init`.
+/// Built-in services with full specs (healthchecks, volumes, env), offered to add to an
+/// org's registry with `ikit registry builtin add`. A new org's registry starts empty.
 pub(crate) const SEEDS: &str = include_str!("../seeds/registry.yaml");
 
 pub(crate) fn seeds() -> RegistryFile {
@@ -233,6 +234,38 @@ impl App {
             .await?)
     }
 
+    /// The built-in services that can be added with [`App::registry_add_builtins`].
+    pub fn registry_builtins(&self) -> Vec<ServiceDef> {
+        seeds().services
+    }
+
+    /// Adds built-in services (and any of their versions missing) to the registry, by name.
+    /// Services already there keep what was edited.
+    pub async fn registry_add_builtins(&self, names: &[String]) -> Result<ImportReport> {
+        let all = seeds().services;
+        let mut picked = Vec::new();
+        for n in names {
+            match all.iter().find(|s| &s.name == n) {
+                Some(s) if !picked.iter().any(|p: &ServiceDef| &p.name == n) => {
+                    picked.push(s.clone())
+                }
+                Some(_) => {}
+                None => {
+                    let known: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
+                    return Err(AppError::Invalid(format!(
+                        "no built-in service `{n}`: the built-ins are {}",
+                        known.join(", ")
+                    )));
+                }
+            }
+        }
+        Ok(self
+            .store
+            .registry()
+            .import(&picked, ImportMode::InsertMissing, Source::Seed)
+            .await?)
+    }
+
     pub async fn registry_export(&self) -> Result<RegistryFile> {
         let entries = self.store.registry().list().await?;
         Ok(RegistryFile {
@@ -243,6 +276,11 @@ impl App {
     /// Workload services using the registry service `name`.
     pub async fn registry_usage(&self, name: &str) -> Result<Vec<Usage>> {
         Ok(self.store.registry().usage(name).await?)
+    }
+
+    /// Workload services using any registry service.
+    pub async fn registry_usage_all(&self) -> Result<Vec<Usage>> {
+        Ok(self.store.registry().usage_all().await?)
     }
 
     /// Services of every workload (or of `workload`) behind the registry's versions, or on
@@ -326,29 +364,39 @@ mod tests {
     use crate::testing::app;
 
     #[tokio::test]
-    async fn init_seeds_the_registry() {
-        let (_dir, app, _) = app().await;
-        let data = app
-            .registry_list(&RegistryFilter {
-                category: Some(Category::Data),
-                tag: None,
-            })
-            .await
-            .unwrap();
-        let names: Vec<&str> = data.iter().map(|e| e.service.name.as_str()).collect();
-        assert_eq!(names, ["mysql", "postgres", "redis"]);
-        assert!(data.iter().all(|e| e.service.source == Source::Seed));
+    async fn builtins_are_added_only_when_asked() {
+        let (_dir, app, _) = crate::testing::bare_app().await;
+        let all = RegistryFilter {
+            category: None,
+            tag: None,
+        };
+        assert!(app.registry_list(&all).await.unwrap().is_empty());
 
-        let (_, v) = app
-            .registry_resolve("postgres", &"16".parse().unwrap())
+        let added = app
+            .registry_add_builtins(&["valkey".into(), "postgres".into(), "valkey".into()])
             .await
             .unwrap();
-        assert_eq!(v.version, Version::new(16, 6, 0));
-        assert!(
-            app.registry_resolve("postgres", &"^99".parse().unwrap())
-                .await
-                .is_err()
-        );
+        assert_eq!(added.services_added, ["valkey", "postgres"]);
+        let data = app.registry_list(&all).await.unwrap();
+        let names: Vec<&str> = data.iter().map(|e| e.service.name.as_str()).collect();
+        assert_eq!(names, ["postgres", "valkey"]);
+        assert!(data.iter().all(|e| e.service.source == Source::Seed));
+        // The full spec comes with it.
+        let (_, v) = app
+            .registry_resolve("postgres", &"18".parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(v.version, Version::new(18, 4, 0));
+        assert!(v.spec.healthcheck.is_some() && !v.spec.volumes.is_empty());
+
+        // Again: nothing new.
+        let again = app.registry_add_builtins(&["valkey".into()]).await.unwrap();
+        assert!(again.services_added.is_empty() && again.versions_added.is_empty());
+        assert!(matches!(
+            app.registry_add_builtins(&["nope".into()]).await,
+            Err(AppError::Invalid(_))
+        ));
+        assert_eq!(app.registry_list(&all).await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -372,7 +420,7 @@ mod tests {
             .registry_show("postgres")
             .await
             .unwrap()
-            .version(&Version::new(17, 2, 0))
+            .version(&Version::new(18, 4, 0))
             .cloned();
         assert_eq!(Some(added.spec), newest_before.map(|v| v.spec));
     }
@@ -383,22 +431,23 @@ mod tests {
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let req = crate::ServiceRequest {
             name: None,
             registry: "postgres".into(),
             constraint: "16".parse().unwrap(),
             group: Category::Data,
             env: [("POSTGRES_PASSWORD".to_owned(), "x".to_owned())].into(),
+            backends: Vec::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         let o = &app.registry_outdated(None).await.unwrap()[0];
         assert_eq!(
             (o.current.to_string(), o.wanted.clone(), o.latest.clone()),
-            ("16.6.0".to_owned(), None, Some(Version::new(17, 2, 0))),
-            "16 allows nothing newer; 17.2 is the newest"
+            ("16.6.0".to_owned(), None, Some(Version::new(18, 4, 0))),
+            "16 allows nothing newer; 18.4 is the newest"
         );
 
         let add = |v| AddVersion {
@@ -413,7 +462,7 @@ mod tests {
             .await
             .unwrap();
         let o = &app
-            .registry_outdated(Some("wl-acme-dev-001"))
+            .registry_outdated(Some("dev-wl-acme-00001"))
             .await
             .unwrap()[0];
         assert_eq!(o.wanted, Some(Version::new(16, 7, 0)));

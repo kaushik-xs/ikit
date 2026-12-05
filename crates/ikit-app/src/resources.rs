@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ikit_core::resource::default_external_id;
+use ikit_core::resource::{default_external_id, resource_root};
 use ikit_core::{
     Backend, BackendOptions, Binding, Need, NeedOptions, ProfileKind, Resource, ResourceApi,
     ResourceOrigin, ResourceProvider, ResourceStatus, ServiceSpec, Workload,
@@ -80,6 +80,17 @@ pub struct ResourcePlan {
     pub api: ResourceApi,
     pub external_id: String,
     /// `None` when no backend is bound, which blocks the apply.
+    pub backend: Option<String>,
+    /// The existing resource this one takes the place of, which apply leaves in place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Replaced>,
+}
+
+/// A resource put on another backend: the one left behind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Replaced {
+    pub api: ResourceApi,
+    pub external_id: String,
     pub backend: Option<String>,
 }
 
@@ -194,8 +205,33 @@ fn known_outputs(api: ResourceApi, name: &str) -> BTreeMap<String, String> {
             ("url".to_owned(), format!("s3://{name}")),
             ("arn".to_owned(), format!("arn:aws:s3:::{name}")),
         ]),
-        ResourceApi::Sqs => BTreeMap::new(),
+        ResourceApi::Sqs | ResourceApi::Amqp => BTreeMap::new(),
     }
+}
+
+/// [`default_external_id`], made different from every name in `taken` with an extra random
+/// tail when needed (SQS and AMQP names have none of their own).
+fn distinct_external_id(
+    api: ResourceApi,
+    root: &str,
+    service: &str,
+    resource: &str,
+    taken: &[&str],
+) -> String {
+    let mut id = default_external_id(api, root, service, resource, &random_suffix());
+    let max = match api {
+        ResourceApi::S3 => 63,
+        ResourceApi::Sqs | ResourceApi::Amqp => 80 - "-dlq".len(),
+    };
+    while taken.contains(&id.as_str()) {
+        let tail = format!("-{}", random_suffix());
+        let mut cut: String = id.chars().take(max - tail.len()).collect();
+        while cut.ends_with('-') {
+            cut.pop();
+        }
+        id = format!("{cut}{tail}");
+    }
+    id
 }
 
 /// A lowercase, digits-only suffix for bucket names, which are global.
@@ -225,6 +261,45 @@ fn owner<'a>(
     }
 }
 
+type Specs = [(String, String, semver::Version, ServiceSpec)];
+
+/// The need `service` (an instance) declares as `name`.
+fn need_of<'a>(specs: &'a Specs, service: &str, name: &str) -> Option<&'a Need> {
+    specs
+        .iter()
+        .find(|(n, ..)| n == service)
+        .and_then(|(.., spec)| spec.needs.iter().find(|n| n.name == name))
+}
+
+/// The APIs a recorded resource may be on: its need's, or just its own if the need is gone.
+fn row_apis(specs: &Specs, r: &Resource) -> Vec<ResourceApi> {
+    need_of(specs, &r.service, &r.name)
+        .map(Need::apis)
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| vec![r.api])
+}
+
+/// The env's default for a need: its binding for the first of `apis` the env binds.
+fn default_binding(
+    bindings: &[Binding],
+    env: &str,
+    apis: &[ResourceApi],
+) -> Option<(ResourceApi, String)> {
+    apis.iter().find_map(|api| {
+        bindings
+            .iter()
+            .find(|b| b.env == env && b.api == *api)
+            .map(|b| (*api, b.backend.clone()))
+    })
+}
+
+/// A backend chosen for one need of a service being added: `--backend <need>=<backend>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeedBackend {
+    pub need: String,
+    pub backend: String,
+}
+
 impl App {
     // ---- backends and bindings ----
 
@@ -241,6 +316,12 @@ impl App {
         {
             return Err(AppError::Invalid(format!(
                 "endpoint `{endpoint}` must start with http:// or https://"
+            )));
+        }
+        if req.provider == ResourceProvider::Aws && req.api == ResourceApi::Amqp {
+            return Err(AppError::Invalid(format!(
+                "backend `{}`: the aws provider speaks s3 and sqs; amqp (RabbitMQ) needs a provider ikit doesn't have yet",
+                req.name
             )));
         }
         if req.options.per_service_keys {
@@ -372,14 +453,19 @@ impl App {
         Ok(())
     }
 
-    /// The backend bound to `api` for `env`, if any.
-    async fn bound_backend(&self, env: &str, api: ResourceApi) -> Result<Option<String>> {
-        Ok(self
-            .resource_bindings()
-            .await?
-            .into_iter()
-            .find(|b| b.env == env && b.api == api)
-            .map(|b| b.backend))
+    /// The API and backend a resource is (or will be) on: the one chosen for it, else the
+    /// env's binding for the first of its need's APIs the env binds.
+    pub(crate) async fn backend_for(
+        &self,
+        wl: &Workload,
+        r: &Resource,
+        specs: &Specs,
+    ) -> Result<Option<(ResourceApi, String)>> {
+        if let Some(b) = &r.backend {
+            return Ok(Some((r.api, b.clone())));
+        }
+        let bindings = self.resource_bindings().await?;
+        Ok(default_binding(&bindings, &wl.env, &row_apis(specs, r)))
     }
 
     // ---- workload resources ----
@@ -390,25 +476,27 @@ impl App {
     pub(crate) async fn sync_resources(&self, wl: &Workload) -> Result<()> {
         let services = self.store.workloads().services(wl.id).await?;
         let specs = self.specs_for(&services).await?;
+        let bindings = self.resource_bindings().await?;
         let repo = self.store.resources();
         let rows = repo.list(Some(wl.id)).await?;
+        let root = resource_root(&wl.name, &self.config()?.prefix);
         let mut wanted = BTreeSet::new();
         for (service, _, _, spec) in &specs {
             for need in &spec.needs {
-                let Some(api) = need.api else { continue };
+                let apis = need.apis();
+                let Some(&first) = apis.first() else { continue };
                 wanted.insert((service.clone(), need.name.clone()));
+                // Until a backend is chosen, the API the env would put it on.
+                let api = default_binding(&bindings, &wl.env, &apis)
+                    .map(|(a, _)| a)
+                    .unwrap_or(first);
                 let row = rows
                     .iter()
-                    .find(|r| &r.service == service && r.name == need.name);
+                    .find(|r| r.is_current() && &r.service == service && r.name == need.name);
                 match row {
                     None => {
-                        let external_id = default_external_id(
-                            api,
-                            &wl.name,
-                            service,
-                            &need.name,
-                            &random_suffix(),
-                        );
+                        let external_id =
+                            default_external_id(api, &root, service, &need.name, &random_suffix());
                         repo.insert(
                             wl.id,
                             NewResource {
@@ -424,12 +512,24 @@ impl App {
                         )
                         .await?;
                     }
-                    Some(r) if r.api != api => {
+                    // A new version speaks other APIs: a resource not created yet follows.
+                    Some(r) if !need.speaks(r.api) && r.status == ResourceStatus::Pending => {
+                        let mut moved = r.clone();
+                        moved.api = api;
+                        moved.backend = None;
+                        moved.orphaned = false;
+                        repo.update(r.id, ResourceUpdate::from(&moved)).await?;
+                    }
+                    Some(r) if !need.speaks(r.api) => {
                         return Err(AppError::Invalid(format!(
-                            "resource {} is a {} resource, but `{service}` now needs a {api} one; \
-                             remove the old one with `ikit res rm {}` after removing the service",
+                            "resource {} is a {} resource, but `{service}` now needs {}; \
+                             put it on a {} backend with `ikit res bind {} <backend>`, which \
+                             replaces it, or remove the old one with `ikit res rm {}` after removing the service",
                             r.address(),
                             r.api,
+                            need.apis_label(),
+                            need.apis_label(),
+                            r.address(),
                             r.address()
                         )));
                     }
@@ -442,11 +542,13 @@ impl App {
                 }
             }
         }
+        // Rows replaced by another stay as they are until `res rm --replaced`.
         for r in rows
             .iter()
-            .filter(|r| !wanted.contains(&(r.service.clone(), r.name.clone())))
+            .filter(|r| r.is_current() && !wanted.contains(&(r.service.clone(), r.name.clone())))
         {
-            if r.status == ResourceStatus::Pending {
+            let replaced = rows.iter().any(|x| x.replaced_by == Some(r.id));
+            if r.status == ResourceStatus::Pending && !replaced {
                 repo.delete(r.id).await?;
             } else if !r.orphaned {
                 let mut orphan = r.clone();
@@ -469,24 +571,28 @@ impl App {
             let services = self.store.workloads().services(wl.id).await?;
             let specs = self.specs_for(&services).await?;
             for r in self.store.resources().list(Some(wl.id)).await? {
-                let used_by = specs
-                    .iter()
-                    .flat_map(|(name, _, _, spec)| {
-                        spec.needs
-                            .iter()
-                            .filter_map(Need::used)
-                            .filter(|(s, res)| {
-                                owner(&specs, s) == Some(r.service.as_str()) && *res == r.name
-                            })
-                            .map(move |_| name.clone())
-                    })
-                    .collect();
+                let used_by = if !r.is_current() {
+                    Vec::new()
+                } else {
+                    specs
+                        .iter()
+                        .flat_map(|(name, _, _, spec)| {
+                            spec.needs
+                                .iter()
+                                .filter_map(Need::used)
+                                .filter(|(s, res)| {
+                                    owner(&specs, s) == Some(r.service.as_str()) && *res == r.name
+                                })
+                                .map(move |_| name.clone())
+                        })
+                        .collect()
+                };
                 let bound_to = match &r.backend {
                     Some(_) => None,
-                    None => bindings
-                        .iter()
-                        .find(|b| b.env == wl.env && b.api == r.api)
-                        .map(|b| b.backend.clone()),
+                    None if !r.is_current() => None,
+                    None => {
+                        default_binding(&bindings, &wl.env, &row_apis(&specs, &r)).map(|(_, b)| b)
+                    }
                 };
                 out.push(ResourceInfo {
                     resource: r,
@@ -503,39 +609,165 @@ impl App {
         self.resources_list(Some(workload))
             .await?
             .into_iter()
-            .find(|r| r.resource.service == service && r.resource.name == name)
+            .find(|r| {
+                r.resource.is_current() && r.resource.service == service && r.resource.name == name
+            })
             .ok_or_else(|| AppError::NotFound(format!("resource `{address}` in {workload}")))
     }
 
-    /// Puts a resource that doesn't exist yet on `backend`, overriding the env's binding.
+    /// Puts a workload service's resource on `backend`, overriding the env's binding. The
+    /// backend must speak one of the APIs the need lists. A resource not created yet just
+    /// moves. One that exists is replaced: the next apply creates a new one on `backend` and
+    /// leaves the old one, orphaned, for `ikit res rm --replaced`; nothing is copied. Going
+    /// back to a backend a replaced one is still on makes that one current again.
     pub async fn resource_bind(
         &self,
         workload: &str,
         address: &str,
         backend: &str,
     ) -> Result<Resource> {
-        let info = self.resource_show(workload, address).await?;
-        let mut r = info.resource;
-        if r.status != ResourceStatus::Pending {
-            return Err(AppError::Invalid(format!(
-                "{address} already exists on {}; it stays there",
-                r.backend.as_deref().unwrap_or("its backend")
-            )));
-        }
+        let wl = self.workload_get(workload).await?;
+        let r = self.resource_show(workload, address).await?.resource;
         let b = self.resource_backend_show(backend).await?;
-        if b.api != r.api {
+        let services = self.store.workloads().services(wl.id).await?;
+        let specs = self.specs_for(&services).await?;
+        let apis = row_apis(&specs, &r);
+        if !apis.contains(&b.api) {
             return Err(AppError::Invalid(format!(
-                "backend `{backend}` provides {}, but {address} needs {}",
-                b.api, r.api
+                "backend `{backend}` provides {}, but {address} speaks {}",
+                b.api,
+                apis.iter()
+                    .map(|a| a.as_str())
+                    .collect::<Vec<_>>()
+                    .join("|")
             )));
         }
-        r.backend = Some(b.name);
-        self.store
-            .resources()
-            .update(r.id, ResourceUpdate::from(&r))
-            .await?;
+        let repo = self.store.resources();
+        let rows = repo.list(Some(wl.id)).await?;
+        // Earlier rows of this address: ones it replaced, still recorded.
+        let others: Vec<&Resource> = rows
+            .iter()
+            .filter(|x| x.id != r.id && x.service == r.service && x.name == r.name)
+            .collect();
+        let taken: Vec<&str> = others.iter().map(|x| x.external_id.as_str()).collect();
+        let root = resource_root(&wl.name, &self.config()?.prefix);
+        let earlier = others
+            .iter()
+            .find(|x| x.backend.as_deref() == Some(backend))
+            .map(|x| x.id);
+        let out_id = match earlier {
+            // Back to a backend it was on: that one is current again and nothing is created.
+            // A pending row in between was never created, so it just goes.
+            Some(id) => {
+                repo.make_current(id).await?;
+                if r.status == ResourceStatus::Pending {
+                    repo.delete(r.id).await?;
+                }
+                id
+            }
+            None if r.status == ResourceStatus::Pending => {
+                let mut r = r;
+                if r.api != b.api || taken.contains(&r.external_id.as_str()) {
+                    r.api = b.api;
+                    r.external_id = distinct_external_id(b.api, &root, &r.service, &r.name, &taken);
+                }
+                r.backend = Some(b.name);
+                repo.update(r.id, ResourceUpdate::from(&r)).await?;
+                r.id
+            }
+            None if r.backend.as_deref() == Some(backend) => {
+                return Err(AppError::Invalid(format!(
+                    "{address} is already on {backend}"
+                )));
+            }
+            None => {
+                // Never the name of one it replaces: `res rm --replaced` deletes those by name,
+                // and two backends may be one account (SQS names have no random suffix).
+                let mut taken = taken.clone();
+                taken.push(&r.external_id);
+                let external_id = distinct_external_id(b.api, &root, &r.service, &r.name, &taken);
+                repo.insert_replacing(
+                    wl.id,
+                    NewResource {
+                        service: &r.service,
+                        name: &r.name,
+                        api: b.api,
+                        backend: Some(&b.name),
+                        external_id: &external_id,
+                        outputs: &BTreeMap::new(),
+                        origin: ResourceOrigin::Created,
+                        status: ResourceStatus::Pending,
+                    },
+                )
+                .await?
+                .id
+            }
+        };
+        let out = repo
+            .list(Some(wl.id))
+            .await?
+            .into_iter()
+            .find(|x| x.id == out_id)
+            .ok_or_else(|| AppError::NotFound(format!("resource `{address}` in {workload}")))?;
         self.write_spec(workload).await?;
-        Ok(r)
+        Ok(out)
+    }
+
+    /// Checks `--backend` choices for a service about to be added with `spec`: each names a
+    /// need of its own and a backend speaking one of its APIs.
+    pub(crate) async fn check_need_backends(
+        &self,
+        service: &str,
+        spec: &ServiceSpec,
+        choices: &[NeedBackend],
+    ) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        for c in choices {
+            if !seen.insert(&c.need) {
+                return Err(AppError::Invalid(format!(
+                    "{service}.{} has two backends; give one",
+                    c.need
+                )));
+            }
+            let need = spec
+                .needs
+                .iter()
+                .find(|n| n.name == c.need)
+                .ok_or_else(|| {
+                    let names: Vec<&str> = spec
+                        .needs
+                        .iter()
+                        .filter(|n| n.uses.is_none())
+                        .map(|n| n.name.as_str())
+                        .collect();
+                    AppError::Invalid(format!(
+                        "`{service}` has no resource `{}` (its own: {})",
+                        c.need,
+                        if names.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            names.join(", ")
+                        }
+                    ))
+                })?;
+            if let Some(u) = &need.uses {
+                return Err(AppError::Invalid(format!(
+                    "{service}.{} uses {u}, so it is on whatever backend {u} is on",
+                    c.need
+                )));
+            }
+            let b = self.resource_backend_show(&c.backend).await?;
+            if !need.speaks(b.api) {
+                return Err(AppError::Invalid(format!(
+                    "backend `{}` provides {}, but {service}.{} speaks {}",
+                    b.name,
+                    b.api,
+                    c.need,
+                    need.apis_label()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Records an existing bucket or queue as the resource, instead of creating one. `id` is
@@ -559,6 +791,8 @@ impl App {
             Some(b) => self.resource_backend_show(b).await?,
             None => return Err(self.unbound(&wl, &r)),
         };
+        // An unbound need that speaks several APIs takes the one its backend speaks.
+        r.api = backend.api;
         let driver = self.resource_driver(&backend).await?;
         let (name, outputs) = driver.inspect(r.api, id).await?.ok_or_else(|| {
             AppError::NotFound(format!("{} `{id}` on backend {}", r.kind(), backend.name))
@@ -584,23 +818,61 @@ impl App {
 
     /// Removes a resource no service needs any more. One ikit created is deleted at its
     /// backend (a bucket must be empty) unless `keep`; an adopted one is only forgotten.
-    /// Returns whether it was deleted at the backend.
-    pub async fn resource_remove(&self, workload: &str, address: &str, keep: bool) -> Result<bool> {
-        let r = self.resource_show(workload, address).await?.resource;
-        if !r.orphaned {
-            return Err(AppError::InUse {
-                what: format!("resource {address}"),
-                by: vec![format!(
-                    "service `{}` (remove it first with `ikit svc rm {}`)",
-                    r.service, r.service
-                )],
-            });
-        }
-        let deleted = self.forget_resource(&r, keep).await?;
-        // The service's last resource gone: its IAM user has nothing left to reach.
+    /// With `replaced`, removes instead the resources `<service>.<name>` replaced when it was
+    /// put on another backend. Returns how many were deleted at their backend.
+    pub async fn resource_remove(
+        &self,
+        workload: &str,
+        address: &str,
+        keep: bool,
+        replaced: bool,
+    ) -> Result<usize> {
         let wl = self.workload_get(workload).await?;
-        self.forget_service_identities(&wl, &r.service, keep)
-            .await?;
+        let (service, name) = parse_address(address)?;
+        let rows = self.store.resources().list(Some(wl.id)).await?;
+        let targets: Vec<&Resource> = if replaced {
+            let old: Vec<&Resource> = rows
+                .iter()
+                .filter(|r| !r.is_current() && r.service == service && r.name == name)
+                .collect();
+            if old.is_empty() {
+                return Err(AppError::NotFound(format!(
+                    "resources {address} replaced in {workload}"
+                )));
+            }
+            old
+        } else {
+            let r = rows
+                .iter()
+                .find(|r| r.is_current() && r.service == service && r.name == name)
+                .ok_or_else(|| AppError::NotFound(format!("resource `{address}` in {workload}")))?;
+            if !r.orphaned {
+                return Err(AppError::InUse {
+                    what: format!("resource {address}"),
+                    by: vec![format!(
+                        "service `{}` (remove it first with `ikit svc rm {}`)",
+                        r.service, r.service
+                    )],
+                });
+            }
+            if rows.iter().any(|x| x.replaced_by == Some(r.id)) {
+                return Err(AppError::InUse {
+                    what: format!("resource {address}"),
+                    by: vec![format!(
+                        "the resources it replaced (remove them first with `ikit res rm {address} --replaced`)"
+                    )],
+                });
+            }
+            vec![r]
+        };
+        let mut deleted = 0;
+        for r in targets {
+            deleted += usize::from(self.forget_resource(r, keep).await?);
+        }
+        if !replaced {
+            // The service's last resource gone: its IAM user has nothing left to reach.
+            self.forget_service_identities(&wl, service, keep).await?;
+        }
         self.write_spec(workload).await?;
         Ok(deleted)
     }
@@ -637,7 +909,10 @@ impl App {
 
     /// Deletes (or, with `keep`, just forgets) every resource of `wl`.
     pub(crate) async fn forget_resources(&self, wl: &Workload, keep: bool) -> Result<()> {
-        for r in self.store.resources().list(Some(wl.id)).await? {
+        // Replaced ones first: the ones that replaced them can't go while they point there.
+        let mut rows = self.store.resources().list(Some(wl.id)).await?;
+        rows.sort_by_key(Resource::is_current);
+        for r in rows {
             self.forget_resource(&r, keep).await?;
         }
         Ok(())
@@ -661,24 +936,35 @@ impl App {
         &self,
         wl: &Workload,
     ) -> Result<(Vec<ResourcePlan>, Vec<String>)> {
+        let services = self.store.workloads().services(wl.id).await?;
+        let specs = self.specs_for(&services).await?;
+        let rows = self.store.resources().list(Some(wl.id)).await?;
         let mut plans = Vec::new();
         let mut blockers = Vec::new();
-        for r in self.store.resources().list(Some(wl.id)).await? {
+        for r in &rows {
             if r.status != ResourceStatus::Pending || r.orphaned {
                 continue;
             }
-            let backend = match &r.backend {
-                Some(b) => Some(b.clone()),
-                None => self.bound_backend(&wl.env, r.api).await?,
-            };
-            if backend.is_none() {
-                blockers.push(self.unbound(wl, &r).to_string());
+            let chosen = self.backend_for(wl, r, &specs).await?;
+            if chosen.is_none() {
+                blockers.push(self.unbound(wl, r).to_string());
             }
+            // The newest one it replaced that still exists.
+            let replaces = rows
+                .iter()
+                .filter(|x| x.replaced_by == Some(r.id) && x.status == ResourceStatus::Ready)
+                .max_by_key(|x| x.updated_at)
+                .map(|x| Replaced {
+                    api: x.api,
+                    external_id: x.external_id.clone(),
+                    backend: x.backend.clone(),
+                });
             plans.push(ResourcePlan {
                 resource: r.address(),
-                api: r.api,
+                api: chosen.as_ref().map_or(r.api, |(a, _)| *a),
                 external_id: r.external_id.clone(),
-                backend,
+                backend: chosen.map(|(_, b)| b),
+                replaces,
             });
         }
         Ok((plans, blockers))
@@ -698,13 +984,11 @@ impl App {
                 continue;
             }
             let before = (r.outputs.clone(), r.backend.clone());
-            let backend = match &r.backend {
-                Some(b) => b.clone(),
-                None => self
-                    .bound_backend(&wl.env, r.api)
-                    .await?
-                    .ok_or_else(|| self.unbound(wl, &r))?,
-            };
+            let (api, backend) = self
+                .backend_for(wl, &r, &specs)
+                .await?
+                .ok_or_else(|| self.unbound(wl, &r))?;
+            r.api = api;
             let backend = match self.resource_backend_show(&backend).await {
                 Ok(b) => b,
                 Err(e) if recheck => {
@@ -713,10 +997,7 @@ impl App {
                 }
                 Err(e) => return Err(e),
             };
-            let options = specs
-                .iter()
-                .find(|(n, ..)| *n == r.service)
-                .and_then(|(.., spec)| spec.needs.iter().find(|n| n.name == r.name))
+            let options = need_of(&specs, &r.service, &r.name)
                 .map(|n| n.options.clone())
                 .unwrap_or_default();
             let tags = BTreeMap::from([
@@ -781,12 +1062,13 @@ impl App {
         // Resources on backends with per-service keys, by owner: the provisioning profile.
         let mut per_service: BTreeMap<(String, String), String> = BTreeMap::new();
         for r in rows.iter().filter(|r| !r.orphaned) {
-            let backend = match &r.backend {
-                Some(b) => Some(b.clone()),
-                None => self.bound_backend(&wl.env, r.api).await?,
-            };
-            let mut fields = BTreeMap::from([("name".to_owned(), r.external_id.clone())]);
-            match backend {
+            let chosen = self.backend_for(wl, r, &specs).await?;
+            let api = chosen.as_ref().map_or(r.api, |(a, _)| *a);
+            let mut fields = BTreeMap::from([
+                ("api".to_owned(), api.as_str().to_owned()),
+                ("name".to_owned(), r.external_id.clone()),
+            ]);
+            match chosen.map(|(_, b)| b) {
                 Some(b) => {
                     let backend = self.resource_backend_show(&b).await?;
                     if !access.contains_key(&b) {
@@ -818,24 +1100,33 @@ impl App {
                         fields.insert("access_key_id".to_owned(), k.access_key_id.clone());
                         fields.insert("secret_access_key".to_owned(), k.secret_access_key.clone());
                     }
-                    fields.extend(known_outputs(r.api, &r.external_id));
+                    fields.extend(known_outputs(api, &r.external_id));
                     if r.status == ResourceStatus::Ready {
                         fields.extend(r.outputs.clone());
-                    } else if r.api == ResourceApi::Sqs {
-                        for f in ["url", "arn", "dlq_url"] {
-                            fields.insert(f.to_owned(), PENDING_VALUE.to_owned());
+                    } else {
+                        let later: &[&str] = match api {
+                            ResourceApi::Sqs => &["url", "arn", "dlq_url"],
+                            ResourceApi::Amqp => &["url", "vhost"],
+                            ResourceApi::S3 => &[],
+                        };
+                        for f in later {
+                            fields.insert((*f).to_owned(), PENDING_VALUE.to_owned());
                         }
                     }
                 }
                 None => {
-                    for (f, _) in r.api.fields().iter().filter(|(f, _)| *f != "name") {
+                    for (f, _) in api
+                        .fields()
+                        .iter()
+                        .filter(|(f, _)| !["api", "name"].contains(f))
+                    {
                         fields.insert((*f).to_owned(), UNBOUND_VALUE.to_owned());
                     }
                 }
             }
             own.insert(
                 (r.service.clone(), r.name.clone()),
-                ResourceValues { api: r.api, fields },
+                ResourceValues { api, fields },
             );
         }
         let mut out: BTreeMap<String, BTreeMap<String, ResourceValues>> = BTreeMap::new();
@@ -996,6 +1287,9 @@ pub(crate) mod tests {
                 return Err(AppError::Invalid(format!("cannot create {}", want.name)));
             }
             let mut outputs = BTreeMap::new();
+            if want.api == ResourceApi::Amqp {
+                outputs.insert("vhost".into(), "test".into());
+            }
             if want.api == ResourceApi::Sqs {
                 outputs.insert("url".into(), format!("https://sqs.test/1/{}", want.name));
                 outputs.insert("arn".into(), format!("arn:aws:sqs:test:1:{}", want.name));

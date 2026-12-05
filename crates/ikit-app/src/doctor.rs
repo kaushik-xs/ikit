@@ -396,6 +396,7 @@ mod tests {
             env: Default::default(),
             secret_env: vec![],
             publish: vec![],
+            hardening: Default::default(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -439,10 +440,11 @@ mod tests {
             host: 10003,
             container: 8080,
             udp: false,
+            auto: false,
         }];
         (
-            wl("wl-o-dev-002", vec![service("launchpad", Category::App)]),
-            wl("wl-o-dev-001", vec![gw]),
+            wl("dev-wl-o-00002", vec![service("launchpad", Category::App)]),
+            wl("dev-wl-o-00001", vec![gw]),
         )
     }
 
@@ -455,7 +457,7 @@ mod tests {
             .insert("GW".into(), "http://172.17.0.1:10003/x".into());
         assert_eq!(
             platform_of(&app, std::slice::from_ref(&pf)).map(|p| p.workload.name.as_str()),
-            Some("wl-o-dev-001")
+            Some("dev-wl-o-00001")
         );
         // Not on another machine, where the address means something else.
         app.workload.target = "other".into();
@@ -466,7 +468,7 @@ mod tests {
     fn a_failed_app_without_a_platform_is_connected_not_just_redeployed() {
         let (mut app, pf) = pair();
         app.workload.status = WorkloadStatus::Failed;
-        app.last_error = Some("hook `seed` (script:seed-app) failed: param GW_URL: `service.launchpad.env.GW_URL` has no value in wl-o-dev-002".into());
+        app.last_error = Some("hook `seed` (script:seed-app) failed: param GW_URL: `service.launchpad.env.GW_URL` has no value in dev-wl-o-00002".into());
         let p = problems("o", &[app.clone(), pf]);
         assert_eq!(p.len(), 1);
         assert_eq!(
@@ -475,7 +477,7 @@ mod tests {
         );
         assert_eq!(
             p[0].fix_args,
-            ["--org", "o", "env", "connect", "wl-o-dev-002"]
+            ["--org", "o", "env", "connect", "dev-wl-o-00002"]
         );
         assert_eq!(problems("o", &[app])[0].fix, "deploy again");
     }

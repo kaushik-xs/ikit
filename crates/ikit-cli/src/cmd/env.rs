@@ -23,6 +23,14 @@ use crate::output::{Output, print_json, table};
 
 #[derive(Debug, Subcommand)]
 pub enum EnvCmd {
+    /// Show each env's hardening profile, or set one: off, baseline (no-new-privileges, a
+    /// pids limit, log rotation), restricted (also every capability dropped, a read-only
+    /// root, memory and CPU limits) or custom (config.yaml `hardening.custom`). Services
+    /// change on their next apply; `ikit plan` shows each field.
+    Hardening {
+        env: Option<String>,
+        profile: Option<ikit_core::hardening::Profile>,
+    },
     /// List environments: each app with its platform, state and address, and launches that
     /// didn't finish.
     #[command(alias = "ls")]
@@ -175,6 +183,7 @@ impl Ikit {
 pub async fn run(ctx: &Ctx, cmd: EnvCmd) -> anyhow::Result<()> {
     match cmd {
         EnvCmd::List => list(ctx).await,
+        EnvCmd::Hardening { env, profile } => hardening(ctx, env, profile).await,
         EnvCmd::Check(args) => check_cmd(ctx, args).await,
         EnvCmd::New(args) => new(ctx, args).await,
         EnvCmd::Connect {
@@ -186,6 +195,59 @@ pub async fn run(ctx: &Ctx, cmd: EnvCmd) -> anyhow::Result<()> {
         EnvCmd::Retry { name, yes } => retry(ctx, &name, yes).await,
         EnvCmd::Undo { name, yes } => undo(ctx, &name, yes).await,
     }
+}
+
+async fn hardening(
+    ctx: &Ctx,
+    env: Option<String>,
+    profile: Option<ikit_core::hardening::Profile>,
+) -> anyhow::Result<()> {
+    let app = ctx.app().await?;
+    if let (Some(env), Some(p)) = (&env, profile) {
+        app.hardening_set_profile(env, p)?;
+        println!("`{env}` now uses the {p} profile. Run `ikit plan` on its workloads to review.");
+        return Ok(());
+    }
+    let config = app.config()?;
+    let envs: Vec<&String> = config
+        .envs
+        .iter()
+        .filter(|e| env.as_ref().is_none_or(|x| x == *e))
+        .collect();
+    if ctx.output == Output::Json {
+        let rows: Vec<serde_json::Value> = envs
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "env": e,
+                    "profile": config.hardening.profile(e),
+                    "locked": config.hardening.locked.contains(e),
+                    "settings": config.hardening.for_env(e),
+                })
+            })
+            .collect();
+        return print_json(&rows);
+    }
+    let rows: Vec<(String, String)> = envs
+        .iter()
+        .map(|e| {
+            let locked = if config.hardening.locked.contains(e) {
+                " (locked)"
+            } else {
+                ""
+            };
+            (
+                (*e).clone(),
+                format!("{}{locked}", config.hardening.profile(e)),
+            )
+        })
+        .collect();
+    let mut t = table(&["ENV", "PROFILE"]);
+    for (e, p) in rows {
+        t.add_row(vec![e, p]);
+    }
+    println!("{t}");
+    Ok(())
 }
 
 fn org_of(ctx: &Ctx) -> anyhow::Result<String> {
@@ -938,7 +1000,14 @@ async fn undo(ctx: &Ctx, name: &str, yes: bool) -> anyhow::Result<()> {
 
 /// One line per environment.
 fn rows(all: &[WorkloadHealth], journals: &[Journal]) -> Vec<Value> {
-    let num = |w: &WorkloadHealth| w.workload.name.rsplit('-').next().unwrap_or("").to_owned();
+    // The number of a generated name in its env; another name is shown whole.
+    let num = |w: &WorkloadHealth| {
+        let (name, env) = (&w.workload.name, &w.workload.env);
+        match name.parse::<ikit_core::WorkloadName>() {
+            Ok(n) if &n.env == env => name.rsplit('-').next().unwrap_or(name).to_owned(),
+            _ => name.clone(),
+        }
+    };
     let mut used = Vec::new();
     let mut out = Vec::new();
     let launch = |names: &[&str]| {
@@ -1139,12 +1208,7 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/regere");
         let r = read_recipe(&dir).unwrap();
         let offered = recipe_services(&dir);
-        // redis is seeded into every org.
-        let missing: Vec<_> = r
-            .services
-            .iter()
-            .filter(|s| *s != "redis" && !offered.contains(s))
-            .collect();
+        let missing: Vec<_> = r.services.iter().filter(|s| !offered.contains(s)).collect();
         assert!(missing.is_empty(), "{missing:?}");
         for s in &r.scripts {
             assert!(dir.join("scripts").join(format!("{s}.sh")).is_file(), "{s}");

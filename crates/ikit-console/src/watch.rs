@@ -70,6 +70,10 @@ impl Container {
 pub struct Service {
     pub name: String,
     pub group: String,
+    /// Host ports it publishes on every interface.
+    pub exposed: Vec<u64>,
+    /// No user of its own (profiles never set one), so it runs as the image's, root.
+    pub root: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -93,14 +97,35 @@ pub struct Workload {
     pub runs: Vec<Json>,
 }
 
+/// The number of a workload in `env` with a generated name: `<env>-<prefix>-<nnnnn>`, or
+/// `<prefix>-<env>-<nnn>` from before (and named ones of those forms); others have none.
+pub(crate) fn wl_number<'a>(name: &'a str, env: &str) -> Option<&'a str> {
+    let (rest, n) = name.rsplit_once('-')?;
+    if !n.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let current = n.len() >= 5
+        && rest
+            .strip_prefix(env)
+            .is_some_and(|p| p.len() > 1 && p.starts_with('-'));
+    let legacy = (3..5).contains(&n.len()) && rest.rsplit_once('-').is_some_and(|(_, e)| e == env);
+    (current || legacy).then_some(n)
+}
+
 impl Workload {
+    /// `<env>-<number>`, or the whole name if it isn't a generated one.
     pub fn short(&self) -> String {
-        let parts: Vec<&str> = self.name.rsplitn(3, '-').collect();
-        if parts.len() == 3 {
-            format!("{}-{}", parts[1], parts[0])
-        } else {
-            self.name.clone()
+        match wl_number(&self.name, &self.env) {
+            Some(n) => format!("{}-{n}", self.env),
+            None => self.name.clone(),
         }
+    }
+
+    /// The number, or the whole name if it isn't a generated one.
+    pub fn number(&self) -> String {
+        wl_number(&self.name, &self.env)
+            .unwrap_or(&self.name)
+            .to_string()
     }
     pub fn href(&self) -> String {
         format!("/workloads/{}?org={}", self.name, self.org)
@@ -176,6 +201,67 @@ struct Inner {
     ready: bool,
     docker_error: String,
     disk_free: u64,
+    /// Each database's newest backup, read every few minutes (`backup list` per workload).
+    backups: Vec<BackupAge>,
+    backups_at: Option<Instant>,
+}
+
+/// How old a database service's newest backup is.
+#[derive(Clone, Debug)]
+pub struct BackupAge {
+    pub org: String,
+    pub wl: String,
+    pub short: String,
+    pub service: String,
+    pub hours: i64,
+}
+
+/// How often backup ages are read again.
+const BACKUPS_EVERY: Duration = Duration::from_secs(600);
+
+/// Newest backup per database service of each deployed workload.
+async fn backup_ages(wls: &[Workload]) -> Vec<BackupAge> {
+    let now = chrono::Utc::now();
+    let mut out = Vec::new();
+    for w in wls.iter().filter(|w| w.status == "applied") {
+        let args = [
+            "--org",
+            w.org.as_str(),
+            "--wl",
+            w.name.as_str(),
+            "backup",
+            "list",
+        ];
+        let mut newest: BTreeMap<String, chrono::DateTime<chrono::Utc>> = BTreeMap::new();
+        for b in json_or(&args, json!([]))
+            .await
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let (Some(svc), Some(at)) = (b["service"].as_str(), b["created_at"].as_str()) else {
+                continue;
+            };
+            let Ok(at) = chrono::DateTime::parse_from_rfc3339(at) else {
+                continue;
+            };
+            let at = at.with_timezone(&chrono::Utc);
+            let e = newest.entry(svc.to_string()).or_insert(at);
+            if at > *e {
+                *e = at;
+            }
+        }
+        for (service, at) in newest {
+            out.push(BackupAge {
+                org: w.org.clone(),
+                wl: w.name.clone(),
+                short: w.short(),
+                service,
+                hours: (now - at).num_hours(),
+            });
+        }
+    }
+    out
 }
 
 #[derive(Clone)]
@@ -377,6 +463,18 @@ async fn read_workload(org: String, row: Json) -> Workload {
             .map(|s| Service {
                 name: st(&s["name"]),
                 group: st(&s["group"]),
+                exposed: s["publish"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| {
+                        ikit_core::Exposure::of(p["bind"].as_str()) == ikit_core::Exposure::All
+                    })
+                    .filter_map(|p| p["host"].as_u64())
+                    .collect(),
+                root: s["hardening"]["user"]
+                    .as_str()
+                    .is_none_or(|u| matches!(u.split(':').next(), Some("" | "0" | "root"))),
             })
             .collect(),
         gw_url: find("launchpad")
@@ -623,6 +721,18 @@ impl Watch {
             i.docker_error = docker_error;
             i.ready = true;
         }
+        let due = self
+            .inner
+            .lock()
+            .unwrap()
+            .backups_at
+            .is_none_or(|t| t.elapsed() > BACKUPS_EVERY);
+        if due {
+            let ages = backup_ages(&workloads).await;
+            let mut i = self.inner.lock().unwrap();
+            i.backups = ages;
+            i.backups_at = Some(Instant::now());
+        }
         if !watched {
             return;
         }
@@ -696,12 +806,31 @@ impl Watch {
 
     /// Everything that needs someone, worst first: one sentence, why, and what to do.
     pub fn problems(&self) -> Vec<Json> {
-        problems(
+        let mut out = problems(
             &self.workloads(),
             &self.targets(),
             self.samples().last().copied(),
             self.disk_free(),
-        )
+        );
+        let limit = crate::alerts::load().backup_hours as i64;
+        for b in self.backups().iter().filter(|b| b.hours >= limit) {
+            out.push(json!({
+                "id": format!("backup:{}/{}/{}", b.org, b.wl, b.service),
+                "dot": "a",
+                "title": format!("{}: {}'s newest backup is {} old.", b.short, b.service, age_text(b.hours)),
+                "detail": format!("Backups older than {limit} h count as stale (set on Alerts)."),
+                "show": format!("/manage/backups?org={}&wl={}", b.org, b.wl),
+                "org": b.org, "wl": b.wl, "svc": b.service,
+                "fix": "Back it up", "fixHref": format!("/manage/backups?org={}&wl={}", b.org, b.wl),
+                "action": "",
+            }));
+        }
+        out
+    }
+
+    /// Each database's newest backup (empty until first read).
+    pub fn backups(&self) -> Vec<BackupAge> {
+        self.inner.lock().unwrap().backups.clone()
     }
 
     /// The header's line.
@@ -710,11 +839,51 @@ impl Watch {
             return json!({ "text": "Looking…", "tone": "mut" });
         }
         let n = self.problems().len();
+        let exposed: usize = self
+            .workloads()
+            .iter()
+            .flat_map(|w| &w.services)
+            .map(|s| s.exposed.len())
+            .sum();
         match n {
+            // Nothing broken, but a port is open to every network: not "operational".
+            0 if exposed > 0 => json!({
+                "text": format!("{exposed} port{} open on every interface", if exposed == 1 { "" } else { "s" }),
+                "tone": "warn",
+            }),
             0 => json!({ "text": "All systems operational", "tone": "ok" }),
             1 => json!({ "text": "1 thing needs you", "tone": "warn" }),
             _ => json!({ "text": format!("{n} things need you"), "tone": "warn" }),
         }
+    }
+
+    /// The Home panel's security summary: ports on every interface and services as root.
+    pub fn security(&self) -> Json {
+        let wls = self.workloads();
+        let mut exposed = Vec::new();
+        let (mut root, mut total) = (0, 0);
+        for w in &wls {
+            for s in &w.services {
+                total += 1;
+                root += usize::from(s.root);
+                for p in &s.exposed {
+                    exposed.push(json!({
+                        "id": format!("{}/{}/{}/{p}", w.org, w.name, s.name),
+                        "title": format!("{} · {} listens on 0.0.0.0:{p} + [::]:{p}", w.name, s.name),
+                        "href": format!("/workloads/{}?org={}&openTab=network", w.name, w.org),
+                        "org": w.org, "wl": w.name, "key": format!("{}:{p}", s.name),
+                    }));
+                }
+            }
+        }
+        json!({
+            "exposed": exposed,
+            "exposedCount": exposed.len(),
+            "root": root,
+            "total": total,
+            "any": total > 0,
+            "rootHref": wls.first().map(|w| format!("/environments/security?org={}&env={}", w.org, w.env)).unwrap_or_default(),
+        })
     }
 
     pub fn overview(&self, jobs: &Jobs) -> Json {
@@ -783,8 +952,9 @@ impl Watch {
         let last = samples.last().copied();
         let ring = |v: Option<f64>, color: &str, label: &str| {
             let p = v.map(|v| v.round()).unwrap_or(0.0);
-            let color = if p >= 90.0 { "#ff5563" } else { color };
-            json!({ "label": label, "text": v.map(|_| format!("{p}%")).unwrap_or_else(|| "…".into()), "dash": format!("{:.1} 213.6", p * 2.136), "color": color, "track": format!("{color}33") })
+            // Monochrome; red only at 90 % and over.
+            let color = if p >= 90.0 { "var(--k-bad)" } else { color };
+            json!({ "label": label, "text": v.map(|_| format!("{p}%")).unwrap_or_else(|| "…".into()), "dash": format!("{:.1} 213.6", p * 2.136), "color": color, "track": "var(--k-line)" })
         };
         json!({
             "ready": self.ready(),
@@ -800,7 +970,8 @@ impl Watch {
                 { "icon": "layers", "label": "Deploys healthy", "value": format!("{fine} / {}", deployed.len()), "tone": tone(fine, deployed.len()) },
                 { "icon": "bell", "label": "Last problem", "value": last_bad, "tone": "" },
             ],
-            "rings": [ring(last.map(|s| s.cpu), "#22e06a", "CPU"), ring(last.map(|s| s.mem), "#1ea0ff", "Memory"), ring(last.map(|s| s.disk), "#8b5cf6", "Disk")],
+            "security": self.security(),
+            "rings": [ring(last.map(|s| s.cpu), "var(--k-fg)", "CPU"), ring(last.map(|s| s.mem), "var(--k-fg)", "Memory"), ring(last.map(|s| s.disk), "var(--k-fg)", "Disk")],
             "services": services,
             "events": events.into_iter().take(3).collect::<Vec<_>>(),
             "envs": environments(&wls, &reachable),
@@ -832,11 +1003,26 @@ pub fn platform_of<'a>(app: &Workload, all: &'a [Workload]) -> Option<&'a Worklo
         return None;
     }
     let host = at.split(['/', ':']).next().unwrap_or("");
+    // Under Docker Desktop the app reaches a platform on its own machine at
+    // host.docker.internal, which is the platform's loopback publish.
+    let loopback = host
+        .eq_ignore_ascii_case(crate::launch::DESKTOP_HOST)
+        .then(|| format!("127.0.0.1{}", &at[host.len()..]));
     all.iter().find(|p| {
         p.org == app.org
             && p.is_platform()
-            && (p.gw_at.iter().any(|g| g == at) || p.gw_hosts.iter().any(|h| h == host))
+            && (p.gw_at.iter().any(|g| g == at)
+                || p.gw_hosts.iter().any(|h| h == host)
+                || loopback
+                    .as_ref()
+                    .is_some_and(|l| p.target == app.target && p.gw_at.iter().any(|g| g == l)))
     })
+}
+
+/// Whether a platform's gateway publish (`bind:port`) is open to apps on its machine: on
+/// the Docker bridge, or on loopback (Docker Desktop, reached at host.docker.internal).
+pub fn open_to_same_host(gw_at: &str) -> bool {
+    gw_at.starts_with("172.17.") || gw_at.starts_with("127.0.0.1:")
 }
 
 /// A failed run's error in words, when it's one the console knows.
@@ -863,6 +1049,14 @@ fn plain(w: &Workload) -> (String, String) {
         ("The last run failed.".into(), String::new())
     } else {
         (first, String::new())
+    }
+}
+
+fn age_text(hours: i64) -> String {
+    if hours < 48 {
+        format!("{hours} h")
+    } else {
+        format!("{} days", hours / 24)
     }
 }
 
@@ -977,7 +1171,7 @@ fn events(wls: &[Workload], jobs: &Jobs) -> Vec<Json> {
 fn environments(wls: &[Workload], reachable: &dyn Fn(&Workload) -> bool) -> Vec<Json> {
     let mut used = Vec::new();
     let mut out = Vec::new();
-    let num = |w: &Workload| w.name.rsplit('-').next().unwrap_or("").to_string();
+    let num = Workload::number;
     let rank = |d: &str| match d {
         "b" => 3,
         "a" => 2,
@@ -1087,7 +1281,7 @@ fn topology(wls: &[Workload], reachable: &dyn Fn(&Workload) -> bool) -> Json {
             .push_str(&format!("M440 {y}H487V116H520"));
         let sub = match p {
             Some(p) if p.env == w.env => {
-                format!("{text} · uses {}", p.name.rsplit('-').next().unwrap_or(""))
+                format!("{text} · uses {}", p.number())
             }
             Some(p) => format!("{text} · uses {}", p.short()),
             None if dot.is_empty() => "no platform".into(),
@@ -1236,6 +1430,8 @@ mod tests {
                 .map(|g| Service {
                     name: format!("{g}-svc"),
                     group: g.to_string(),
+                    exposed: vec![],
+                    root: true,
                 })
                 .collect(),
             ..Default::default()
@@ -1280,6 +1476,29 @@ mod tests {
             ),
             Some((95.0, 5120))
         );
+    }
+
+    #[test]
+    fn under_docker_desktop_apps_are_paired_through_host_docker_internal() {
+        let pf = Workload {
+            gw_at: vec!["127.0.0.1:10000".into()],
+            ..wl("wl-o-dev-001", &["data", "platform"])
+        };
+        let app = Workload {
+            gw_url: "http://host.docker.internal:10000".into(),
+            ..wl("wl-o-dev-002", &["data", "app"])
+        };
+        let all = vec![pf.clone(), app.clone()];
+        assert_eq!(
+            platform_of(&app, &all).map(|p| p.short()),
+            Some("dev-001".into())
+        );
+        // Not a platform on another machine with the same loopback port.
+        let elsewhere = Workload {
+            target: "other".into(),
+            ..pf
+        };
+        assert!(platform_of(&app, &[elsewhere, app.clone()]).is_none());
     }
 
     #[test]

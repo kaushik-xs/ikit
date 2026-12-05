@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT v.id AS \"id!\" FROM registry_versions v\n                   JOIN registry_services s ON s.id = v.service_id\n                   WHERE s.name = ? AND v.version = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6e8424e241087df5f694187b6ff6716c713e119bbd413c56cd91e6187a8c7971"
+}

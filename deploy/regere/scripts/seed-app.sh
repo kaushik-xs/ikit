@@ -12,14 +12,18 @@
 #     CORE_DB_PASSWORD: service.core.env.DB_PASSWORD
 #     CORE_DB_NAME: service.core.env.DB_NAME
 #     PG_HOST: service.postgres.host
-#     LAUNCHPAD_PUBLIC_URL: service.launchpad.env.PUBLIC_URL
+#     LAUNCHPAD_PUBLIC_URL: service.launchpad.public_url
 #     AUTHRS_URL: service.authrs.internal_url
 #     CORE_URL: service.core.internal_url
 #     WORKFLOW_URL: service.workflow-engine.internal_url
-#     PLATFORM_GW_URL: service.launchpad.env.PLATFORM_GW_URL
+#     PLATFORM_GW_URL: { from: service.launchpad.env.PLATFORM_GW_URL, required: false }
 #     DECISION_HUB_URL: service.decision-hub.internal_url
-#     SOCKUDO_URL: { value: "" }
+#     SOCKUDO_URL: { from: service.sockudo.public_url, required: false }
 #   timeout: 600
+#   attach:
+#     hook: seed
+#     phase: post-apply
+#     services: [authrs, core, launchpad, dwigital-shell, workflow-engine, decision-hub]
 #
 # A post-apply hook on the app workload. The platform is a separate workload reached only
 # through platform-gw (launchpad's PLATFORM_GW_URL, called with PLATFORM_GW_API_KEY), so
@@ -33,8 +37,15 @@
 # Every seed upserts, so re-running it is safe. Launchpad's upsert also rewrites each
 # service's base_url, which repoints a database restored from another stack.
 set -euo pipefail
-: "${SOCKUDO_URL:?pass --param SOCKUDO_URL=<sockudo address reachable from launchpad>}"
-GW=${PLATFORM_GW_URL%/}
+# Sockudo's address comes from where it is opened (`ikit open`); until then it isn't
+# registered, and a later run adds it.
+SOCKUDO_URL=${SOCKUDO_URL:-}
+socket_row=""
+if [ -n "$SOCKUDO_URL" ]; then
+  socket_row=$(printf '  {"slug":"socket","name":"Sockudo","base_url":"%s","service_type":"platform","docker_image":"godson326/sockudo","tag":"latest"},' "${SOCKUDO_URL%/}")
+fi
+GW=${PLATFORM_GW_URL:-}
+GW=${GW%/}
 dc() { docker compose -p "$IKIT_WORKLOAD" -f compose.yaml -f secrets.compose.yaml "$@"; }
 
 services=$(cat <<JSON
@@ -48,7 +59,7 @@ services=$(cat <<JSON
   {"slug":"yard-recom","name":"Yard-Recommendation","base_url":"$GW/yard-recom","service_type":"platform","docker_image":"ghcr.io/regere-ai/yard-recom","tag":"latest"},
   {"slug":"message-flow","name":"Message-Flow","base_url":"$GW/message-flow","service_type":"platform","docker_image":"ghcr.io/regere-ai/message-flow","tag":"latest"},
   {"slug":"decision-hub","name":"Decision-Hub","base_url":"$DECISION_HUB_URL","service_type":"platform","docker_image":"ghcr.io/regere-ai/decision-hub","tag":"latest"},
-  {"slug":"socket","name":"Sockudo","base_url":"${SOCKUDO_URL%/}","service_type":"platform","docker_image":"godson326/sockudo","tag":"latest"},
+$socket_row
   {"slug":"common-service","name":"Common Service","base_url":"$GW","service_type":"platform","docker_image":"ghcr.io/regere-ai/common-services","tag":"latest"}
 ]
 JSON

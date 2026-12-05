@@ -11,6 +11,8 @@ use crate::output::{Output, print_json, table};
 
 #[derive(Debug, Subcommand)]
 pub enum RouteCmd {
+    /// Each domain's health: whether its DNS points at the target and HTTPS answers.
+    Status,
     /// Route a domain (and optional path prefix) through the target's reverse proxy, with a
     /// certificate from ACME, to a service (its port is published on the host's loopback
     /// address only), to a folder of static files the proxy serves itself (`--static`), or
@@ -198,6 +200,32 @@ pub async fn run(ctx: &Ctx, cmd: RouteCmd) -> anyhow::Result<()> {
                 ),
             }
         }
+        RouteCmd::Status => {
+            let health = app.route_health(&wl).await?;
+            if ctx.output == Output::Json {
+                return print_json(&health);
+            }
+            if health.is_empty() {
+                println!(
+                    "{wl} has no routes. Expose a service with `ikit expose <service> --domain <domain>`."
+                );
+                return Ok(());
+            }
+            let mut t = table(&["DOMAIN", "SERVICE", "DNS", "HTTPS"]);
+            for h in &health {
+                t.add_row(vec![
+                    format!("{}{}", h.host, h.path.as_deref().unwrap_or("")),
+                    h.service.clone(),
+                    if h.dns_ok {
+                        "ok".into()
+                    } else {
+                        "not pointing here".into()
+                    },
+                    h.https.clone(),
+                ]);
+            }
+            println!("{t}");
+        }
         RouteCmd::List => print_list(ctx, &app.route_list(&wl).await?)?,
         RouteCmd::Rm { route } => {
             let r = app.route_remove(&wl, &route).await?;
@@ -243,7 +271,7 @@ async fn pick_service(ctx: &Ctx, app: &App, wl: &str) -> anyhow::Result<String> 
         .map(|s| s.name)
         .collect();
     if names.is_empty() {
-        bail!("{wl} has no services; add some with `ikit sg add`");
+        bail!("{wl} has no services; add some with `ikit svc add`");
     }
     if !ctx.interactive {
         bail!("pass the service to route: `ikit route add <service> --host <domain>`");
@@ -309,6 +337,49 @@ fn print_list(ctx: &Ctx, list: &RouteList) -> anyhow::Result<()> {
             ]);
         }
         println!("{t}");
+    }
+    Ok(())
+}
+
+/// `ikit expose`: a service on a domain through the target's reverse proxy.
+pub async fn expose(
+    ctx: &Ctx,
+    service: &str,
+    domain: &str,
+    port: Option<String>,
+    path: Option<String>,
+    check_only: bool,
+) -> anyhow::Result<()> {
+    let app = ctx.app().await?;
+    let wl = app.resolve_workload_name(ctx.wl.as_deref())?;
+    if check_only {
+        let check = app.expose_check(&wl, domain).await?;
+        if ctx.output == Output::Json {
+            return print_json(&check);
+        }
+        if check.todo.is_empty() {
+            println!(
+                "{domain} is ready: it points at {} and the proxy is there.",
+                check.target
+            );
+        }
+        for t in &check.todo {
+            println!("- {t}");
+        }
+        return Ok(());
+    }
+    let (route, check) = app.expose(&wl, service, domain, port, path).await?;
+    if ctx.output == Output::Json {
+        return print_json(&serde_json::json!({ "route": route, "check": check }));
+    }
+    println!(
+        "Routed {}{} to {service} (port {}). `ikit apply` puts it on the proxy and gets the certificate.",
+        route.host,
+        route.path.as_deref().unwrap_or(""),
+        route.port
+    );
+    for t in &check.todo {
+        crate::warn(format!("before it answers: {t}"));
     }
     Ok(())
 }

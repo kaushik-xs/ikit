@@ -1,0 +1,177 @@
+{
+  "org": "acme",
+  "wl": "wl-acme-dev-001",
+  "service": {
+    "name": "authrs",
+    "registry": "authrs",
+    "version": "1.4.2",
+    "image": "ghcr.io/acme/authrs:1.4.2"
+  },
+  "missing": 1,
+  "rows": [
+    {
+      "name": "LOG_LEVEL",
+      "value": "warn",
+      "full": "warn",
+      "source": "Set here",
+      "tone": "success",
+      "isSet": true,
+      "secret": false,
+      "kindLabel": "Optional",
+      "editable": true,
+      "generate": false,
+      "default": "info",
+      "description": "trace, debug, info, warn or error",
+      "choices": null,
+      "live": {
+        "label": "Waiting for deploy",
+        "tone": "warning",
+        "detail": "debug → warn"
+      }
+    },
+    {
+      "name": "PORT",
+      "value": "8080",
+      "full": "8080",
+      "source": "Image default",
+      "tone": "outline",
+      "isSet": false,
+      "secret": false,
+      "kindLabel": "Optional",
+      "editable": true,
+      "generate": false,
+      "default": "8080",
+      "description": "",
+      "choices": null,
+      "live": {
+        "label": "Waiting for deploy",
+        "tone": "warning",
+        "detail": "changed"
+      }
+    },
+    {
+      "name": "FRONTEND_URL",
+      "value": "",
+      "full": "",
+      "source": "Required, not set",
+      "tone": "destructive",
+      "isSet": false,
+      "secret": false,
+      "kindLabel": "Required",
+      "editable": true,
+      "generate": false,
+      "default": "",
+      "description": "",
+      "choices": null,
+      "live": {
+        "label": "Live",
+        "tone": "success",
+        "detail": ""
+      }
+    },
+    {
+      "name": "SMTP_PASS",
+      "value": "••••••",
+      "full": "",
+      "source": "Set here (secret)",
+      "tone": "success",
+      "isSet": true,
+      "secret": true,
+      "kindLabel": "Secret, required",
+      "editable": true,
+      "generate": false,
+      "default": "",
+      "description": "",
+      "choices": null,
+      "live": {
+        "label": "Live",
+        "tone": "success",
+        "detail": ""
+      }
+    },
+    {
+      "name": "JWT_SECRET",
+      "value": "",
+      "full": "",
+      "source": "Generated when deployed",
+      "tone": "outline",
+      "isSet": false,
+      "secret": true,
+      "kindLabel": "Generated secret",
+      "editable": true,
+      "generate": true,
+      "default": "",
+      "description": "",
+      "choices": null,
+      "live": {
+        "label": "Live",
+        "tone": "success",
+        "detail": ""
+      }
+    },
+    {
+      "name": "DATABASE_URL",
+      "value": "service:postgres.url",
+      "full": "",
+      "source": "Filled at deploy",
+      "tone": "outline",
+      "isSet": false,
+      "secret": true,
+      "kindLabel": "Filled at deploy from service:postgres.url",
+      "editable": false,
+      "generate": false,
+      "default": "",
+      "description": "",
+      "choices": null,
+      "live": {
+        "label": "Live",
+        "tone": "success",
+        "detail": ""
+      }
+    }
+  ],
+  "crumbs": [
+    {
+      "label": "Environments",
+      "href": "/workloads"
+    },
+    {
+      "label": "wl-acme-dev-001",
+      "href": "/workloads/wl-acme-dev-001?org=acme"
+    },
+    {
+      "label": "authrs env"
+    }
+  ],
+  "live": {
+    "state": "live",
+    "reason": null,
+    "pending": 2
+  },
+  "history": [
+    {
+      "id": 12,
+      "batch": "a1",
+      "when": "2026-12-03 14:10",
+      "ago": "5 min ago",
+      "who": "console:sri",
+      "where": "wl-acme-dev-001 · authrs",
+      "name": "LOG_LEVEL",
+      "change": "debug → warn",
+      "secret": false,
+      "restorable": true
+    },
+    {
+      "id": 11,
+      "batch": "a0",
+      "when": "2026-12-03 13:58",
+      "ago": "17 min ago",
+      "who": "cli:kaushik",
+      "where": "wl-acme-dev-001 · authrs",
+      "name": "SMTP_PASS",
+      "change": "secret set",
+      "secret": true,
+      "restorable": true
+    }
+  ]
+}

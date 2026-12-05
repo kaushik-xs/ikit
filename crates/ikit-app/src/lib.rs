@@ -8,30 +8,40 @@ use ikit_core::{Config, ProfileError, ProfileKind, RegistryError, VersionError};
 use ikit_state::{SqliteStore, StateError, StateStore};
 
 mod age_store;
+mod auto_hooks;
 mod aws_shared;
 mod backup;
+mod catalog;
 mod context;
+mod creds;
 mod deploy;
 mod dns;
 mod docker_networks;
 mod doctor;
 mod drift;
 mod edge;
+mod env_compare;
+mod env_history;
 pub mod exec;
+mod expose;
+mod hardening;
 mod hooks;
 mod hooks_sql;
 mod init;
 mod links;
 mod mcp_config;
 mod mcp_tokens;
+mod open;
 mod org_secrets;
 mod orgs;
 mod paths;
 mod ports;
 mod profiles;
+mod promote;
 mod registry;
 mod registry_auth;
 mod registry_edit;
+mod registry_ghcr;
 mod registry_ops;
 mod release;
 mod remote;
@@ -40,6 +50,7 @@ mod routes;
 mod scripts;
 pub mod secrets;
 mod services;
+mod stack_save;
 mod static_files;
 mod storage;
 mod targets;
@@ -47,8 +58,11 @@ mod up;
 mod workloads;
 mod zerotier;
 
+pub use auto_hooks::AutoHookChanges;
 pub use backup::BackupReport;
+pub use catalog::{CatalogImage, ImageTag};
 pub use context::resolve_org;
+pub use creds::{Credential, Rotated};
 pub use deploy::{ApplyOptions, ApplyReport, ContainerStatus, DeployPlan, PulledImage};
 pub use doctor::{ContainerHealth, Problem, Severity, WorkloadHealth, platform_of};
 pub use drift::{DriftItem, DriftKind, DriftReport};
@@ -56,27 +70,33 @@ pub use edge::{
     EdgeInstallAction, EdgeInstallReport, EdgeInstallRequest, EdgePlan, EdgeSite, EdgeStatus,
     EdgeUninstallAction, EdgeUninstallReport, EdgeUpgradeReport,
 };
+pub use env_compare::{CompareCell, CompareColumn, CompareRow, EnvCompare};
+pub use env_history::RestorePlan;
 pub use exec::{Exec, ExecOutput, SystemExec};
+pub use expose::{DomainCheck, RouteHealth};
 pub use hooks::{HookOutcome, HookPlan, HookRequest, NewHookRequest};
 pub use init::{InitReport, OrgInit, init};
 pub use links::WorkloadLinks;
 pub use mcp_config::McpConfig;
 pub use mcp_tokens::{McpToken, mcp_token_verify};
+pub use open::OpenedPort;
 pub use org_secrets::{
     IDENTITY_ENV, IdentityOptions, SecretsCheck, SecretsInfo, SecretsInitReport, SecretsRecipient,
-    SecretsScope, identity_create, identity_generate, identity_public, org_secret_store,
-    org_uses_secrets_file, secrets_check, secrets_grant, secrets_info, secrets_merge,
-    secrets_revoke, secrets_split,
+    SecretsScope, default_identity_file, identity_create, identity_generate, identity_public,
+    org_secret_store, org_secrets_migrate, org_uses_secrets_file, secrets_check, secrets_grant,
+    secrets_info, secrets_merge, secrets_revoke, secrets_split,
 };
 pub use orgs::{
-    NewOrg, OrgSummary, find_org_for_workload, org_add_env, org_config, org_create, org_list,
-    org_remove, org_show, org_use,
+    NewOrg, OrgChanges, OrgSummary, find_org_for_workload, org_add_env, org_config, org_create,
+    org_list, org_remove, org_reserve_port, org_set, org_show, org_use,
 };
 pub use paths::{OrgPaths, Paths};
 pub use ports::{PortEntry, PortReport};
 pub use profiles::AddProfile;
+pub use promote::PromoteChange;
 pub use registry::{AddVersion, Outdated, RegistryFilter};
 pub use registry_edit::{ServiceChanges, VersionChanges, VersionUpdate};
+pub use registry_ghcr::{GhcrPackage, GhcrReport};
 pub use registry_ops::{ImageRef, SyncReport};
 pub use release::{PreparedVersion, VersionDeploy, VersionDeployReport};
 pub use remote::{
@@ -85,16 +105,20 @@ pub use remote::{
     org_status, org_unlock, remote_rm, remote_spec,
 };
 pub use resources::{
-    BackendChanges, IdentityAction, IdentityPlan, IdentityPolicies, NewBackendRequest,
-    PENDING_VALUE, ResourceInfo, ResourcePlan, UNBOUND_VALUE, parse_address,
+    BackendChanges, IdentityAction, IdentityPlan, IdentityPolicies, NeedBackend, NewBackendRequest,
+    PENDING_VALUE, Replaced, ResourceInfo, ResourcePlan, UNBOUND_VALUE, parse_address,
 };
+pub use hardening::{HardeningReport, ServiceHardening, from_compose as hardening_from_compose};
 pub use routes::{RouteList, RouteRequest};
 pub use scripts::{
     ImportStatus, InputPreview, ResolvedParam, ScriptAddReport, ScriptAddRequest, ScriptPreview,
-    ScriptReport, ScriptRunRequest,
+    ScriptReport, ScriptRunRequest, ScriptSuggestion,
 };
 pub use secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
-pub use services::{AddServicesReport, ServiceRequest, UnmetDependency};
+pub use services::{
+    AddServicesReport, ServiceEdit, ServiceEdited, ServiceRequest, UnmetDependency,
+};
+pub use stack_save::SavedStack;
 pub use storage::{NewStorageRequest, ObjectEntry};
 pub use targets::ZtSsh;
 pub use up::{UpAnswers, UpHost, UpQuestion, UpQuestionKind, UpRun, UpSaved, load_recipe};
@@ -112,6 +136,8 @@ pub struct App {
     exec: Arc<dyn Exec>,
     /// Replaces every backend's driver; used by tests.
     resource_driver: Option<Arc<dyn resources::ResourceDriver>>,
+    /// Who is acting, recorded with env changes (`cli:alice`, `console:alice`).
+    actor: String,
 }
 
 impl App {
@@ -151,7 +177,21 @@ impl App {
             secrets,
             exec: Arc::new(SystemExec),
             resource_driver: None,
+            actor: "unknown".to_owned(),
         }
+    }
+
+    /// Records `actor` as who made the changes this app makes (env history).
+    pub fn with_actor(mut self, actor: impl Into<String>) -> Self {
+        let actor = actor.into();
+        if !actor.trim().is_empty() {
+            self.actor = actor;
+        }
+        self
+    }
+
+    pub fn actor(&self) -> &str {
+        &self.actor
     }
 
     /// Replaces how external commands (ssh, docker, kubectl) are run; used by tests.
@@ -213,6 +253,9 @@ pub enum AppError {
     InUse { what: String, by: Vec<String> },
     #[error("{0}")]
     Invalid(String),
+    /// Another run holds the workload's lock (the CLI exits 3).
+    #[error("{0}")]
+    Locked(String),
     #[error("no workload selected: pass --wl <name> or run `ikit wl use <name>`")]
     NoWorkloadSelected,
     #[error(
@@ -270,7 +313,6 @@ pub(crate) mod testing {
 
     use super::*;
 
-    /// An app for org `acme` (prefix `wl-acme`) in a temp home, with in-memory secrets.
     /// Tests run commands for real unless they swap in a fake exec: keep ikit from probing
     /// this machine's ports or writing port claims under the home. Port tests write their own
     /// config.
@@ -281,7 +323,45 @@ pub(crate) mod testing {
         std::fs::write(&config, yaml).unwrap();
     }
 
+    /// A redis the tests deploy: the built-ins carry valkey instead.
+    pub const TEST_REDIS: &str = r#"
+services:
+  - name: redis
+    category: data
+    versions:
+      - version: "7.4.1"
+        image: redis:7.4.1
+        ports: [{container: 6379, name: redis}]
+        volumes: [{name: data, path: /data}]
+        healthcheck: {command: [redis-cli, ping], interval: 10s, timeout: 3s, retries: 5}
+"#;
+
+    /// Services the tests deploy beyond the built-ins: older postgres versions, mysql, nginx
+    /// and traefik.
+    pub const TEST_EXTRA: &str = include_str!("../testdata/registry-extra.yaml");
+
+    /// [`bare_app`] with every built-in service, [`TEST_EXTRA`] and [`TEST_REDIS`] in its
+    /// registry, which most tests deploy.
     pub async fn app() -> (tempfile::TempDir, App, Arc<MemorySecretStore>) {
+        let (dir, app, secrets) = bare_app().await;
+        let all: Vec<String> = app
+            .registry_builtins()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        app.registry_add_builtins(&all).await.unwrap();
+        for yaml in [TEST_EXTRA, TEST_REDIS] {
+            let file: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(yaml).unwrap();
+            app.registry_import(&file, ikit_core::registry::ImportMode::Merge)
+                .await
+                .unwrap();
+        }
+        (dir, app, secrets)
+    }
+
+    /// An app for org `acme` (prefix `wl-acme`) in a temp home, with in-memory secrets and
+    /// an empty registry, as a new org's is.
+    pub async fn bare_app() -> (tempfile::TempDir, App, Arc<MemorySecretStore>) {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path());
         let secrets = Arc::new(MemorySecretStore::default());

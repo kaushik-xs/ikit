@@ -1,0 +1,82 @@
+{
+  "org": "acme",
+  "orgCount": 1,
+  "name": "authrs",
+  "differ": 2,
+  "columns": [
+    {
+      "env": "dev",
+      "workload": "wl-acme-dev-001",
+      "service": "authrs",
+      "version": "1.4.2",
+      "href": "/services/env?org=acme&wl=wl-acme-dev-001&svc=authrs"
+    },
+    {
+      "env": "prod",
+      "workload": "wl-acme-prod-001",
+      "service": "authrs",
+      "version": "1.4.1",
+      "href": "/services/env?org=acme&wl=wl-acme-prod-001&svc=authrs"
+    }
+  ],
+  "rows": [
+    {
+      "name": "LOG_LEVEL",
+      "secret": false,
+      "differs": true,
+      "cells": [
+        {
+          "text": "warn",
+          "tone": "set"
+        },
+        {
+          "text": "info",
+          "tone": "default"
+        }
+      ]
+    },
+    {
+      "name": "DB_POOL",
+      "secret": false,
+      "differs": true,
+      "cells": [
+        {
+          "text": "10",
+          "tone": "set"
+        },
+        {
+          "text": "40",
+          "tone": "set"
+        }
+      ]
+    },
+    {
+      "name": "SMTP_PASS",
+      "secret": true,
+      "differs": false,
+      "cells": [
+        {
+          "text": "set (secret)",
+          "tone": "set"
+        },
+        {
+          "text": "set (secret)",
+          "tone": "set"
+        }
+      ]
+    }
+  ],
+  "crumbs": [
+    {
+      "label": "Services",
+      "href": "/registry?org=acme"
+    },
+    {
+      "label": "authrs",
+      "href": "/registry/edit?org=acme&name=authrs#env"
+    },
+    {
+      "label": "Compare environments"
+    }
+  ]
+}

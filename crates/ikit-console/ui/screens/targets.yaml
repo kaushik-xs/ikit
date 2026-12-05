@@ -23,40 +23,53 @@ root:
 
     - type: ui-card
       children:
-        - type: ui-data-table
-          props: { rows: "{{ targets }}", rowKey: name, pageSize: 20, title: Targets, search: Filter targets, emptyText: "No targets in this org: attach one." }
+        - type: if
+          props: { when: "{{ !targets || targets.length == 0 }}" }
           children:
-            - type: ui-data-table-column
-              props: { field: status, label: Status, filter: select, width: 130 }
-              children: [ { type: ui-status-badge, props: { status: "{{ row.status }}", tones: { Ready: success, Unreachable: danger, Unknown: neutral } } } ]
-            - type: ui-data-table-column
-              props: { field: name, label: Name }
+            - type: ui-empty
+              props: { illustration: no-data, title: No targets in this org, description: "A target is a machine workloads run on: this one, or a server you reach over SSH." }
               children:
-                - type: stack
-                  props: { gap: 0 }
-                  children:
-                    - { type: text, props: { value: "{{ row.name }}" }, style: { font-weight: 500 } }
-                    - { type: text, props: { value: "{{ row.problems }}" }, style: { font-size: 12, color: $color.destructive } }
-            - { type: ui-data-table-column, props: { field: connection, label: Connection } }
-            - { type: ui-data-table-column, props: { field: docker, label: Docker } }
-            - { type: ui-data-table-column, props: { field: edge, label: Reverse proxy } }
-            - { type: ui-data-table-column, props: { field: checked, label: Checked } }
-            - type: ui-data-table-column
-              props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                - { type: ui-button, props: { label: Attach a target, href: "{{ '/targets/new?org=' + org }}" } }
+        - type: if
+          props: { when: "{{ targets.length > 0 }}" }
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ targets }}", rowKey: name, pageSize: 20, title: Targets, search: Filter targets, emptyText: "No targets in this org: attach one." }
               children:
-                - type: ui-dropdown-menu
-                  props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                - type: ui-data-table-column
+                  props: { field: status, label: Status, filter: select, width: 130 }
+                  children: [ { type: ui-status-badge, props: { status: "{{ row.status }}", tones: { Ready: success, Unreachable: danger, Unknown: neutral } } } ]
+                - type: ui-data-table-column
+                  props: { field: name, label: Name }
                   children:
-                    - type: ui-menu-item
-                      props: { label: Test connection }
-                      on:
-                        click:
-                          - { action: submit, endpoint: /api/targets/test, body: { org: "{{ org }}", name: "{{ row.name }}" }, into: resp }
-                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
-                    - type: ui-menu-item
-                      props: { label: Install Caddy… }
-                      attrs: { command: show-modal, commandfor: edge-dialog }
-                      on: { click: { action: set_state, key: edgeTarget, value: "{{ row.name }}" } }
+                    - type: stack
+                      props: { gap: 0 }
+                      children:
+                        - { type: text, props: { value: "{{ row.name }}" }, style: { font-weight: 500 } }
+                        - { type: text, props: { value: "{{ row.problems }}" }, style: { font-size: 12, color: $color.destructive } }
+                - { type: ui-data-table-column, props: { field: connection, label: Connection } }
+                - { type: ui-data-table-column, props: { field: docker, label: Docker } }
+                - { type: ui-data-table-column, props: { field: edge, label: Reverse proxy } }
+                - { type: ui-data-table-column, props: { field: checked, label: Checked } }
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - { type: ui-menu-item, props: { label: Ports, href: "{{ '/targets/ports?org=' + org + '&name=' + row.name }}" } }
+                        - type: ui-menu-item
+                          props: { label: Test connection }
+                          on:
+                            click:
+                              - { action: submit, endpoint: /api/targets/test, body: { org: "{{ org }}", name: "{{ row.name }}" }, into: resp }
+                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                        - type: ui-menu-item
+                          props: { label: Install Caddy… }
+                          attrs: { command: show-modal, commandfor: edge-dialog }
+                          on: { click: { action: set_state, key: edgeTarget, value: "{{ row.name }}" } }
+                        - { type: ui-menu-separator }
+                        - { type: ui-menu-item, props: { label: Detach target…, variant: destructive, href: "/delete?kind=target&org={{ org }}&name={{ row.name }}" } }
 
     - type: ui-dialog
       props: { id: edge-dialog, title: "Install Caddy on {{ edgeTarget }}", description: "The reverse proxy for routes and domains: ports 80 and 443, certificates from Let's Encrypt. Needs passwordless sudo on the target." }

@@ -433,7 +433,7 @@ async fn remote_set_refuses_keychain_credentials() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(err.contains("keychain"), "{err}");
+    assert!(err.contains("secrets file"), "{err}");
 }
 
 /// Pushes one change from `paths` as a write session named `command`.

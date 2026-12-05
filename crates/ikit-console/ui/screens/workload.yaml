@@ -2,17 +2,57 @@
 # Settings tabs.
 # Data: org, crumbs, wl { name, env, target, status, created, updated }, summary [{ label,
 #       value }], services, running, serviceCount, ports [{ id, service, address, container,
-#       scope }], secrets, hooks, routes, runs, activity (console jobs about it).
+#       scope }], secrets, hooks, routes, runs, activity (console jobs about it),
+#       storages { names, options } (where "back up first" can write), databases (how many
+#       services ikit can back up), backupWhy (why it can't, or empty), needStorage.
 version: 1
 state:
-  tab: summary
+  openBind: ""
+  pSvc: ""
+  pContainer: ""
+  pHost: ""
+  pReach: loopback
+  pAddr: ""
+  pUnderstand: false
+  fl0: ""
+  fl1: ""
+  fl2: ""
+  fl3: ""
+  tab: "{{ openTab || 'summary' }}"
   confirm: ""
   volumes: false
   removeConfirm: ""
   removeResources: false
+  backupTo: ""
   revealed: null
   revealedId: ""
+  xSvc: ""
+  xDomain: ""
+  xPath: ""
+  xDeploy: true
+  xCheck: null
+  xChecking: false
+  rHealth: null
+  rChecking: false
 fragments:
+  # "Back up the databases first": a storage to pick, or why there's nothing to pick.
+  backup-pick:
+    type: ui-field
+    props: { label: Back up first }
+    children:
+      - type: if
+        props: { when: "{{ backupWhy == '' }}" }
+        children:
+          - { type: ui-select, props: { bind: backupTo, options: "{{ storages.options }}" } }
+          - { type: text, props: { value: "Dumps each of its {{ databases }} database service(s) before anything is deleted; if a backup fails, nothing is destroyed. Covers databases only, not what's in its buckets." }, style: { font-size: 12, color: $color.muted } }
+      - type: if
+        props: { when: "{{ backupWhy != '' }}" }
+        children:
+          - { type: text, props: { value: "{{ backupWhy }}" }, style: { font-size: 12, color: $color.muted } }
+      - type: if
+        props: { when: "{{ needStorage }}" }
+        children:
+          - { type: ui-button, props: { label: Add a storage, href: /manage/storage, variant: link, size: sm }, style: { padding: 0 } }
   act:
     type: ui-button
     props: { label: "{{ label }}", icon: "{{ icon }}", variant: "{{ variant }}", size: sm }
@@ -20,6 +60,17 @@ fragments:
       click:
         - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: "{{ action }}" }, into: resp }
         - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+  # One asked value of the First login card: asks[i] in state key `slot`.
+  ask-slot:
+    type: if
+    props: { when: "{{ firstLogin.asks.length > i }}" }
+    children:
+      - type: ui-field
+        props: { label: "{{ firstLogin.asks[i].label }}", description: "{{ firstLogin.asks[i].service }} · {{ firstLogin.asks[i].key }}{{ firstLogin.asks[i].secret ? '' : (firstLogin.asks[i].value != '' ? ' · now ' + firstLogin.asks[i].value : '') }}" }
+        children:
+          - type: ui-input
+            props: { bind: "{{ slot }}", type: "{{ firstLogin.asks[i].secret ? 'password' : 'text' }}", placeholder: "{{ firstLogin.asks[i].secret ? '••••••••' : firstLogin.asks[i].value }}" }
+            attrs: { autocomplete: "off" }
   menu-act:
     type: ui-menu-item
     props: { label: "{{ label }}" }
@@ -53,7 +104,12 @@ root:
             - type: element
               style: { margin-left: auto, display: flex, gap: 6, flex-wrap: wrap, align-items: center }
               children:
-                - { type: include, props: { name: act, with: { label: Plan, icon: list, variant: outline, action: plan } } }
+                # Where browsers reach it (`ikit open`).
+                - type: if
+                  props: { when: "{{ open.main }}" }
+                  children:
+                    - { type: ui-button, props: { label: "Open ↗", size: sm, href: "{{ open.main }}" }, attrs: { target: _blank, rel: noopener, title: "{{ open.main }}" } }
+                - { type: ui-button, props: { label: Plan, icon: list, variant: outline, size: sm, href: "/workloads/{{ wl.name }}/plan?org={{ org }}" } }
                 - { type: include, props: { name: act, with: { label: Status, icon: refresh, variant: outline, action: status } } }
                 - { type: include, props: { name: act, with: { label: Deploy, icon: "it:deploy", variant: default, action: apply } } }
                 - type: ui-dropdown-menu
@@ -61,6 +117,8 @@ root:
                   children:
                     - { type: include, props: { name: menu-act, with: { label: Redeploy (force), action: redeploy } } }
                     - { type: include, props: { name: menu-act, with: { label: Run post-apply hooks, action: hooks } } }
+                    - { type: ui-menu-item, props: { label: Save as stack…, href: "{{ '/stacks/save?org=' + org + '&wl=' + wl.name }}" } }
+                    - { type: ui-menu-item, props: { label: Promote into this…, href: "{{ '/environments/promote?org=' + org + '&to=' + wl.name }}" } }
                     - { type: ui-menu-separator }
                     - type: ui-menu-item
                       props: { label: Destroy or remove… , variant: destructive }
@@ -70,10 +128,114 @@ root:
       style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fit, minmax(170px, 1fr))" }
       children:
         - { type: ui-stat, props: { label: Services running, value: "{{ running }}", target: "{{ serviceCount }}", targetLabel: "{{ running }} of {{ serviceCount }} services" } }
-        - { type: ui-stat, props: { label: Published ports, value: "{{ ports.length }}", description: "loopback, private or bridge" } }
+        - { type: ui-stat, props: { label: Published ports, value: "{{ ports.length }}", description: "{{ exposed.length > 0 ? exposed.length + ' on every interface' : 'none on every interface' }}" } }
         - { type: ui-stat, props: { label: Routes, value: "{{ routes.length }}", description: "domains via the reverse proxy" } }
         - { type: ui-stat, props: { label: Deploys, value: "{{ runs.length }}", description: "apply and destroy history" } }
+        - type: if
+          props: { when: "{{ security.known }}" }
+          children:
+            - type: element
+              attrs: { role: button, tabindex: "0", title: Open the Security tab }
+              style: { cursor: pointer }
+              on: { click: { action: set_state, key: tab, value: security } }
+              children:
+                - { type: ui-stat, props: { label: Hardening, value: "{{ security.now }}", description: "{{ security.rootNow }} service{{ security.rootNow == 1 ? '' : 's' }} run as root · {{ security.profileLabel }} next deploy: {{ security.next }}" } }
 
+    # Root containers, a low score or a port on every interface: say so under the tiles.
+    - type: if
+      props: { when: "{{ security.known && (security.needsAttention || exposed.length > 0) }}" }
+      children:
+        - type: ui-alert
+          props:
+            variant: warning
+            title: "{{ security.rootNow }} of {{ security.count }} service{{ security.count == 1 ? '' : 's' }} run as root{{ exposed.length > 0 ? ', ' + exposed.length + ' port' + (exposed.length == 1 ? '' : 's') + ' on every interface' : '' }} · hardening {{ security.now }}"
+            description: "{{ wl.env }} uses the {{ security.profileLabel }} profile: the next deploy takes it to {{ security.next }}."
+          children:
+            - type: element
+              style: { display: flex, margin-top: 8 }
+              children:
+                - { type: ui-button, props: { label: Review security, variant: outline, size: sm }, on: { click: { action: set_state, key: tab, value: security } } }
+
+    # The newest job for it failed: why, and the fix when ikit knows one (pages::fix_for).
+    - type: if
+      props: { when: "{{ blocked }}" }
+      children:
+        - type: ui-alert
+          props: { variant: destructive, title: "{{ blocked.title + ' failed' }}", description: "{{ blocked.error }}" }
+          children:
+            - type: element
+              style: { display: flex, gap: 8, margin-top: 10 }
+              children:
+                - type: if
+                  props: { when: "{{ blocked.fix.href }}" }
+                  children: [ { type: ui-button, props: { label: "{{ blocked.fix.label }}", size: sm, href: "{{ blocked.fix.href }}" } } ]
+                - { type: ui-button, props: { label: Open the job, size: sm, variant: outline, href: "{{ blocked.href }}" } }
+
+    # First login: values the registry says to ask a person (`ask:`), e.g. the admin's
+    # email and password; saving re-runs the seed hook so the admin exists with them.
+    - type: if
+      props: { when: "{{ firstLogin.asks.length > 0 }}" }
+      children:
+        - type: ui-card
+          props: { title: First login, description: "Who signs in first. Saved in the workload (secrets encrypted){{ firstLogin.seed ? ', then the ' + firstLogin.seed + ' hook runs so the admin exists with them' : '; they take effect on the next deploy' }}." }
+          children:
+            - type: if
+              props: { when: "{{ firstLogin.waiting }}" }
+              children: [ { type: ui-alert, props: { variant: warning, title: Not used yet, description: "{{ firstLogin.waiting }}" } } ]
+            - type: stack
+              props: { gap: 12 }
+              children:
+                - type: element
+                  style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fill, minmax(260px, 1fr))" }
+                  children:
+                    - { type: include, props: { name: ask-slot, with: { i: 0, slot: fl0 } } }
+                    - { type: include, props: { name: ask-slot, with: { i: 1, slot: fl1 } } }
+                    - { type: include, props: { name: ask-slot, with: { i: 2, slot: fl2 } } }
+                    - { type: include, props: { name: ask-slot, with: { i: 3, slot: fl3 } } }
+                - type: element
+                  style: { display: flex, justify-content: flex-end }
+                  children:
+                    - type: ui-button
+                      props: { label: "{{ firstLogin.seed ? 'Save and seed' : 'Save' }}", disabled: "{{ fl0 == '' && fl1 == '' && fl2 == '' && fl3 == '' }}" }
+                      on:
+                        click:
+                          - action: submit
+                            endpoint: /api/workloads/first-login
+                            body:
+                              org: "{{ org }}"
+                              wl: "{{ wl.name }}"
+                              seed: "{{ firstLogin.seed ? firstLogin.seed : '' }}"
+                              values:
+                                - { service: "{{ firstLogin.asks.length > 0 ? firstLogin.asks[0].service : '' }}", key: "{{ firstLogin.asks.length > 0 ? firstLogin.asks[0].key : '' }}", secret: "{{ firstLogin.asks.length > 0 && firstLogin.asks[0].secret }}", value: "{{ fl0 }}" }
+                                - { service: "{{ firstLogin.asks.length > 1 ? firstLogin.asks[1].service : '' }}", key: "{{ firstLogin.asks.length > 1 ? firstLogin.asks[1].key : '' }}", secret: "{{ firstLogin.asks.length > 1 && firstLogin.asks[1].secret }}", value: "{{ fl1 }}" }
+                                - { service: "{{ firstLogin.asks.length > 2 ? firstLogin.asks[2].service : '' }}", key: "{{ firstLogin.asks.length > 2 ? firstLogin.asks[2].key : '' }}", secret: "{{ firstLogin.asks.length > 2 && firstLogin.asks[2].secret }}", value: "{{ fl2 }}" }
+                                - { service: "{{ firstLogin.asks.length > 3 ? firstLogin.asks[3].service : '' }}", key: "{{ firstLogin.asks.length > 3 ? firstLogin.asks[3].key : '' }}", secret: "{{ firstLogin.asks.length > 3 && firstLogin.asks[3].secret }}", value: "{{ fl3 }}" }
+                            into: resp
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    # Browser-facing services that aren't published: one click opens them on this machine.
+    - type: if
+      props: { when: "{{ open.any && open.missing > 0 }}" }
+      children:
+        - type: element
+          props: { tag: div }
+          attrs: { class: k-banner, role: status }
+          children:
+            - type: element
+              props: { tag: div }
+              attrs: { style: "min-width:0;overflow-wrap:anywhere" }
+              children:
+                - { type: text, props: { tag: b, value: "Not reachable from a browser yet. " } }
+                - { type: text, props: { value: "{{ open.missing }} browser-facing port{{ open.missing == 1 ? ' is' : 's are' }} not published. Opening picks free ports on this machine, points the apps' URLs at them and deploys." } }
+            - type: element
+              props: { tag: div }
+              attrs: { class: end }
+              children:
+                - type: ui-button
+                  props: { label: Open on this machine, size: sm }
+                  on:
+                    click:
+                      - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: open }, into: resp }
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
     - type: ui-tabs
       props: { bind: tab }
       children:
@@ -137,12 +299,25 @@ root:
         - type: ui-tab-panel
           props: { value: services, label: Services }
           children:
+            - type: element
+              style: { display: flex, justify-content: flex-end, margin-bottom: 12 }
+              children:
+                - { type: ui-button, props: { label: Add services, icon: add, size: sm, href: "/services/new?org={{ org }}&wl={{ wl.name }}" } }
             - type: ui-data-table
               props: { rows: "{{ services }}", rowKey: name, pageSize: 0, pageSizes: [], groupBy: group, title: Services }
               children:
                 - type: ui-data-table-column
                   props: { field: state, label: State, width: 170 }
-                  children: [ { type: ui-status-badge, props: { status: "{{ row.state }}", tones: { Running: success, "Running (healthy)": success, "Running (unhealthy)": danger, "Not deployed": neutral, Restarting: danger, Exited: danger } } } ]
+                  children:
+                    - type: stack
+                      props: { gap: 4 }
+                      children:
+                        - { type: ui-status-badge, props: { status: "{{ row.state }}", tones: { Running: success, "Running (healthy)": success, "Running (unhealthy)": danger, "Not deployed": neutral, Restarting: danger, Exited: danger } } }
+                        # Something's wrong: its log is one click away.
+                        - type: if
+                          props: { when: "{{ row.state == 'Restarting' || row.state == 'Exited' || row.state == 'Running (unhealthy)' }}" }
+                          children:
+                            - { type: text, props: { tag: a, value: "See logs →" }, attrs: { href: "/logs/{{ wl.name }}/{{ row.name }}?org={{ org }}", class: k-loglink } }
                 - { type: ui-data-table-column, props: { field: name, label: Service } }
                 - { type: ui-data-table-column, props: { field: group, label: Group, hidden: true } }
                 - { type: ui-data-table-column, props: { field: uptime, label: Uptime } }
@@ -150,6 +325,34 @@ root:
                 - type: ui-data-table-column
                   props: { field: image, label: Image }
                   children: [ { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
+                - type: ui-data-table-column
+                  props: { id: security, label: Security, sortable: false }
+                  children:
+                    - type: if
+                      props: { when: "{{ row.sec }}" }
+                      children:
+                        - type: element
+                          props: { tag: a }
+                          attrs: { href: "{{ row.sec.href }}" }
+                          style: { display: inline-flex, gap: 6 }
+                          children:
+                            - { type: ui-badge, props: { text: "{{ row.sec.scoreNext }}", variant: "{{ row.sec.toneNext }}" } }
+                            - type: if
+                              props: { when: "{{ row.sec.root }}" }
+                              children: [ { type: ui-badge, props: { text: "⚠ root", variant: warning } } ]
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - { type: ui-menu-item, props: { label: "Logs of {{ row.name }}", href: "/logs/{{ wl.name }}/{{ row.name }}?org={{ org }}" } }
+                        - { type: ui-menu-item, props: { label: "Edit {{ row.name }}…", href: "/services/edit?org={{ org }}&wl={{ wl.name }}&name={{ row.name }}" } }
+                        - { type: ui-menu-item, props: { label: "Env of {{ row.name }}…", href: "/services/env?org={{ org }}&wl={{ wl.name }}&svc={{ row.name }}" } }
+                        - { type: ui-menu-item, props: { label: "Security of {{ row.name }}…", href: "/services/security?org={{ org }}&wl={{ wl.name }}&svc={{ row.name }}" } }
+                        - { type: ui-menu-separator }
+                        - { type: ui-menu-item, props: { label: "Remove {{ row.name }}…", variant: destructive, href: "/delete?kind=service&org={{ org }}&wl={{ wl.name }}&name={{ row.name }}" } }
+                        - { type: ui-menu-item, props: { label: "Remove the {{ row.group }} group…", variant: destructive, href: "/delete?kind=group&org={{ org }}&wl={{ wl.name }}&name={{ row.group }}" } }
         # ── Network
         - type: ui-tab-panel
           props: { value: network, label: Network }
@@ -157,23 +360,143 @@ root:
             - type: stack
               props: { gap: 16 }
               children:
-                - type: ui-card
-                  props: { title: Published ports, description: "Where each port listens on {{ wl.target }}" }
+                # How browsers reach it: open on this machine (default) or an address of your network.
+                - type: if
+                  props: { when: "{{ open.any }}" }
                   children:
-                    - type: ui-data-table
-                      props: { rows: "{{ ports }}", rowKey: id, pageSize: 0, pageSizes: [], columnsMenu: false, title: Published ports, emptyText: "No published ports." }
+                    - type: ui-card
+                      props: { title: How browsers reach it, description: "Its browser-facing services (a UI, its API, realtime) and those of the workloads it links to. Opening publishes them on free ports, points the apps' URLs at them and deploys." }
                       children:
-                        - { type: ui-data-table-column, props: { field: service, label: Service } }
-                        - type: ui-data-table-column
-                          props: { field: address, label: Host address }
-                          children: [ { type: text, props: { value: "{{ row.address }}" }, style: { font-family: "ui-monospace, monospace", font-size: 13 } } ]
-                        - { type: ui-data-table-column, props: { field: container, label: Container port } }
-                        - type: ui-data-table-column
-                          props: { field: scope, label: Reachable from, filter: select }
-                          children: [ { type: ui-badge, props: { text: "{{ row.scope }}", variant: outline } } ]
+                        - type: stack
+                          props: { gap: 12 }
+                          children:
+                            - type: list
+                              props: { items: "{{ open.urls }}", as: u }
+                              children:
+                                - type: element
+                                  style: { display: flex, gap: 10, align-items: center }
+                                  children:
+                                    - { type: text, props: { value: "{{ u.service }}" }, style: { min-width: 140 } }
+                                    - { type: element, props: { tag: a }, attrs: { href: "{{ u.url }}", target: _blank, rel: noopener }, style: { color: $color.primary }, children: [ { type: text, props: { value: "{{ u.url }} ↗" } } ] }
+                            - type: element
+                              style: { display: flex, gap: 10, align-items: end, flex-wrap: wrap }
+                              children:
+                                - type: ui-field
+                                  props: { label: Open it on, description: "Empty: this machine only (127.0.0.1). An address of your network or ZeroTier lets teammates in." }
+                                  style: { min-width: 280 }
+                                  children: [ { type: ui-input, props: { bind: openBind, placeholder: "this machine" }, attrs: { autocomplete: "off" } } ]
+                                - type: ui-button
+                                  props: { label: "{{ open.missing > 0 ? 'Open and deploy' : 'Open again and deploy' }}" }
+                                  on:
+                                    click:
+                                      - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: open, bind: "{{ openBind }}" }, into: resp }
+                                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                # Ports on every interface: Docker publishes them past the host firewall.
+                - type: if
+                  props: { when: "{{ exposed.length > 0 }}" }
+                  children:
+                    - type: ui-alert
+                      props:
+                        variant: destructive
+                        title: "{{ exposed.length }} port{{ exposed.length == 1 ? '' : 's' }} open on every interface"
+                        description: "Docker publishes ports past UFW and the iptables INPUT chain, so the firewall doesn't stop them. Anyone who can reach {{ wl.target }} can reach these. Keep them on this machine unless something outside must reach them{{ refuseAll ? '; ' + wl.env + ' refuses them, so deploys are blocked' : '' }}."
+                      children:
+                        - type: element
+                          style: { display: flex, margin-top: 8 }
+                          children:
+                          - type: ui-button
+                            props: { label: Restrict all to this machine, variant: outline, size: sm }
+                            on:
+                              click:
+                                - { action: submit, endpoint: /api/ports, body: { org: "{{ org }}", wl: "{{ wl.name }}", op: restrict, ports: "{{ exposed }}" }, into: resp }
+                                - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                - type: ui-card
+                  props: { title: Published ports, description: "Where each port listens on {{ wl.target }}. Changes take effect on the next deploy." }
+                  children:
+                    - type: stack
+                      props: { gap: 12 }
+                      children:
+                        - type: element
+                          style: { display: flex, justify-content: flex-end }
+                          children:
+                            - type: ui-button
+                              props: { label: Publish a port…, variant: outline, size: sm }
+                              attrs: { command: show-modal, commandfor: publish-dialog }
+                              on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pReach, value: loopback }, { action: set_state, key: pUnderstand, value: false } ] }
+                        - type: ui-data-table
+                          props: { rows: "{{ ports }}", rowKey: id, pageSize: 0, pageSizes: [], columnsMenu: false, title: Published ports, emptyText: "No published ports." }
+                          children:
+                            - { type: ui-data-table-column, props: { field: service, label: Service } }
+                            - type: ui-data-table-column
+                              props: { field: address, label: Host address }
+                              children: [ { type: text, props: { value: "{{ row.address }}" }, style: { font-family: var(--k-mono), font-size: 13 } } ]
+                            - { type: ui-data-table-column, props: { field: container, label: Container port } }
+                            - type: ui-data-table-column
+                              props: { field: scope, label: Reachable from, filter: select }
+                              children: [ { type: ui-badge, props: { text: "{{ row.scope }}", variant: "{{ row.tone }}" } } ]
+                            - type: ui-data-table-column
+                              props: { field: key, label: "", sortable: false }
+                              children:
+                                - type: if
+                                  props: { when: "{{ row.exposure != 'loopback' }}" }
+                                  children:
+                                    - type: ui-dropdown-menu
+                                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                                      children:
+                                        - type: ui-menu-item
+                                          props: { label: Restrict to this machine (127.0.0.1) }
+                                          on:
+                                            click:
+                                              - { action: submit, endpoint: /api/ports, body: { org: "{{ org }}", wl: "{{ wl.name }}", op: restrict, ports: ["{{ row.key }}"] }, into: resp }
+                                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                # Expose on a domain (`ikit expose`): check the proxy and DNS, then route and deploy.
+                - type: if
+                  props: { when: "{{ exposeOptions.length > 0 }}" }
+                  children:
+                    - type: ui-card
+                      props: { title: Expose on a domain, description: "Route a domain to a service through the target's reverse proxy (Caddy): its browser port is picked, the Caddyfile is written and checked, and the certificate follows once DNS points here." }
+                      children:
+                        - type: stack
+                          props: { gap: 12 }
+                          children:
+                            - type: element
+                              style: { display: grid, gap: 12, grid-template-columns: "1fr 2fr 1fr", "@media (max-width: 800px)": { grid-template-columns: "1fr" } }
+                              children:
+                                - type: ui-field
+                                  props: { label: Service }
+                                  children: [ { type: ui-select, props: { options: "{{ exposeOptions }}", bind: xSvc, placeholder: Pick one }, attrs: { aria-label: Service } } ]
+                                - type: ui-field
+                                  props: { label: Domain }
+                                  children: [ { type: ui-input, props: { bind: xDomain, placeholder: app.acme.com }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+                                - type: ui-field
+                                  props: { label: Path, description: Optional }
+                                  children: [ { type: ui-input, props: { bind: xPath, placeholder: /api } } ]
+                            - { type: ui-live-data, props: { url: /api/expose/check, params: { org: "{{ org }}", wl: "{{ wl.name }}", service: "{{ xSvc }}", domain: "{{ trim(xDomain) }}" }, into: xCheck, every: 3600000, paused: "{{ !xChecking }}" } }
+                            - type: if
+                              props: { when: "{{ xCheck && xCheck.domain == trim(xDomain) }}" }
+                              children:
+                                - type: ui-alert
+                                  props: { variant: "{{ xCheck.todo.length == 0 ? 'success' : 'warning' }}", title: "{{ xCheck.todo.length == 0 ? xCheck.domain + ' is ready' : 'Before it answers' }}", description: "{{ xCheck.todo.length == 0 ? 'It points at ' + xCheck.target + ' and the proxy is there.' : join(xCheck.todo, ' · ') }}" }
+                            - type: element
+                              style: { display: flex, gap: 8, flex-wrap: wrap, align-items: center }
+                              children:
+                                - type: ui-button
+                                  props: { label: Check DNS and proxy, variant: outline, size: sm, disabled: "{{ !xSvc || trim(xDomain) == '' }}" }
+                                  on: { click: [ { action: set_state, key: xCheck, value: null }, { action: set_state, key: xChecking, value: true } ] }
+                                - { type: ui-switch, props: { label: Deploy it now, bind: xDeploy } }
+                                - type: ui-button
+                                  props: { label: Expose, size: sm, disabled: "{{ !xSvc || trim(xDomain) == '' || (xCheck && xCheck.domain == trim(xDomain) && !xCheck.proxy) }}" }
+                                  on:
+                                    click:
+                                      - { action: submit, endpoint: /api/expose, body: { org: "{{ org }}", wl: "{{ wl.name }}", service: "{{ xSvc }}", domain: "{{ trim(xDomain) }}", path: "{{ trim(xPath) }}", deploy: "{{ xDeploy }}" }, into: resp }
+                                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                 - type: ui-card
                   props: { title: Routes, description: "Domains through the target's reverse proxy" }
                   children:
+                    - { type: ui-live-data, props: { url: /api/routes/status, params: { org: "{{ org }}", wl: "{{ wl.name }}" }, into: rHealth, every: 3600000, paused: "{{ !rChecking || rHealth != null }}" } }
+                    - type: if
+                      props: { when: "{{ routes.length > 0 }}" }
+                      children: [ { type: ui-button, props: { label: "{{ rChecking && rHealth == null ? 'Checking…' : 'Check health' }}", variant: outline, size: sm }, style: { margin-bottom: 10 }, on: { click: [ { action: set_state, key: rHealth, value: null }, { action: set_state, key: rChecking, value: true } ] } } ]
                     - type: ui-data-table
                       props: { rows: "{{ routes }}", rowKey: url, pageSize: 0, pageSizes: [], columnsMenu: false, title: Routes, emptyText: "No routes." }
                       children:
@@ -182,6 +505,70 @@ root:
                           children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.url }}", target: _blank, rel: noopener }, style: { color: $color.primary }, children: [ { type: text, props: { value: "{{ row.url }}" } } ] } ]
                         - { type: ui-data-table-column, props: { field: to, label: Service } }
                         - { type: ui-data-table-column, props: { field: tls, label: TLS } }
+                        - type: ui-data-table-column
+                          props: { id: health, label: Health, sortable: false }
+                          children:
+                            - type: list
+                              props: { items: "{{ rHealth ? rHealth.rows : [] }}", as: h }
+                              style: { display: contents }
+                              children:
+                                - type: if
+                                  props: { when: "{{ row.url == 'https://' + h.host + (h.path ? h.path : '') || row.url == 'https://' + h.host + (h.path ? h.path : '') + '/' }}" }
+                                  children: [ { type: ui-badge, props: { text: "{{ h.ok ? 'answers ' + h.https : (h.dns_ok ? h.https : 'DNS not here') }}", variant: "{{ h.ok ? 'success' : 'warning' }}" } } ]
+                        - type: ui-data-table-column
+                          props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                          children:
+                            - type: ui-dropdown-menu
+                              props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                              children:
+                                - { type: ui-menu-item, props: { label: "Remove route…", variant: destructive, href: "/delete?kind=route&org={{ org }}&wl={{ wl.name }}&name={{ row.spec }}" } }
+        # ── Security
+        - type: ui-tab-panel
+          props: { value: security, label: Security }
+          children:
+            - type: if
+              props: { when: "{{ !security.known }}" }
+              children: [ { type: ui-alert, props: { title: Not known yet, description: "ikit couldn't read this workload's hardening." } } ]
+            - type: if
+              props: { when: "{{ security.known }}" }
+              children:
+                - type: stack
+                  props: { gap: 16 }
+                  children:
+                    - type: ui-card
+                      props: { title: "{{ wl.env }} uses the {{ security.profileLabel }} profile", description: "Each service takes the profile's settings; a service's own settings win, field by field. Changes apply on the next deploy." }
+                      children:
+                        - type: element
+                          style: { display: flex, gap: 8, flex-wrap: wrap }
+                          children:
+                            - { type: ui-button, props: { label: Environment defaults, variant: outline, size: sm, href: "/environments/security?org={{ org }}&env={{ wl.env }}" } }
+                            - { type: ui-button, props: { label: Apply recommended…, size: sm }, attrs: { command: show-modal, commandfor: recommend-dialog }, on: { click: [ { action: set_state, key: resp, value: "{{ null }}" } ] } }
+                    - type: element
+                      style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fit, minmax(190px, 1fr))" }
+                      children:
+                        - { type: ui-stat, props: { label: Hardening now, value: "{{ security.now }}", description: average of 9 checks } }
+                        - { type: ui-stat, props: { label: After the next deploy, value: "{{ security.next }}", description: "{{ security.profileLabel }} profile and service settings" } }
+                        - { type: ui-stat, props: { label: Run as root, value: "{{ security.rootNow }}/{{ security.count }}", description: "{{ security.rootNext }} after the next deploy" } }
+                        - { type: ui-stat, props: { label: Ports on all interfaces, value: "{{ security.exposed }}", description: see the Network tab } }
+                    - type: ui-card
+                      props: { title: Services, description: "Score = share of 9 CIS-style checks: non-root user, read-only root, capabilities dropped, no-new-privileges, process, memory and CPU limits, log rotation, no port on every interface." }
+                      children:
+                        - type: ui-data-table
+                          props: { rows: "{{ security.services }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, title: Service hardening }
+                          children:
+                            - type: ui-data-table-column
+                              props: { field: name, label: Service }
+                              children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.href }}" }, style: { font-weight: 500 }, children: [ { type: text, props: { value: "{{ row.name }}" } } ] } ]
+                            - type: ui-data-table-column
+                              props: { field: scoreNow, label: Now }
+                              children: [ { type: ui-badge, props: { text: "{{ row.scoreNow }}", variant: "{{ row.toneNow }}" } } ]
+                            - type: ui-data-table-column
+                              props: { field: scoreNext, label: Next deploy }
+                              children: [ { type: ui-badge, props: { text: "{{ row.scoreNext }}", variant: "{{ row.toneNext }}" } } ]
+                            - type: ui-data-table-column
+                              props: { field: runs, label: What runs today }
+                              children: [ { type: text, props: { value: "{{ row.runs }}" }, style: { font-family: var(--k-mono), font-size: 12 } } ]
+                            - { type: ui-data-table-column, props: { field: from, label: Settings from } }
         # ── Secrets
         - type: ui-tab-panel
           props: { value: secrets, label: Secrets }
@@ -216,13 +603,30 @@ root:
             - type: ui-data-table
               props: { rows: "{{ hooks }}", rowKey: name, pageSize: 0, pageSizes: [], title: Hooks, emptyText: No hooks. }
               children:
-                - { type: ui-data-table-column, props: { field: name, label: Hook } }
+                - type: ui-data-table-column
+                  props: { field: name, label: Hook }
+                  children:
+                    - type: stack
+                      props: { gap: 3 }
+                      children:
+                        - { type: text, props: { value: "{{ row.name }}" } }
+                        # Attached by ikit: a script declares it (`attach:`); removing it keeps it off.
+                        - type: if
+                          props: { when: "{{ row.auto }}" }
+                          children: [ { type: ui-badge, props: { text: Added by ikit, variant: info } } ]
                 - type: ui-data-table-column
                   props: { field: phase, label: Phase }
                   children: [ { type: ui-badge, props: { text: "{{ row.phase }}", variant: outline } } ]
                 - { type: ui-data-table-column, props: { field: kind, label: Kind } }
                 - { type: ui-data-table-column, props: { field: what, label: Runs } }
                 - { type: ui-data-table-column, props: { field: params, label: Params } }
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - { type: ui-menu-item, props: { label: "Remove hook…", variant: destructive, href: "/delete?kind=hook&org={{ org }}&wl={{ wl.name }}&name={{ row.name }}" } }
         # ── Activity
         - type: ui-tab-panel
           props: { value: activity, label: Activity }
@@ -273,6 +677,9 @@ root:
                       props: { gap: 12 }
                       children:
                         - { type: ui-switch, props: { bind: volumes, label: "Also delete its volumes (databases and other data). This can't be undone." } }
+                        - type: if
+                          props: { when: "{{ volumes }}" }
+                          children: [ { type: include, props: { name: backup-pick } } ]
                         - type: ui-field
                           props: { label: "Type {{ wl.name }} to confirm" }
                           children: [ { type: ui-input, props: { bind: confirm } } ]
@@ -282,7 +689,7 @@ root:
                               props: { label: Destroy, variant: destructive, disabled: "{{ confirm != wl.name }}" }
                               on:
                                 click:
-                                  - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: destroy, confirm: "{{ confirm }}", volumes: "{{ volumes }}" }, into: resp }
+                                  - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: destroy, confirm: "{{ confirm }}", volumes: "{{ volumes }}", storage: "{{ volumes ? backupTo : '' }}" }, into: resp }
                                   - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                 - type: ui-card
                   props: { title: Remove workload, description: "Destroys it with its volumes, then deletes its definition from the org. Its name isn't reused." }
@@ -291,7 +698,15 @@ root:
                     - type: stack
                       props: { gap: 12 }
                       children:
-                        - { type: ui-switch, props: { bind: removeResources, label: "Also delete the buckets and queues ikit created for it (buckets must be empty)" } }
+                        - type: ui-field
+                          props: { label: Its buckets and queues }
+                          children:
+                            - { type: ui-switch, props: { bind: removeResources, label: "Delete the buckets and queues ikit created for it. Off: they stay where they are and ikit forgets them." } }
+                            - type: if
+                              props: { when: "{{ removeResources }}" }
+                              children:
+                                - { type: text, props: { value: "A bucket must be empty to be deleted, and backups don't copy what's in them: save anything you need from them first." }, style: { font-size: 12, color: $color.muted } }
+                        - { type: include, props: { name: backup-pick } }
                         - type: ui-field
                           props: { label: "Type {{ wl.name }} to confirm" }
                           children: [ { type: ui-input, props: { bind: removeConfirm } } ]
@@ -301,5 +716,99 @@ root:
                               props: { label: Remove workload, variant: destructive, disabled: "{{ removeConfirm != wl.name }}" }
                               on:
                                 click:
-                                  - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: remove, confirm: "{{ removeConfirm }}", resources: "{{ removeResources }}" }, into: resp }
+                                  - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: remove, confirm: "{{ removeConfirm }}", resources: "{{ removeResources }}", storage: "{{ backupTo }}" }, into: resp }
                                   - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    # Publish a port: where it can be reached from, this machine by default.
+    - type: ui-dialog
+      props: { id: publish-dialog, title: Publish a port, description: "Saved now, live on the next deploy. Nothing restarts until then." }
+      children:
+        - type: stack
+          props: { gap: 14 }
+          children:
+            - type: if
+              props: { when: "{{ resp && resp.error }}" }
+              children: [ { type: ui-alert, props: { variant: destructive, title: Not saved, description: "{{ resp.error }}" } } ]
+            - type: element
+              style: { display: grid, grid-template-columns: "1fr 1fr 1fr", gap: 12 }
+              children:
+                - type: ui-field
+                  props: { label: Service }
+                  children: [ { type: ui-select, props: { options: "{{ publishOptions }}", bind: pSvc, placeholder: Pick one } } ]
+                - type: ui-field
+                  props: { label: Container port }
+                  children: [ { type: ui-input, props: { bind: pContainer, placeholder: "80" }, attrs: { inputmode: numeric } } ]
+                - type: ui-field
+                  props: { label: Host port }
+                  children: [ { type: ui-input, props: { bind: pHost, placeholder: "auto: a free one" }, attrs: { inputmode: numeric } } ]
+            - type: ui-field
+              props: { label: Reachable from }
+              children:
+                - type: ui-radio-group
+                  props:
+                    bind: pReach
+                    options: "{{ reachOptions }}"
+            - type: if
+              props: { when: "{{ pReach == 'private' }}" }
+              children:
+                - type: ui-field
+                  props: { label: Address, description: "This machine's private addresses on {{ wl.target }}" }
+                  children: [ { type: ui-select, props: { options: "{{ privateAddrs }}", bind: pAddr, placeholder: Pick one } } ]
+            - type: if
+              props: { when: "{{ refuseAll }}" }
+              children: [ { type: ui-text, props: { variant: muted, text: "{{ wl.env }} refuses ports on every interface (ports.refuse_all_interfaces in config.yaml)." } } ]
+            - type: if
+              props: { when: "{{ pReach == 'all' }}" }
+              children:
+                - type: ui-alert
+                  props:
+                    variant: destructive
+                    title: Reachable from every network
+                    description: "Docker publishes it past UFW and the iptables INPUT chain: anyone who can reach {{ wl.target }}, the internet included, can reach this port. {{ refuseAll ? '' : 'prod refuses this.' }}"
+                - { type: ui-checkbox, props: { bind: pUnderstand, label: "I understand it is open to every network" } }
+            - type: element
+              style: { font-family: var(--k-mono), font-size: 13, color: var(--k-fg2) }
+              children:
+                - type: text
+                  props: { value: "Will listen on {{ pReach == 'all' ? '0.0.0.0 and [::]' : (pReach == 'private' ? (pAddr || 'the address you pick') : '127.0.0.1') }}:{{ pHost || 'a free port' }} → {{ pSvc || 'service' }}:{{ pContainer || '…' }}" }
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props:
+                label: "{{ pReach == 'all' ? 'Publish on all interfaces' : 'Publish' }}"
+                variant: "{{ pReach == 'all' ? 'destructive' : 'default' }}"
+                disabled: "{{ pSvc == '' || pContainer == '' || (pReach == 'all' && !pUnderstand) || (pReach == 'private' && pAddr == '') }}"
+              on:
+                click:
+                  - { action: submit, endpoint: /api/ports, body: { org: "{{ org }}", wl: "{{ wl.name }}", op: publish, service: "{{ pSvc }}", container: "{{ pContainer }}", host: "{{ pHost }}", reach: "{{ pReach }}", address: "{{ pAddr }}", understand: "{{ pUnderstand }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    # Apply recommended: the env's profile becomes Restricted; services keep their own settings.
+    - type: ui-dialog
+      props: { id: recommend-dialog, title: "Apply the recommended profile to {{ wl.env }}", description: "Every workload in {{ wl.env }} takes the Restricted profile on its next deploy. A service's own settings are kept. Nothing restarts until Deploy." }
+      children:
+        - type: stack
+          props: { gap: 12 }
+          children:
+            - type: if
+              props: { when: "{{ resp && resp.error }}" }
+              children: [ { type: ui-alert, props: { variant: destructive, title: Not saved, description: "{{ resp.error }}" } } ]
+            - { type: ui-text, props: { text: "What the profile sets:" } }
+            - type: list
+              props: { items: "{{ security.recommended }}", as: r }
+              children: [ { type: text, props: { value: "· {{ r }}" }, style: { display: block, font-size: 13 } } ]
+            - { type: ui-text, props: { variant: muted, text: "Images that write outside their volumes and /tmp, or need a capability, need settings of their own: open the service's Security page, or review the Plan before deploying." } }
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: Save and review the Plan, variant: outline }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/hardening, body: { org: "{{ org }}", op: profile, env: "{{ wl.env }}", profile: restricted, wl: "{{ wl.name }}", plan: true }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+            - type: ui-button
+              props: { label: Save recommended }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/hardening, body: { org: "{{ org }}", op: profile, env: "{{ wl.env }}", profile: restricted }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

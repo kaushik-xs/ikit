@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use ikit_core::workload::is_env;
+use ikit_core::workload::{NameVars, is_env};
 use ikit_core::{Category, ServiceInstance, Workload};
 use serde::Serialize;
 
@@ -72,8 +72,14 @@ fn not_found(name: &str) -> AppError {
 }
 
 impl App {
-    /// Creates `wl-{env}-{nnn}` on `target` and makes it the active workload.
-    pub async fn workload_create(&self, env: &str, target: &str) -> Result<Workload> {
+    /// Creates a workload on `target` and makes it the active workload. `name` is a template
+    /// ([`ikit_core::workload::NAME_PLACEHOLDERS`]); without one it is `{env}-{prefix}-{nnnnn}`.
+    pub async fn workload_create(
+        &self,
+        env: &str,
+        target: &str,
+        name: Option<&str>,
+    ) -> Result<Workload> {
         let config = self.config()?;
         if !is_env(env) || !config.envs.iter().any(|e| e == env) {
             return Err(AppError::Invalid(format!(
@@ -83,10 +89,27 @@ impl App {
             )));
         }
         let target = self.target_show(target).await?;
+        let template = name.map(str::trim).filter(|t| !t.is_empty());
+        let vars = NameVars {
+            org: &self.org.name,
+            prefix: &config.prefix,
+            env,
+            target: &target.name,
+        };
+        // The number only changes digits, so a template that works for two numbers works for
+        // any (one alone would let `wl-acme-dev-00001` through as this workload's own form).
+        if let Some(template) = template {
+            for seq in [1, 2] {
+                vars.render(template, seq).map_err(AppError::Invalid)?;
+            }
+        }
         let workload = self
             .store
             .workloads()
-            .create(&config.prefix, env, target.id)
+            .create(env, target.id, &|seq| match template {
+                Some(t) => vars.fill(t, seq).expect("checked above"),
+                None => vars.generated(seq),
+            })
             .await?;
         if let Some(auto) = &config.edge.auto_routes {
             let auto = ikit_core::AutoRoutes {
@@ -271,35 +294,91 @@ mod tests {
             .await
             .unwrap();
 
-        let wl = app.workload_create("dev", "laptop").await.unwrap();
-        assert_eq!(wl.name, "wl-acme-dev-001");
+        let wl = app.workload_create("dev", "laptop", None).await.unwrap();
+        assert_eq!(wl.name, "dev-wl-acme-00001");
         assert_eq!(
             app.current_workload().unwrap().as_deref(),
-            Some("wl-acme-dev-001")
+            Some("dev-wl-acme-00001")
         );
-        let spec = fs::read_to_string(app.org().workload_spec("wl-acme-dev-001")).unwrap();
+        let spec = fs::read_to_string(app.org().workload_spec("dev-wl-acme-00001")).unwrap();
         assert!(
             spec.starts_with(SPEC_HEADER) && spec.contains("target: laptop"),
             "{spec}"
         );
 
         assert!(matches!(
-            app.workload_create("nope", "laptop").await,
+            app.workload_create("nope", "laptop", None).await,
             Err(AppError::Invalid(_))
         ));
         assert!(matches!(
-            app.workload_create("dev", "missing").await,
+            app.workload_create("dev", "missing", None).await,
             Err(AppError::NotFound(_))
         ));
 
-        app.workload_remove("wl-acme-dev-001", crate::ResourcePolicy::Refuse)
+        app.workload_remove("dev-wl-acme-00001", crate::ResourcePolicy::Refuse)
             .await
             .unwrap();
         assert_eq!(app.current_workload().unwrap(), None);
-        assert!(!app.org().workload_spec("wl-acme-dev-001").exists());
+        assert!(!app.org().workload_spec("dev-wl-acme-00001").exists());
         assert_eq!(
-            app.workload_create("dev", "laptop").await.unwrap().name,
-            "wl-acme-dev-002"
+            app.workload_create("dev", "laptop", None)
+                .await
+                .unwrap()
+                .name,
+            "dev-wl-acme-00002"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_with_a_name() {
+        let (_dir, app, _) = app().await;
+        app.target_attach("laptop", Connection::Local)
+            .await
+            .unwrap();
+
+        let wl = app
+            .workload_create("dev", "laptop", Some("{org}-{target}-{nnnnn}"))
+            .await
+            .unwrap();
+        assert_eq!((wl.name.as_str(), wl.seq), ("acme-laptop-00001", 1));
+        assert_eq!(
+            app.current_workload().unwrap().as_deref(),
+            Some("acme-laptop-00001")
+        );
+        assert!(app.org().workload_spec("acme-laptop-00001").exists());
+
+        let api = app
+            .workload_create("dev", "laptop", Some("api-{env}"))
+            .await
+            .unwrap();
+        assert_eq!(api.name, "api-dev");
+        assert!(matches!(
+            app.workload_create("dev", "laptop", Some("api-{env}"))
+                .await,
+            Err(AppError::AlreadyExists(_))
+        ));
+        for bad in [
+            "{nope}",
+            "{nnn}",
+            "Api",
+            "dev-wl-acme-00001",
+            "dev-wl-acme-00003",
+        ] {
+            assert!(
+                matches!(
+                    app.workload_create("dev", "laptop", Some(bad)).await,
+                    Err(AppError::Invalid(_))
+                ),
+                "{bad}"
+            );
+        }
+        // Blank is the generated name, numbered after the named ones.
+        assert_eq!(
+            app.workload_create("dev", "laptop", Some(" "))
+                .await
+                .unwrap()
+                .name,
+            "dev-wl-acme-00003"
         );
     }
 
@@ -309,9 +388,9 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         match app.target_detach("laptop").await {
-            Err(AppError::InUse { by, .. }) => assert_eq!(by, ["wl-acme-dev-001"]),
+            Err(AppError::InUse { by, .. }) => assert_eq!(by, ["dev-wl-acme-00001"]),
             other => panic!("{other:?}"),
         }
     }

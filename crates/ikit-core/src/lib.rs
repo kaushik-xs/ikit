@@ -41,7 +41,10 @@ macro_rules! string_enum {
 }
 
 pub mod config;
+pub mod dotenv;
 pub mod edge;
+pub mod env_history;
+pub mod hardening;
 pub mod hook;
 pub mod network;
 pub mod ports;
@@ -79,15 +82,15 @@ pub use resource::{
     ResourceKind, ResourceOrigin, ResourceProvider, ResourceStatus,
 };
 pub use script::{
-    CsvInput, Interpreter, RunsOn, Script, ScriptParam, ScriptRunRecord, ScriptSpec, SourcePath,
-    is_env_name,
+    CsvInput, Interpreter, RunsOn, Script, ScriptAttach, ScriptParam, ScriptRunRecord, ScriptSpec,
+    ScriptVersion, SourcePath, is_env_name,
 };
 pub use storage::{Backup, Storage, StorageOptions, StorageProvider};
 pub use target::{Connection, Target, TargetKind, TargetStatus, ZtRoute};
 pub use version::{Dependency, VersionConstraint, VersionError};
 pub use workload::{
-    PortRequest, PublishedPort, Run, RunAction, RunResult, ServiceInstance, Workload, WorkloadName,
-    WorkloadStatus,
+    Exposure, PortRequest, PublishedPort, Run, RunAction, RunResult, ServiceInstance, Workload,
+    WorkloadName, WorkloadStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

@@ -2,13 +2,19 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ikit_core::workload::WorkloadName;
-use ikit_core::{PublishedPort, Run, RunResult, ServiceInstance, Workload, WorkloadStatus};
+use ikit_core::{
+    Category, PublishedPort, Run, RunResult, ServiceInstance, Workload, WorkloadStatus,
+};
 use semver::Version;
 use sqlx::types::Json;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::{NewRun, NewService, Result, ServiceUpdate, StateError, WorkloadRepo, map_constraint};
+use ikit_core::env_history::{EnvChangeRecord, EnvHistoryQuery};
+
+use crate::{
+    EnvHistoryWrite, NewRun, NewService, Result, ServiceUpdate, StateError, WorkloadRepo,
+    map_constraint,
+};
 
 pub(super) struct SqliteWorkloads {
     pool: SqlitePool,
@@ -71,6 +77,7 @@ struct ServiceRow {
     env_json: Json<BTreeMap<String, String>>,
     secret_env_json: Json<Vec<String>>,
     publish_json: Json<Vec<PublishedPort>>,
+    hardening_json: Json<ikit_core::hardening::Hardening>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -100,6 +107,7 @@ impl TryFrom<ServiceRow> for ServiceInstance {
             env: r.env_json.0,
             secret_env: r.secret_env_json.0,
             publish: r.publish_json.0,
+            hardening: r.hardening_json.0,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -135,7 +143,12 @@ async fn touch(conn: &mut SqliteConnection, workload_id: i64) -> Result<()> {
 
 #[async_trait]
 impl WorkloadRepo for SqliteWorkloads {
-    async fn create(&self, prefix: &str, env: &str, target_id: i64) -> Result<Workload> {
+    async fn create(
+        &self,
+        env: &str,
+        target_id: i64,
+        name: &(dyn Fn(u32) -> String + Send + Sync),
+    ) -> Result<Workload> {
         let mut tx = self.pool.begin().await?;
         let seq = sqlx::query_scalar!(
             r#"INSERT INTO env_counters (env, next_seq) VALUES (?, 2)
@@ -147,7 +160,7 @@ impl WorkloadRepo for SqliteWorkloads {
         .await?;
         let seq_u32 = u32::try_from(seq)
             .map_err(|e| StateError::Corrupt(format!("env counter {env}: {e}")))?;
-        let name = WorkloadName::new(prefix, env, seq_u32).to_string();
+        let name = name(seq_u32);
         let now = Utc::now();
         sqlx::query!(
             "INSERT INTO workloads (name, env, seq, target_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -209,6 +222,7 @@ impl WorkloadRepo for SqliteWorkloads {
                       s.env_json AS "env_json: Json<BTreeMap<String, String>>",
                       s.secret_env_json AS "secret_env_json: Json<Vec<String>>",
                       s.publish_json AS "publish_json: Json<Vec<PublishedPort>>",
+                      s.hardening_json AS "hardening_json: Json<ikit_core::hardening::Hardening>",
                       s.created_at AS "created_at: DateTime<Utc>", s.updated_at AS "updated_at: DateTime<Utc>"
                FROM services s
                JOIN service_groups g ON g.id = s.group_id
@@ -268,6 +282,26 @@ impl WorkloadRepo for SqliteWorkloads {
         Ok(())
     }
 
+    async fn set_service_hardening(
+        &self,
+        workload_id: i64,
+        name: &str,
+        hardening: &ikit_core::hardening::Hardening,
+    ) -> Result<bool> {
+        let h = Json(hardening);
+        let now = Utc::now();
+        let result = sqlx::query!(
+            "UPDATE services SET hardening_json = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
+            h,
+            now,
+            workload_id,
+            name,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn update_service(
         &self,
         workload_id: i64,
@@ -296,9 +330,65 @@ impl WorkloadRepo for SqliteWorkloads {
         )
         .execute(&mut *tx)
         .await?;
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+        if let Some(h) = &update.history {
+            super::env_history::insert(&mut tx, h).await?;
+        }
         touch(&mut tx, workload_id).await?;
         tx.commit().await?;
-        Ok(result.rows_affected() > 0)
+        Ok(true)
+    }
+
+    async fn record_env(&self, history: EnvHistoryWrite<'_>) -> Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        super::env_history::insert(&mut conn, &history).await
+    }
+
+    async fn env_history(&self, q: &EnvHistoryQuery<'_>) -> Result<Vec<EnvChangeRecord>> {
+        let mut conn = self.pool.acquire().await?;
+        super::env_history::list(&mut conn, q).await
+    }
+
+    async fn move_service(&self, workload_id: i64, name: &str, group: Category) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let now = Utc::now();
+        let kind = group.as_str();
+        let group_id = sqlx::query_scalar!(
+            r#"INSERT INTO service_groups (workload_id, kind, created_at) VALUES (?, ?, ?)
+               ON CONFLICT (workload_id, kind) DO UPDATE SET kind = excluded.kind
+               RETURNING id AS "id!""#,
+            workload_id,
+            kind,
+            now,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let moved = sqlx::query!(
+            "UPDATE services SET group_id = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
+            group_id,
+            now,
+            workload_id,
+            name,
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if moved == 0 {
+            // Nothing moved: drop the transaction, and with it a group created just now.
+            return Ok(false);
+        }
+        sqlx::query!(
+            "DELETE FROM service_groups
+             WHERE workload_id = ? AND NOT EXISTS (SELECT 1 FROM services WHERE group_id = service_groups.id)",
+            workload_id,
+        )
+        .execute(&mut *tx)
+        .await?;
+        touch(&mut tx, workload_id).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     async fn remove_services(&self, workload_id: i64, names: &[String]) -> Result<u64> {
@@ -481,9 +571,15 @@ mod tests {
         let repo = store.workloads();
 
         let names: Vec<String> = [
-            repo.create("wl", "dev", target.id).await.unwrap(),
-            repo.create("wl", "dev", target.id).await.unwrap(),
-            repo.create("wl", "prod", target.id).await.unwrap(),
+            repo.create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
+                .await
+                .unwrap(),
+            repo.create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
+                .await
+                .unwrap(),
+            repo.create("prod", target.id, &|n| format!("wl-prod-{n:03}"))
+                .await
+                .unwrap(),
         ]
         .into_iter()
         .map(|w| w.name)
@@ -493,14 +589,36 @@ mod tests {
         // Numbers are never reused, even after a delete.
         assert!(repo.delete("wl-dev-002").await.unwrap());
         assert_eq!(
-            repo.create("wl", "dev", target.id).await.unwrap().name,
+            repo.create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
+                .await
+                .unwrap()
+                .name,
             "wl-dev-003"
         );
         assert_eq!(repo.list(Some("dev")).await.unwrap().len(), 2);
         assert!(matches!(
-            repo.create("wl", "dev", 9999).await,
+            repo.create("dev", 9999, &|n| format!("wl-dev-{n:03}"))
+                .await,
             Err(StateError::NotFound(_))
         ));
+
+        // A chosen name still takes a number; a taken one doesn't use it up.
+        let api = repo
+            .create("dev", target.id, &|_| "api".into())
+            .await
+            .unwrap();
+        assert_eq!((api.name.as_str(), api.seq), ("api", 4));
+        assert!(matches!(
+            repo.create("dev", target.id, &|_| "api".into()).await,
+            Err(StateError::Conflict(_))
+        ));
+        assert_eq!(
+            repo.create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
+                .await
+                .unwrap()
+                .name,
+            "wl-dev-005"
+        );
     }
 
     #[tokio::test]
@@ -523,6 +641,7 @@ mod tests {
                     tags: vec![],
                     owner: None,
                     homepage: None,
+                    icon: None,
                     versions: vec![VersionDef::new(
                         version.clone(),
                         "postgres:16.4".into(),
@@ -535,7 +654,7 @@ mod tests {
             .unwrap();
         let wl = store
             .workloads()
-            .create("wl", "dev", target.id)
+            .create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
             .await
             .unwrap();
 
@@ -580,6 +699,46 @@ mod tests {
             store.registry().usage("postgres").await.unwrap()[0].workload,
             "wl-dev-001"
         );
+        let all = store.registry().usage_all().await.unwrap();
+        assert!(
+            all.iter()
+                .any(|u| u.registry == "postgres" && u.workload == "wl-dev-001")
+        );
+        assert!(all.iter().all(|u| !u.registry.is_empty()));
+
+        // Moving a service takes it to the new group and drops the group it left empty.
+        assert!(
+            store
+                .workloads()
+                .move_service(wl.id, "postgres", Category::Platform)
+                .await
+                .unwrap()
+        );
+        let services = store.workloads().services(wl.id).await.unwrap();
+        assert_eq!(services[0].group, Category::Platform);
+        assert_eq!(services[0].env, env);
+        let groups: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM service_groups WHERE workload_id = ?")
+                .bind(wl.id)
+                .fetch_one(&store.workloads.pool)
+                .await
+                .unwrap();
+        assert_eq!(groups, 1);
+        // An unknown name moves nothing and leaves no empty group behind.
+        assert!(
+            !store
+                .workloads()
+                .move_service(wl.id, "nope", Category::App)
+                .await
+                .unwrap()
+        );
+        let groups: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM service_groups WHERE workload_id = ?")
+                .bind(wl.id)
+                .fetch_one(&store.workloads.pool)
+                .await
+                .unwrap();
+        assert_eq!(groups, 1);
 
         assert_eq!(
             store
@@ -602,7 +761,7 @@ mod tests {
             .unwrap();
         let wl = store
             .workloads()
-            .create("wl", "dev", target.id)
+            .create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
             .await
             .unwrap();
         let repo = store.workloads();

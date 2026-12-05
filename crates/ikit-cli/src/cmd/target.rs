@@ -22,7 +22,16 @@ pub enum TargetCmd {
     Test { name: String },
     /// Show the host ports in use or claimed on a VM target, who holds each, and what is
     /// still free in `ports.range`.
-    Ports { name: String },
+    Ports {
+        name: String,
+        /// Keep ikit off this host port (something outside ikit needs it), in the org's
+        /// config.yaml `ports.reserved`.
+        #[arg(long, value_name = "PORT", conflicts_with = "unreserve")]
+        reserve: Option<u16>,
+        /// Let ikit hand this host port out again.
+        #[arg(long, value_name = "PORT")]
+        unreserve: Option<u16>,
+    },
     /// Reach an SSH target over ZeroTier from now on: join it to the network over its
     /// current connection, authorize it, and switch to its ZeroTier address.
     UseZt {
@@ -195,7 +204,27 @@ pub async fn run(ctx: &Ctx, cmd: TargetCmd) -> anyhow::Result<()> {
             println!("{t}");
         }
         TargetCmd::Show { name } => render(ctx, &app.target_show(&name).await?)?,
-        TargetCmd::Ports { name } => {
+        TargetCmd::Ports {
+            name,
+            reserve,
+            unreserve,
+        } => {
+            if let Some((port, on)) = reserve.map(|p| (p, true)).or(unreserve.map(|p| (p, false))) {
+                let org = ikit_app::resolve_org(&ctx.paths, ctx.org.as_deref())?;
+                let changed = ikit_app::org_reserve_port(&ctx.paths, &org, port, on)?;
+                match (on, changed) {
+                    (true, true) => println!("Reserved {port}: ikit won't hand it out."),
+                    (true, false) => println!("{port} was already reserved."),
+                    (false, true) => println!("Freed {port}: ikit may hand it out again."),
+                    (false, false) => println!("{port} wasn't reserved."),
+                }
+                if ctx.output == Output::Json {
+                    return print_json(
+                        &serde_json::json!({ "port": port, "reserved": on, "changed": changed }),
+                    );
+                }
+                return Ok(());
+            }
             let report = app.target_ports(&name).await?;
             if ctx.output == Output::Json {
                 return print_json(&report);

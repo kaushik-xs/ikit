@@ -54,6 +54,8 @@ fn arns(r: &Resource, region: &str, account: &str) -> (Vec<String>, Vec<String>)
             }
             (queues, vec![])
         }
+        // Not an AWS resource: IAM has nothing to allow.
+        ResourceApi::Amqp => (vec![], vec![]),
     }
 }
 
@@ -70,6 +72,7 @@ pub(crate) fn service_policy(resources: &[&Resource], region: &str, account: &st
                 objects.extend(inner);
             }
             ResourceApi::Sqs => queues.extend(top),
+            ResourceApi::Amqp => {}
         }
     }
     let mut statements = Vec::new();
@@ -101,6 +104,7 @@ pub(crate) fn boundary_policy(prefix: &str, account: &str, extra: &[&Resource]) 
                 objects.extend(inner);
             }
             ResourceApi::Sqs => queues.extend(top),
+            ResourceApi::Amqp => {}
         }
     }
     json!({
@@ -177,7 +181,7 @@ mod tests {
     fn resource(api: ResourceApi, id: &str, outputs: &[(&str, &str)]) -> Resource {
         Resource {
             id: 1,
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             service: "sim".into(),
             name: "x".into(),
             api,
@@ -190,6 +194,7 @@ mod tests {
             origin: ResourceOrigin::Created,
             status: ResourceStatus::Ready,
             orphaned: false,
+            replaced_by: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -197,30 +202,30 @@ mod tests {
 
     #[test]
     fn service_policy_covers_exactly_its_resources() {
-        let bucket = resource(ResourceApi::S3, "wl-acme-dev-001-sim-assets-abc", &[]);
+        let bucket = resource(ResourceApi::S3, "dev-wl-acme-00001-sim-assets-abc", &[]);
         let queue = resource(
             ResourceApi::Sqs,
-            "wl-acme-dev-001-sim-jobs",
+            "dev-wl-acme-00001-sim-jobs",
             &[
-                ("arn", "arn:aws:sqs:ap-south-1:1:wl-acme-dev-001-sim-jobs"),
-                ("dlq_url", "https://sqs/1/wl-acme-dev-001-sim-jobs-dlq"),
+                ("arn", "arn:aws:sqs:ap-south-1:1:dev-wl-acme-00001-sim-jobs"),
+                ("dlq_url", "https://sqs/1/dev-wl-acme-00001-sim-jobs-dlq"),
             ],
         );
         let p = service_policy(&[&bucket, &queue], "ap-south-1", "1");
         let s = &p["Statement"];
         assert_eq!(
             s[0]["Resource"][0],
-            "arn:aws:s3:::wl-acme-dev-001-sim-assets-abc"
+            "arn:aws:s3:::dev-wl-acme-00001-sim-assets-abc"
         );
         assert_eq!(
             s[1]["Resource"][0],
-            "arn:aws:s3:::wl-acme-dev-001-sim-assets-abc/*"
+            "arn:aws:s3:::dev-wl-acme-00001-sim-assets-abc/*"
         );
         assert_eq!(
             s[2]["Resource"],
             json!([
-                "arn:aws:sqs:ap-south-1:1:wl-acme-dev-001-sim-jobs",
-                "arn:aws:sqs:ap-south-1:1:wl-acme-dev-001-sim-jobs-dlq"
+                "arn:aws:sqs:ap-south-1:1:dev-wl-acme-00001-sim-jobs",
+                "arn:aws:sqs:ap-south-1:1:dev-wl-acme-00001-sim-jobs-dlq"
             ])
         );
         // A queue only: no S3 statements at all.

@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::bail;
 use clap::Subcommand;
-use ikit_app::{ImportStatus, ScriptAddRequest, ScriptPreview, ScriptRunRequest};
+use ikit_app::{App, ImportStatus, ScriptAddRequest, ScriptPreview, ScriptRunRequest};
 use ikit_core::Interpreter;
+use inquire::Select;
 
 use crate::Ctx;
 use crate::output::{Output, print_json, table};
@@ -34,6 +35,10 @@ pub enum ScriptCmd {
         /// `PGPASS=@service.postgres.env.POSTGRES_PASSWORD` (repeatable).
         #[arg(long = "param", value_name = "NAME=VALUE")]
         params: Vec<String>,
+        /// Let ikit set the env vars the script sets itself (e.g. `DATABASE_URL=`) without
+        /// asking: the file gets them as header params.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// List the org's scripts.
     #[command(alias = "ls")]
@@ -45,8 +50,20 @@ pub enum ScriptCmd {
         #[arg(long)]
         body: bool,
     },
-    /// Print a script exactly as it was added.
-    Export { name: String },
+    /// Print a script exactly as it was added (or an earlier version of it).
+    Export {
+        name: String,
+        /// A saved version (see `ikit script versions`) instead of the current one.
+        #[arg(long)]
+        version: Option<i64>,
+    },
+    /// List a script's saved versions, newest first: each body it was added with, and who
+    /// added it. `export --version` prints one; adding that file again restores it.
+    Versions {
+        name: String,
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+    },
     /// Remove a script and its history (refused while a hook runs it).
     #[command(alias = "remove")]
     Rm {
@@ -77,9 +94,14 @@ pub enum ScriptCmd {
         /// Seconds before the script is stopped (default: its header's, or 600).
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
-        /// Only show what it would run with.
+        /// Only show what it would run with, whether its `check:` says it's already done,
+        /// and what it would do (scripts that honour IKIT_DRY_RUN=1).
         #[arg(long)]
         dry_run: bool,
+        /// Run even when its `check:` says it's done, or it isn't safe to run twice and
+        /// already succeeded on the workload.
+        #[arg(long)]
+        force: bool,
         #[arg(long, short)]
         yes: bool,
         /// Arguments passed to the script, after `--`.
@@ -144,6 +166,114 @@ fn print_preview(p: &ScriptPreview) {
             println!("  {line}");
         }
     }
+    if let Some(why) = &p.already_done {
+        println!("Already done: {why}. A run skips it (--force runs it anyway).");
+    }
+    if let Some(would) = &p.would {
+        println!("What it would do (dry run):");
+        for line in would.lines() {
+            println!("  {line}");
+        }
+    }
+}
+
+/// Env vars the script sets in its body that ikit should set (a `DATABASE_URL=` line, a
+/// password written into the file): shows the header params and body lines that hand them to
+/// ikit and, once agreed (or with --yes), edits the file. Without a prompt it only warns.
+async fn offer_params(
+    ctx: &Ctx,
+    app: &App,
+    file: &Path,
+    interpreter: Option<Interpreter>,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let found = app.script_suggestions(file, interpreter).await?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let ask = ctx.interactive && !yes && ctx.output != Output::Json;
+    let at = |line: usize| format!("{}:{line}", file.display());
+    let mut params = Vec::new();
+    let mut lines = Vec::new();
+    let mut notes = Vec::new();
+    for s in &found {
+        if s.declared {
+            lines.push((s.line, s.name.clone()));
+            notes.push(format!(
+                "{} overwrote the {} param ikit sets",
+                at(s.line),
+                s.name
+            ));
+            continue;
+        }
+        let source = match s.sources.as_slice() {
+            [] => {
+                let why = if s.literal_secret {
+                    "writes a password into the file; keep it in ikit and read it with a param"
+                } else {
+                    "sets it to nothing, and no service declares it"
+                };
+                crate::warn(format!("{} {} {why}", at(s.line), s.name));
+                continue;
+            }
+            [one] => one.clone(),
+            many if ask => Select::new(
+                &format!("{} ({}): whose value should it get?", s.name, at(s.line)),
+                many.to_vec(),
+            )
+            .prompt()?,
+            many => {
+                crate::warn(format!(
+                    "{} {} is declared by several services ({}); declare it in the header as `{}: <source>`",
+                    at(s.line),
+                    s.name,
+                    many.join(", "),
+                    s.name
+                ));
+                continue;
+            }
+        };
+        if s.literal_secret {
+            notes.push(format!(
+                "{} the value written for {} is dropped: make sure ikit holds it ({source})",
+                at(s.line),
+                s.name
+            ));
+        }
+        params.push((s.name.clone(), source));
+        lines.push((s.line, s.name.clone()));
+    }
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let body = std::fs::read_to_string(file)?;
+    let new = App::script_rewrite(&body, &params, &lines)?;
+    // On stderr, so `-o json` output stays clean.
+    eprintln!("ikit can set these instead of {}:", file.display());
+    for (name, source) in &params {
+        eprintln!("  + #     {name}: {source}   (header param)");
+    }
+    let old: Vec<&str> = body.lines().collect();
+    for (n, name) in &lines {
+        eprintln!("  - {}", old[n - 1]);
+        eprintln!("  + : \"${{{name}:?set by ikit ...}}\"   (line {n}, fails the run if unset)");
+    }
+    for note in &notes {
+        eprintln!("  note: {note}");
+    }
+    let apply = if yes {
+        true
+    } else if ask {
+        ctx.confirm(&format!("Update {}?", file.display()), false)?
+    } else {
+        crate::warn("not applied: run `ikit script add` in a terminal, or with --yes");
+        false
+    };
+    if apply {
+        std::fs::write(file, new)?;
+        eprintln!("Updated {}.", file.display());
+    }
+    Ok(())
 }
 
 pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
@@ -156,16 +286,21 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
             interpreter,
             description,
             params,
+            yes,
         } => {
+            offer_params(ctx, &app, &file, interpreter, yes).await?;
             let report = app
-                .script_add(ScriptAddRequest {
-                    file,
-                    name,
-                    runs_on,
-                    interpreter,
-                    description,
-                    params: parse_params(&params)?,
-                })
+                .script_add_by(
+                    ScriptAddRequest {
+                        file,
+                        name,
+                        runs_on,
+                        interpreter,
+                        description,
+                        params: parse_params(&params)?,
+                    },
+                    &super::deploy::actor(),
+                )
                 .await?;
             if ctx.output == Output::Json {
                 return print_json(&report);
@@ -282,8 +417,31 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
                 println!("\n{}", s.body);
             }
         }
-        ScriptCmd::Export { name } => {
-            print!("{}", app.script_show(&name).await?.body);
+        ScriptCmd::Export { name, version } => match version {
+            Some(id) => print!("{}", app.script_version(&name, id).await?.body),
+            None => print!("{}", app.script_show(&name).await?.body),
+        },
+        ScriptCmd::Versions { name, limit } => {
+            let versions = app.script_versions(&name, limit).await?;
+            if ctx.output == Output::Json {
+                return print_json(&versions);
+            }
+            let mut t = table(&["VERSION", "SAVED", "BY", "CHECKSUM", "LINES", "FROM"]);
+            for (i, v) in versions.iter().enumerate() {
+                t.add_row(vec![
+                    if i == 0 {
+                        format!("{} (current)", v.id)
+                    } else {
+                        v.id.to_string()
+                    },
+                    v.saved_at.format("%Y-%m-%d %H:%M:%S").to_string(),
+                    v.saved_by.clone(),
+                    short(&v.checksum).to_owned(),
+                    v.body.lines().count().to_string(),
+                    v.source.clone().unwrap_or_default(),
+                ]);
+            }
+            println!("{t}");
         }
         ScriptCmd::Rm { name, yes } => {
             if ctx.confirm(&format!("Remove script {name} and its history?"), yes)? {
@@ -302,6 +460,7 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
             database,
             timeout,
             dry_run,
+            force,
             yes,
             args,
         } => {
@@ -323,6 +482,7 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
                 timeout: timeout.map(Duration::from_secs),
                 expected_checksum: None,
                 database,
+                force,
             };
             let preview = app.script_preview(&req).await?;
             if dry_run {
@@ -362,10 +522,16 @@ pub async fn run(ctx: &Ctx, cmd: ScriptCmd) -> anyhow::Result<()> {
                 bail!("script {} {why} (run {})", report.script, report.run_id);
             }
             if ctx.output == Output::Table {
-                println!(
-                    "Script {} finished on {} (run {}).",
-                    report.script, report.workload, report.run_id
-                );
+                match &report.skipped {
+                    Some(why) => println!(
+                        "Script {} skipped on {} (run {}): {why}.",
+                        report.script, report.workload, report.run_id
+                    ),
+                    None => println!(
+                        "Script {} finished on {} (run {}).",
+                        report.script, report.workload, report.run_id
+                    ),
+                }
             }
         }
         ScriptCmd::History { name, limit } => {

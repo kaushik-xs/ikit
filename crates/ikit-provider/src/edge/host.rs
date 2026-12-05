@@ -3,7 +3,7 @@
 //! script that changes something holds `/etc/ikit/edge/.lock`, so applies from different
 //! orgs or machines take turns.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ikit_core::{EdgeKind, HostManifest};
 use serde::Serialize;
@@ -49,6 +49,37 @@ pub struct HostProbe {
     pub manifest: Option<Result<HostManifest, String>>,
     /// Site files (other than the placeholder) and their headers.
     pub sites: Vec<(String, Option<SiteHeader>)>,
+    /// Caddy's whole config as `caddy adapt` resolves it (imports, snippets, ikit's own site
+    /// files included), or why it could not be read. `None`: no Caddy or no Caddyfile.
+    pub caddy_config: Option<Result<ProxyConfig, String>>,
+}
+
+/// What a proxy's config serves, read from `caddy adapt` JSON.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ProxyConfig {
+    /// One per top-level route of each server.
+    pub routes: Vec<ProxyRoute>,
+    /// Ports the proxy's servers listen on (`:8081`), besides any it binds for HTTPS.
+    pub listen: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ProxyRoute {
+    /// The route's host matchers; empty when it answers any host (a `:8081 { … }` site).
+    pub hosts: Vec<String>,
+    /// Every `reverse_proxy` upstream under it, as written: `localhost:3000`, `app:8080`,
+    /// `unix//run/x.sock`.
+    pub dials: Vec<String>,
+}
+
+impl ProxyRoute {
+    /// The host and port a dial reaches: `localhost:3000` → `("localhost", 3000)`, `:3000` →
+    /// `("", 3000)`. `None` for unix sockets, placeholders and port ranges.
+    pub fn dial_port(dial: &str) -> Option<(&str, u16)> {
+        let dial = dial.strip_prefix("tcp/").unwrap_or(dial);
+        let (host, port) = dial.rsplit_once(':')?;
+        Some((host.trim_matches(['[', ']']), port.parse().ok()?))
+    }
 }
 
 impl HostProbe {
@@ -62,6 +93,41 @@ impl HostProbe {
                 own.is_none_or(|o| !process.starts_with(o))
             })
             .map(String::as_str)
+            .collect()
+    }
+
+    /// Routes of Caddy's config that ikit did not write: those whose hosts are not all in an
+    /// ikit site file. Empty when the config could not be read.
+    pub fn hand_written_routes(&self) -> Vec<&ProxyRoute> {
+        let ikit = self.ikit_hosts();
+        match &self.caddy_config {
+            Some(Ok(c)) => c
+                .routes
+                .iter()
+                .filter(|r| {
+                    r.hosts.is_empty() || r.hosts.iter().any(|h| !ikit.contains(h.as_str()))
+                })
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    /// Hosts the Caddy config serves that no ikit site file does.
+    pub fn hand_written_hosts(&self) -> BTreeSet<&str> {
+        let ikit = self.ikit_hosts();
+        self.hand_written_routes()
+            .into_iter()
+            .flat_map(|r| r.hosts.iter().map(String::as_str))
+            .filter(|h| !ikit.contains(h))
+            .collect()
+    }
+
+    /// Every host an ikit site file answers for, of any org.
+    fn ikit_hosts(&self) -> BTreeSet<&str> {
+        self.sites
+            .iter()
+            .filter_map(|(_, h)| h.as_ref())
+            .flat_map(SiteHeader::hosts)
             .collect()
     }
 
@@ -108,6 +174,19 @@ fi
             pkg = srv.package,
         ));
     }
+    // shortcut: `{$VAR}` placeholders resolve from this shell's env, not the service's
+    // EnvironmentFile; upgrade if hand-written configs lean on env-only upstreams.
+    let caddy = server(EdgeKind::Caddy).main_config;
+    s.push_str(&format!(
+        r#"if command -v caddy >/dev/null 2>&1 && [ -r {caddy} ]; then
+  if adapted=$(caddy adapt --config {caddy} --adapter caddyfile 2>/dev/null); then
+    echo @@adapt; printf '%s\n' "$adapted"; echo @@end
+  else
+    echo "adapt.error=$(caddy adapt --config {caddy} --adapter caddyfile 2>&1 | tail -n 1)"
+  fi
+fi
+"#
+    ));
     s.push_str(&format!(
         r#"if command -v ss >/dev/null 2>&1; then
   ss -ltnpH 2>/dev/null | awk '$4 ~ /:(80|443)$/ {{ print "listen=" $4 " " $6 }}'
@@ -165,6 +244,11 @@ pub fn parse_probe(stdout: &str) -> HostProbe {
             );
             continue;
         }
+        if line == "@@adapt" {
+            let json: String = lines.by_ref().take_while(|l| *l != "@@end").collect();
+            probe.caddy_config = Some(parse_adapted(&json));
+            continue;
+        }
         if let Some(name) = line.strip_prefix("@@site ") {
             flush(&mut probe, &mut site);
             site = Some((name.to_owned(), String::new()));
@@ -189,6 +273,7 @@ pub fn parse_probe(stdout: &str) -> HostProbe {
                     _ => None,
                 }
             }
+            "adapt.error" => probe.caddy_config = Some(Err(format!("caddy adapt failed: {value}"))),
             "listen" => {
                 let (addr, users) = value.split_once(' ').unwrap_or((value, ""));
                 probe
@@ -218,6 +303,57 @@ pub fn parse_probe(stdout: &str) -> HostProbe {
     }
     flush(&mut probe, &mut site);
     probe
+}
+
+/// Reads `caddy adapt` JSON: each server's listen ports and, per top-level route, its host
+/// matchers and every `reverse_proxy` upstream beneath it.
+fn parse_adapted(json: &str) -> Result<ProxyConfig, String> {
+    use serde_json::Value;
+    fn dials(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                if m.get("handler").and_then(Value::as_str) == Some("reverse_proxy") {
+                    out.extend(
+                        m.get("upstreams")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|u| u.get("dial")?.as_str().map(str::to_owned)),
+                    );
+                }
+                m.values().for_each(|c| dials(c, out));
+            }
+            Value::Array(a) => a.iter().for_each(|c| dials(c, out)),
+            _ => {}
+        }
+    }
+    let strs = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect()
+    };
+    let v: Value =
+        serde_json::from_str(json).map_err(|e| format!("caddy adapt output is not JSON: {e}"))?;
+    let mut config = ProxyConfig::default();
+    let servers = v.pointer("/apps/http/servers").and_then(Value::as_object);
+    for srv in servers.into_iter().flat_map(|s| s.values()) {
+        config.listen.extend(
+            strs(&srv["listen"])
+                .iter()
+                .filter_map(|l| ProxyRoute::dial_port(l).map(|(_, p)| p)),
+        );
+        for route in srv["routes"].as_array().into_iter().flatten() {
+            let mut r = ProxyRoute::default();
+            for m in route["match"].as_array().into_iter().flatten() {
+                r.hosts.extend(strs(&m["host"]));
+            }
+            dials(&route["handle"], &mut r.dials);
+            config.routes.push(r);
+        }
+    }
+    Ok(config)
 }
 
 /// Creates the edge folders and takes the lock for the rest of the script.
@@ -676,6 +812,48 @@ listen=[::]:443 users:(("nginx",pid=11,fd=7))
         assert_eq!(site.routes[0].path, None);
         assert_eq!(site.routes[1].path.as_deref(), Some("/api"));
         assert_eq!(p.sites[1], ("broken.conf".to_owned(), None));
+    }
+
+    /// Real `caddy adapt` output (v2.11) for a hand-written Caddyfile with a snippet, an
+    /// import, a nested `handle`, a `:8081` site, and an ikit site file for `acme.com`.
+    const ADAPTED: &str = r#"{"apps": {"http": {"servers": {"srv0": {"listen": [":443"], "routes": [{"match": [{"host": ["app.foo.com", "www.foo.com"]}], "handle": [{"handler": "subroute", "routes": [{"handle": [{"encodings": {"gzip": {}}, "handler": "encode", "prefer": ["gzip"]}, {"handler": "reverse_proxy", "upstreams": [{"dial": "localhost:3000"}, {"dial": "127.0.0.1:3001"}]}]}]}], "terminal": true}, {"match": [{"host": ["api.foo.com"]}], "handle": [{"handler": "subroute", "routes": [{"handle": [{"handler": "subroute", "routes": [{"handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "app:8080"}, {"dial": "unix//run/x.sock"}, {"dial": "10.0.0.5:9000"}]}]}]}], "match": [{"path": ["/v1/*"]}]}]}], "terminal": true}, {"match": [{"host": ["x.foo.com"]}], "handle": [{"handler": "subroute", "routes": [{"handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "localhost:5000"}]}]}]}], "terminal": true}]}, "srv1": {"listen": [":8081"], "routes": [{"handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "[::1]:4000"}]}]}]}}}}}"#;
+
+    #[test]
+    fn reads_the_caddy_config() {
+        let out = format!(
+            "@@adapt\n{ADAPTED}\n@@end\n@@site acme__wl.conf\n# ikit site acme wl\n\
+             # ikit route x.foo.com / 20000 acme\n"
+        );
+        let p = parse_probe(&out);
+        let c = p.caddy_config.clone().unwrap().unwrap();
+        assert_eq!(c.listen, [443, 8081]);
+        assert_eq!(c.routes[0].hosts, ["app.foo.com", "www.foo.com"]);
+        assert_eq!(c.routes[0].dials, ["localhost:3000", "127.0.0.1:3001"]);
+        assert_eq!(
+            c.routes[1].dials,
+            ["app:8080", "unix//run/x.sock", "10.0.0.5:9000"]
+        );
+        // x.foo.com is ikit's own site; the `:8081` site answers any host.
+        let hand: Vec<_> = p
+            .hand_written_routes()
+            .iter()
+            .map(|r| r.dials.clone())
+            .collect();
+        assert_eq!(hand.len(), 3);
+        assert_eq!(hand[2], ["[::1]:4000"]);
+        assert!(p.hand_written_hosts().contains("api.foo.com"));
+        assert!(!p.hand_written_hosts().contains("x.foo.com"));
+        assert_eq!(ProxyRoute::dial_port("[::1]:4000"), Some(("::1", 4000)));
+        assert_eq!(ProxyRoute::dial_port("unix//run/x.sock"), None);
+        assert_eq!(ProxyRoute::dial_port("{http.upstream}"), None);
+        let failed = parse_probe("adapt.error=Error: unexpected '}'\n");
+        assert!(failed.caddy_config.unwrap().is_err());
+        assert!(
+            parse_probe("@@adapt\nnot json\n@@end\n")
+                .caddy_config
+                .unwrap()
+                .is_err()
+        );
     }
 
     #[test]

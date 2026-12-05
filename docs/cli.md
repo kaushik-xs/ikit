@@ -14,12 +14,25 @@ Manage orgs: each has its own state database, registry, targets and workloads
 
 ### `ikit org create`
 
-Create an org with its own state database, seeded registry and config
+Create an org with its own state database, an empty registry and config
 
 - `<NAME>`
 - `--display-name`
-- `--prefix` Workload name prefix (default: wl-<name>, giving wl-<name>-<env>-<nnn>)
+- `--prefix` Workload name prefix (default: wl-<name>, giving <env>-wl-<name>-<nnnnn>)
 - `--envs` Environments, comma-separated (default: dev,qa,stg,prod)
+- `--color` The org's color, #rrggbb: the console's accent while it shows this org
+- `--logo` The org's logo, an https:// image URL, shown by the console
+
+### `ikit org set`
+
+Change an org's display name, color or logo (default: the active org).
+
+e.g. `ikit org set --color '#22c55e'`, `ikit org set globex --color ""` (clears it).
+
+- `<NAME>`
+- `--display-name` Pass "" to clear
+- `--color` #rrggbb, the console's accent for this org; pass "" to clear
+- `--logo` https:// image URL shown by the console; pass "" to clear
 
 ### `ikit org list`
 
@@ -78,7 +91,7 @@ Keep the org's secrets in an encrypted file that travels with its state, readabl
 
 #### `ikit org secrets init`
 
-Move the org's secrets from the keychain into secrets/org.age, readable by this machine's key and any --recipient. Keychain copies stay until `forget-keychain`
+Start the org's encrypted secrets file, secrets/org.age, readable by this machine's key (created if needed) and any --recipient, moving in what older versions kept in the keychain (deleted from it once read back). Any command that changes an org does this too; run it first to add --recipients such as a recovery key
 
 - `--recipient` Another public key that can read the secrets, e.g. a recovery key (repeatable)
 
@@ -124,7 +137,7 @@ Fail if a secrets file has no recovery key or too few people to read it
 
 #### `ikit org secrets forget-keychain`
 
-Delete the keychain copies of secrets the encrypted file now holds
+Delete keychain copies, left by older versions, of secrets the encrypted file holds
 
 - `-y`, `--yes`
 
@@ -180,7 +193,7 @@ This machine's key for reading orgs' encrypted secrets
 
 ### `ikit identity create`
 
-Create this machine's key pair; the private key stays in the keychain. Share the printed public key so a teammate can grant it an org's secrets
+Create this machine's key pair; the private key goes in ~/.config/ikit/identity.txt (readable by you only). Share the printed public key so a teammate can grant it an org's secrets
 
 - `--replace` Replace the existing key. Orgs granted the old key must grant the new one
 - `--print-only` Print a new key pair without storing it: for a recovery key kept offline, or a CI key (set its private key as IKIT_AGE_IDENTITY)
@@ -268,8 +281,8 @@ Add a service with its first version. For full specs, use `ikit registry import`
 - `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
 - `--volume` Volume: NAME:/container/path (repeatable)
 - `--depends-on` Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable)
-- `--need` Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
-- `--env-from` Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url (repeatable)
+- `--need` Resource the service needs, created per workload: NAME:API[|API...][:OPTION,...] with APIs s3, sqs or amqp, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10, jobs:sqs|amqp (the code speaks either; each workload service picks one) or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
+- `--env-from` Env var filled from a reference: NAME[@API]=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url. With @API it is set only when the resource is on that API, e.g. AMQP_URL@amqp=resource:jobs.url (repeatable)
 - `--command` Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py". Arguments containing spaces need `registry import`. With `version set`, "" clears it
 - `--replicas` Containers to run per instance (compose deploy.replicas), e.g. 3 workers on one queue
 - `--display-name`
@@ -277,6 +290,7 @@ Add a service with its first version. For full specs, use `ikit registry import`
 - `--tag` Tag for filtering (repeatable)
 - `--owner`
 - `--homepage`
+- `--icon` Logo shown next to the service: an image URL (see `ikit registry search`)
 
 ### `ikit registry set`
 
@@ -287,6 +301,7 @@ Change a service's details: description, tags, category, owner, homepage
 - `--description` Pass "" to clear
 - `--owner` Pass "" to clear
 - `--homepage` Pass "" to clear
+- `--icon` Logo URL; pass "" to clear
 - `--category`
 - `--tag` Replace all tags (repeatable)
 - `--add-tag`
@@ -311,8 +326,8 @@ Change an existing version in place: image, digest, notes, or spec entries. Spec
 - `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
 - `--volume` Volume: NAME:/container/path (repeatable)
 - `--depends-on` Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable)
-- `--need` Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
-- `--env-from` Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url (repeatable)
+- `--need` Resource the service needs, created per workload: NAME:API[|API...][:OPTION,...] with APIs s3, sqs or amqp, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10, jobs:sqs|amqp (the code speaks either; each workload service picks one) or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
+- `--env-from` Env var filled from a reference: NAME[@API]=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url. With @API it is set only when the resource is on that API, e.g. AMQP_URL@amqp=resource:jobs.url (repeatable)
 - `--command` Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py". Arguments containing spaces need `registry import`. With `version set`, "" clears it
 - `--replicas` Containers to run per instance (compose deploy.replicas), e.g. 3 workers on one queue
 - `--remove-env`
@@ -320,6 +335,11 @@ Change an existing version in place: image, digest, notes, or spec entries. Spec
 - `--remove-volume`
 - `--remove-depends-on`
 - `--remove-need`
+- `--optional-env` Optional env var without a default: set per workload, or left out (repeatable)
+- `--optional-secret-env` Optional secret env var: set per workload in the keychain, or left out (repeatable)
+- `--env-description` An env var's description, shown where its value is set; "" clears it (repeatable)
+- `--env-file` Declare the vars of a .env file: NAME=VALUE becomes optional with that default, NAME= optional without one. Names also given to --secret-env or --optional-secret-env are declared secret and their value in the file is ignored: set it per workload (`ikit svc set --env-file`)
+- `--onward` Make the env var changes to this version and every later one, so they aren't lost on the next upgrade. Only env var changes can go with it
 - `-y`, `--yes` Skip the confirmation when workloads use this version
 
 #### `ikit registry version add`
@@ -336,8 +356,8 @@ Add a version. Without spec flags, the spec is copied from --from or the newest 
 - `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
 - `--volume` Volume: NAME:/container/path (repeatable)
 - `--depends-on` Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable)
-- `--need` Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
-- `--env-from` Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url (repeatable)
+- `--need` Resource the service needs, created per workload: NAME:API[|API...][:OPTION,...] with APIs s3, sqs or amqp, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10, jobs:sqs|amqp (the code speaks either; each workload service picks one) or assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable)
+- `--env-from` Env var filled from a reference: NAME[@API]=resource:<name>.<field> (or service:…), e.g. SQS_QUEUE_URL=resource:jobs.url. With @API it is set only when the resource is on that API, e.g. AMQP_URL@amqp=resource:jobs.url (repeatable)
 - `--command` Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py". Arguments containing spaces need `registry import`. With `version set`, "" clears it
 - `--replicas` Containers to run per instance (compose deploy.replicas), e.g. 3 workers on one queue
 
@@ -377,6 +397,20 @@ Remove a service and all its versions (refused while workloads use it)
 - `<NAME>`
 - `-y`, `--yes`
 
+### `ikit registry builtin`
+
+Ready-made services with full specs (postgres, valkey). A new org's registry starts empty; add the ones you want
+
+#### `ikit registry builtin list`
+
+List them, and whether each is in the registry already
+
+#### `ikit registry builtin add`
+
+Add them to the registry with their healthchecks, volumes and env, e.g. `ikit registry builtin add postgres valkey`. Ones already there are left as they are
+
+- `<NAMES>`
+
 ### `ikit registry import`
 
 Import services from a registry.yaml file
@@ -390,17 +424,55 @@ Write the registry as YAML (to stdout, or --file)
 
 - `-f`, `--file`
 
+### `ikit registry env-history`
+
+What changed in a service's env: its versions' declarations (the image) and the values environments set, newest first, with who and when. Secrets by name only
+
+- `<NAME>`
+- `--var` Only this var's changes
+- `--image-only` Only the image's changes, no environment's
+- `--limit` At most this many
+
+### `ikit registry env-compare`
+
+A service's env side by side in every environment running it: each var's value (set there, or the image's default) per environment, the ones that differ marked. Secrets show only whether they are set
+
+- `<NAME>`
+- `--differences` Only the vars whose values differ
+
 ### `ikit registry usage`
 
 Show which workload services use a registry service
 
-- `<NAME>`
+- `<NAME>` Leave out to list what uses every service
 
 ### `ikit registry outdated`
 
 Workload services on older or deprecated versions (run `registry sync` first to learn about new upstream tags). Exits 2 when any are found
 
 - `--current` Only the selected workload (--wl or the active one) instead of the whole org
+
+### `ikit registry search`
+
+Search the public image catalog (Docker Hub) for images to add, with their logos. Without a query, lists the official images of --category (or all of them).
+
+e.g. `ikit registry search postgres`, `ikit registry search --category data`.
+
+- `<QUERY>`
+- `--category` Only images that fit this category: app, platform or data
+- `--limit` How many to show
+
+### `ikit registry tags`
+
+List an image's version tags, newest first: from Docker Hub, GHCR or any registry (private ones with `ikit registry login`). e.g. `ikit registry tags postgres`
+
+- `<IMAGE>` Image without a tag, e.g. postgres or ghcr.io/acme/orders-api
+- `--pre` Include prerelease tags (e.g. 2.0.0-rc.1)
+- `--limit` Only the newest N (default: all)
+
+### `ikit registry icons`
+
+Fill in the icon of every service that has none, from the catalog logo of its image (Docker Hub images only)
 
 ### `ikit registry sync`
 
@@ -421,9 +493,29 @@ Store credentials for a private image registry; `ikit apply` logs the target in 
 
 List stored registry logins
 
+### `ikit registry ghcr`
+
+List the container packages on GHCR that the ghcr.io login can see, private ones included: its user's, those of every owner of a GHCR image in the registry, and those of the owners added with `ghcr add-owner`. Needs a classic token with read:packages (`ikit registry login ghcr.io`)
+
+#### `ikit registry ghcr owners`
+
+List the added owners
+
+#### `ikit registry ghcr add-owner`
+
+Also list a GitHub user's or org's packages, with the org's one ghcr.io login (its private ones show when the token can see them)
+
+- `<OWNER>`
+
+#### `ikit registry ghcr rm-owner`
+
+Stop listing an added owner's packages
+
+- `<OWNER>`
+
 ### `ikit registry logout`
 
-Remove a registry login and its keychain entry
+Remove a registry login and its stored password
 
 - `<HOST>`
 
@@ -479,6 +571,8 @@ Check a target is reachable and ready for workloads
 Show the host ports in use or claimed on a VM target, who holds each, and what is still free in `ports.range`
 
 - `<NAME>`
+- `--reserve` Keep ikit off this host port (something outside ikit needs it), in the org's config.yaml `ports.reserved`
+- `--unreserve` Let ikit hand this host port out again
 
 ### `ikit target use-zt`
 
@@ -540,14 +634,15 @@ Remove an attached target from ikit (the host or cluster is not touched)
 
 ## `ikit wl`
 
-Manage workloads (<prefix>-<env>-<nnn>, e.g. wl-acme-dev-001)
+Manage workloads (named <env>-<prefix>-<nnnnn>, e.g. dev-wl-acme-00001, unless given a name)
 
 ### `ikit wl create`
 
-Create wl-<env>-<nnn> on a target and select it
+Create a workload on a target and select it
 
 - `--env` Environment from config.yaml (dev, qa, stg, prod by default)
 - `--target` Target to run on (see `ikit target list`)
+- `--name` Its name, with any of {org}, {prefix}, {env}, {target} and {nnnnn} (the env's next number, 00001…), e.g. `api-{env}` [default: {env}-{prefix}-{nnnnn}]
 
 ### `ikit wl list`
 
@@ -602,6 +697,27 @@ Show which workloads the selected one links to, and which link to it
 
 - `<NAME>`
 
+### `ikit wl promote`
+
+Promote: move the selected workload's services (or --wl's) to the versions `--from` runs, e.g. uat to what dev runs now, each pinned to that version. Values stay: each environment keeps its own. Deploy afterwards with `ikit apply`
+
+- `--from` The workload whose versions to take
+- `--dry-run` Show what would change, and stop
+
+### `ikit wl save-stack`
+
+Save the selected workload as a stack: a folder `ikit up` deploys again, anywhere, on the same versions. Every service is pinned (`core@1.4.2`); the folder holds the recipe, those registry versions and the scripts its hooks run. Required secrets become questions; optional values stay with each environment
+
+- `<NAME>` The stack's name (a slug, e.g. orders-1-4)
+- `--dir` Folder to write [default: ./<name>]
+- `--description`
+- `--with-links` Also the workloads it links to (e.g. its platform workload), deployed first
+- `--replace` Replace a stack already in the folder
+- `--dry-run` Show the stack without writing it
+- `--pin-digests` Pin versions on a moving image tag (`:latest`) to the image's current digest first, so the stack deploys exactly that image (`registry version pin`)
+- `--ask-prompt` Ask a question with this prompt instead: `NAME=TEXT`, NAME as in the recipe's asks (repeatable)
+- `--ask-scope` Ask a question once for every env of the org (`NAME=org`) or per env (`NAME=env`) (repeatable)
+
 ## `ikit sg`
 
 Manage a workload's service groups (app, platform, data)
@@ -615,6 +731,7 @@ Add services from the registry to a group (created if needed). Without --service
 - `--with-deps` Add missing dependencies without asking
 - `--all-categories` Offer services from every category, not just this group's
 - `--set` Env value: SERVICE.KEY=VALUE (repeatable). Secrets come from prompts or IKIT_SECRET_<SERVICE>_<KEY>
+- `--backend` Backend for one of a service's own buckets or queues: SERVICE.NEED=BACKEND (repeatable), SERVICE being the instance name, e.g. sim.jobs=rabbitmq. It must speak one of the APIs the need lists. Others go on the env's binding; interactively, a need with several candidate backends is asked about
 
 ### `ikit sg list`
 
@@ -660,6 +777,12 @@ Show the logs of the workload's containers on its target (locally or over SSH)
 - `-n`, `--tail` Lines to show from the end of each log (default: all)
 - `--since` Only lines newer than this, e.g. 10m, 2h or 2026-11-28T10:00:00
 - `-t`, `--timestamps` Prefix each line with its timestamp
+
+## `ikit restart`
+
+Restart the workload's containers on its target (all of them, or these services), without recreating them: the same image, env and volumes. For a stuck service; `apply --force` recreates instead
+
+- `<SERVICES>` Services to restart (default: all of them)
 
 ## `ikit destroy`
 
@@ -830,6 +953,7 @@ The file's `# ikit:` header names it, says where it runs and maps the env vars i
 - `--interpreter` sh, bash, python3 or sql (default: sql for .sql files, else from the #! line)
 - `--description`
 - `--param` An env var the script reads: `NAME=value`, or `NAME=@source` to resolve it, e.g. `PGPASS=@service.postgres.env.POSTGRES_PASSWORD` (repeatable)
+- `-y`, `--yes` Let ikit set the env vars the script sets itself (e.g. `DATABASE_URL=`) without asking: the file gets them as header params
 
 ### `ikit script list`
 
@@ -844,9 +968,16 @@ Show a script's params, input and where it runs
 
 ### `ikit script export`
 
-Print a script exactly as it was added
+Print a script exactly as it was added (or an earlier version of it)
 
 - `<NAME>`
+
+### `ikit script versions`
+
+List a script's saved versions, newest first: each body it was added with, and who added it. `export --version` prints one; adding that file again restores it
+
+- `<NAME>`
+- `--limit`
 
 ### `ikit script rm`
 
@@ -866,7 +997,8 @@ Run a script against the selected workload (or --to), after showing what it will
 - `--csv` Use this CSV file instead of the rows built from the services
 - `--database` SQL scripts: the database to run in (default: the script's, else the service's)
 - `--timeout` Seconds before the script is stopped (default: its header's, or 600)
-- `--dry-run` Only show what it would run with
+- `--dry-run` Only show what it would run with, whether its `check:` says it's already done, and what it would do (scripts that honour IKIT_DRY_RUN=1)
+- `--force` Run even when its `check:` says it's done, or it isn't safe to run twice and already succeeded on the workload
 - `-y`, `--yes`
 - `<ARGS>` Arguments passed to the script, after `--`
 
@@ -876,6 +1008,29 @@ Show script runs, newest first (of every workload, or --wl's)
 
 - `<NAME>`
 - `--limit`
+
+## `ikit cred`
+
+Every credential the org keeps (service secrets, registry logins, provider profiles, MCP tokens): where each is used, and rotation. Values are never shown
+
+### `ikit cred list`
+
+List every credential the org keeps (service secrets, registry logins, provider profiles, MCP tokens) with where each is used. Values are never shown
+
+- `--kind` Only these kinds: service-secret, registry-login, profile or mcp-token
+
+### `ikit cred where`
+
+Show one credential and what reads it
+
+- `<ID>`
+
+### `ikit cred rotate`
+
+Give a credential a new value: generated (`--generate`, for secrets ikit generates) or read from a prompt or IKIT_SECRET_VALUE. Names the workloads to redeploy; nothing is redeployed by itself
+
+- `<ID>`
+- `--generate`
 
 ## `ikit mcp`
 
@@ -1045,6 +1200,10 @@ Stop a group (or, without --group, every group) joining a Docker network
 
 Route domains to the workload's services through the target's reverse proxy
 
+### `ikit route status`
+
+Each domain's health: whether its DNS points at the target and HTTPS answers
+
 ### `ikit route add`
 
 Route a domain (and optional path prefix) through the target's reverse proxy, with a certificate from ACME, to a service (its port is published on the host's loopback address only), to a folder of static files the proxy serves itself (`--static`), or to an address such as a process on the host (`--to`). Takes effect on the next apply
@@ -1126,10 +1285,11 @@ Show one resource: <service>.<resource>
 
 ### `ikit res bind`
 
-Create a resource on this backend instead of the one bound to the workload's env. Only before it exists
+Put a resource on this backend instead of the one bound to the workload's env; the backend must speak one of the APIs the service's need lists. Before it exists it just moves. Once it exists it is replaced: the next `ikit apply` creates a new one there and leaves the old one (nothing is copied) for `ikit res rm <resource> --replaced`
 
 - `<RESOURCE>`
 - `<BACKEND>`
+- `-y`, `--yes`
 
 ### `ikit res adopt`
 
@@ -1144,6 +1304,7 @@ Remove a resource no service needs any more (after `ikit svc rm`). One ikit crea
 
 - `<RESOURCE>`
 - `--keep` Forget it but leave it at the backend
+- `--replaced` Remove the ones it replaced when it was put on another backend, not it
 - `-y`, `--yes`
 
 ### `ikit res backend`
@@ -1247,6 +1408,33 @@ Manage individual services in a workload
 
 List the workload's services
 
+### `ikit svc add`
+
+Add registry services to the workload, one or many at once. Each goes into the group of its registry category unless --group says otherwise; without services, pick them interactively. Takes effect on the next `ikit apply`.
+
+e.g. `ikit svc add postgres@16`, `ikit svc add orders-api@^1.4 redis --group app`, `ikit svc add postgres@16 --name reports-db`.
+
+- `<SERVICES>` SERVICE[@CONSTRAINT], space or comma separated, e.g. postgres@16 redis. Constraints: latest, 1.4.2, 16, ^1.4
+- `-g`, `--group` Group for all of them: app, platform or data (default: each one's registry category)
+- `--name` Instance name, to run a registry service under another name or twice (e.g. a second postgres). Only with a single service
+- `--with-deps` Add missing dependencies without asking
+- `--set` Env value: SERVICE.KEY=VALUE (repeatable), SERVICE being the instance name. Secrets come from prompts or IKIT_SECRET_<SERVICE>_<KEY>
+- `--backend` Backend for one of a service's own buckets or queues: SERVICE.NEED=BACKEND (repeatable), SERVICE being the instance name, e.g. sim.jobs=rabbitmq. It must speak one of the APIs the need lists. Others go on the env's binding; interactively, a need with several candidate backends is asked about
+
+### `ikit svc edit`
+
+Change a service: move it to another group, switch its version constraint, and set, unset or generate env values, all in one step. Everything is checked against the result first, so a failed edit changes nothing. Takes effect on the next `ikit apply`.
+
+e.g. `ikit svc edit postgres --group platform --to ^17 POSTGRES_DB=orders`.
+
+- `<NAME>`
+- `-g`, `--group` Move it to this group: app, platform or data. Its container joins that group's network, so the next apply recreates it
+- `--to` New version constraint, e.g. ^17 or 17.2.0; the newest matching version is used
+- `<VALUES>` KEY=VALUE for non-secret vars
+- `--secret` Secret var to set; prompts, or reads IKIT_SECRET_<SERVICE>_<KEY> (repeatable)
+- `--unset` Var to unset (repeatable)
+- `--generate` Generate (or regenerate) a secret the registry marks `generate:` (repeatable)
+
 ### `ikit svc show`
 
 Show one service with its env schema
@@ -1282,6 +1470,58 @@ Set or unset env values
 - `--secret` Secret var to set; prompts, or reads IKIT_SECRET_<SERVICE>_<KEY> (repeatable)
 - `--unset`
 - `--generate` Generate (or regenerate) a secret the registry marks `generate:` (repeatable). Services that read it pick the new value up on their next apply
+- `--env-file` Set every value in a .env file, secrets included (vars the image marks secret go to the keychain). Empty values are skipped; KEY=VALUE arguments win over the file. A name the image doesn't declare is refused: declare it first with `ikit registry version set <service> <version> --onward --optional-env NAME`
+
+### `ikit svc harden`
+
+Harden a service over its env's profile: run as a user, a read-only root with tmpfs paths, drop every capability (and add some back), no-new-privileges, limits and log rotation. Unset fields take the profile's value. Takes effect on the next apply, e.g. `ikit svc harden nginx --user 101 --tmpfs /var/cache/nginx --tmpfs /var/run`
+
+- `<NAME>`
+- `--user` uid[:gid] or a user name the image knows
+- `--read-only`
+- `--tmpfs` A writable in-memory path (repeatable; replaces the list)
+- `--cap-drop-all`
+- `--cap-add` A capability added back, e.g. NET_BIND_SERVICE (repeatable; replaces the list)
+- `--no-new-privileges`
+- `--pids-limit`
+- `--memory` e.g. 512M
+- `--cpus` e.g. 1.0
+- `--log-max-size` Size of each log file, e.g. 10m
+- `--log-max-file`
+- `--unset` Clear a field so the profile's value applies, e.g. --unset user (repeatable)
+
+### `ikit svc security`
+
+Each service's hardening: its score now and after the next deploy, and what it runs with, its own settings marked
+
+- `<NAME>` One service (default: every one)
+
+### `ikit svc env`
+
+Print the service's env as a .env file. The values set in this workload are lines; the image's defaults, vars filled at deploy (`from:`) and unset ones are comments. Secret values are left out unless --secrets, which asks first.
+
+e.g. `ikit svc env authrs > authrs.env`, then `ikit svc set authrs --env-file authrs.env`.
+
+- `<NAME>`
+- `--secrets` Include secret values in clear text
+- `-y`, `--yes` With --secrets: skip the confirmation
+
+### `ikit svc env-history`
+
+What changed in the service's env (every service's, without a name), newest first: who, when, and the value before and after (secrets by name only)
+
+- `<NAME>`
+- `--var` Only this var's changes
+- `--limit` At most this many
+
+### `ikit svc env-restore`
+
+Put the service's env back to how it was before a change (and everything after it), from `ikit svc env-history`. Plain values come back; what wasn't set then is unset. A secret that had another value before has to be entered again: its old value isn't kept. Takes effect on the next `ikit apply`
+
+- `<NAME>`
+- `--to` The change's number (ID in `ikit svc env-history`)
+- `--dry-run` Only show what it would do
+- `-y`, `--yes` Skip the confirmation
 
 ### `ikit svc publish`
 
@@ -1290,14 +1530,14 @@ Publish container ports on the target's host, or stop publishing them. Takes eff
 Give only the container port (`80`, or `127.0.0.1::5432` for one address) and ikit picks a free host port from `ports.range` in config.yaml, skipping ports in use on the target and reserved ones. A port it picked stays the same until you remove it.
 
 - `<NAME>`
-- `<PORTS>` CONTAINER, BIND::CONTAINER or [BIND:]HOST:CONTAINER, each with an optional /udp, e.g. 80, 127.0.0.1::5432 or 8080:80 (repeatable)
+- `<PORTS>` CONTAINER, BIND::CONTAINER or [BIND:]HOST:CONTAINER, each with an optional /udp, e.g. 80, 10.147.20.5::5432 or 8080:80 (repeatable). Without BIND it listens on 127.0.0.1 (this machine only); 0.0.0.0 publishes on every interface, which Docker opens past UFW and which envs in `ports.refuse_all_interfaces` refuse
 - `--auto` Publish every port the registry declares for the service, at host ports ikit picks
 - `--bind` With --auto: publish on this address only, e.g. 127.0.0.1
 - `--remove` Host port to stop publishing (repeatable)
 
 ### `ikit svc rm`
 
-Remove services and their keychain secrets
+Remove one or more services and their keychain secrets, e.g. `ikit svc rm redis worker`. `ikit sg rm <group>` removes a whole group
 
 - `<NAMES>`
 - `-y`, `--yes`
@@ -1322,6 +1562,27 @@ Say what needs someone: failed deploys, targets that don't answer, containers th
 
 - `--all-orgs` Every org on this machine
 
+## `ikit open`
+
+Open the workload to browsers: publish the browser-facing ports (`public: true` in the registry: a UI, its API, a realtime socket) of it and the workloads it links to, on this machine (127.0.0.1) or --bind ADDR, each on a free port that then stays. Env vars reading `service:<name>.public_url` follow on the next `ikit apply`
+
+- `--bind` The address to publish on: 127.0.0.1 (this machine only, the default), a private or ZeroTier address for your network
+- `--status` Only show where each browser-facing port is reached; change nothing
+
+## `ikit expose`
+
+Expose a service on a domain through the target's reverse proxy, in one step: checks the proxy is there (never installs it: `ikit target edge install`) and that the domain's DNS points at the target, picks the port that faces browsers (`http`, else the first), adds the route. Takes effect on the next `ikit apply`, which writes, checks and reloads the Caddyfile and gets the certificate. `--check` only checks
+
+- `<SERVICE>`
+- `--domain` The domain, e.g. app.acme.com
+- `--port` Container port number or registry port name (default: `http`, else the first)
+- `--path` Path prefix, e.g. /api
+- `--check` Only check the proxy and DNS; change nothing
+
+## `ikit version`
+
+This build of ikit: its release, the git commit it was built from and when (`-o json` for tools such as ikit-console, which warns when it runs another build)
+
 ## `ikit ask`
 
 Answer a question from what ikit knows, e.g. `ikit ask what is broken`. No AI is involved and nothing leaves this machine
@@ -1331,6 +1592,13 @@ Answer a question from what ikit knows, e.g. `ikit ask what is broken`. No AI is
 ## `ikit env`
 
 Whole environments: an app workload and the platform workload it uses
+
+### `ikit env hardening`
+
+Show each env's hardening profile, or set one: off, baseline (no-new-privileges, a pids limit, log rotation), restricted (also every capability dropped, a read-only root, memory and CPU limits) or custom (config.yaml `hardening.custom`). Services change on their next apply; `ikit plan` shows each field
+
+- `<ENV>`
+- `<PROFILE>`
 
 ### `ikit env list`
 
@@ -1386,7 +1654,3 @@ Bring a whole env up from a recipe: asks for the domains and secrets once, works
 - `--tls` How the domains are served (default: what the env uses, else acme)
 - `--dry-run` Show what would change, and stop
 - `-y`, `--yes` Skip the confirmation
-
-## `ikit tui`
-
-Open a terminal UI over the whole flow (orgs, registry, targets, workloads, deploys, routes, hooks, ...). It runs these same commands underneath

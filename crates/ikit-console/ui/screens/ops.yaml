@@ -1,0 +1,196 @@
+# Operations: every service of every environment, worst first, and what to do about one.
+# Data: ready, stats { envs, services, needs, failed, targetsDown }, problems [{ title,
+# detail, show, fix, fixHref, action, org, wl, svc }], envs [{ org, wl, short, env, target,
+# status, services, bad, reachable, lastRun, lastError, href, timelineHref, logsHref }],
+# rows [{ key, org, env, wl, short, svc, group, dot, state, attention, restarts, up,
+# version, image, back, backLabel, local, logHref, wlHref, timelineHref }].
+version: 1
+state:
+  pick: null
+  confirmText: ''
+  confirmAction: ''
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - type: element
+      style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: head-text, with: { title: Operations, text: "Every service of every environment, worst first. Read a log, restart, roll back or redeploy from here; each runs as a job you can follow." } } }
+        - { type: ui-button, props: { label: Search logs, icon: search, variant: outline, href: /ops/logs } }
+        - { type: ui-button, props: { label: Runbooks, variant: outline, href: /runbooks } }
+        - { type: ui-button, props: { label: Timeline, variant: outline, href: /timeline } }
+    - type: if
+      props: { when: "{{ !ready }}" }
+      children:
+        - { type: ui-alert, props: { title: Still looking, description: "The console is reading every environment's containers; reload in a few seconds." } }
+    - type: element
+      style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fit, minmax(170px, 1fr))" }
+      children:
+        - { type: ui-stat, props: { label: Need attention, value: "{{ stats.needs }}", description: "of {{ stats.services }} services" } }
+        - { type: ui-stat, props: { label: Environments, value: "{{ stats.envs }}", description: "in every org" } }
+        - { type: ui-stat, props: { label: Failed deploys, value: "{{ stats.failed }}", description: "last deploy failed" } }
+        - { type: ui-stat, props: { label: Targets down, value: "{{ stats.targetsDown }}", description: "not answering" } }
+
+    - type: if
+      props: { when: "{{ problems.length > 0 }}" }
+      children:
+        - type: ui-card
+          props: { title: "What needs someone" }
+          children:
+            - type: stack
+              props: { gap: 0 }
+              children:
+                - type: list
+                  props: { items: "{{ problems }}", as: p }
+                  children:
+                    - type: element
+                      attrs: { class: k-prob }
+                      children:
+                        - type: stack
+                          props: { gap: 2 }
+                          style: { flex: 1, min-width: 0 }
+                          children:
+                            - { type: text, props: { value: "{{ p.title }}", tag: b } }
+                            - { type: text, props: { value: "{{ p.detail }}", tag: small }, style: { color: $color.muted } }
+                        - type: if
+                          props: { when: "{{ p.fixHref != '' }}" }
+                          children: [ { type: ui-button, props: { label: "{{ p.fix }}", size: sm, href: "{{ p.fixHref }}" } } ]
+                        - type: if
+                          props: { when: "{{ p.fixHref == '' && p.wl && (p.action == 'apply' || p.action == 'redeploy') }}" }
+                          children:
+                            - type: ui-button
+                              props: { label: "{{ p.fix }}", size: sm }
+                              on:
+                                click:
+                                  - { action: submit, endpoint: /api/ops, body: { org: "{{ p.org }}", wl: "{{ p.wl }}", action: redeploy }, into: resp }
+                                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                        - type: if
+                          props: { when: "{{ p.show != '' }}" }
+                          children: [ { type: ui-button, props: { label: Open, size: sm, variant: ghost, href: "{{ p.show }}" } } ]
+
+    - type: ui-card
+      props: { title: Services }
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ rows }}", rowKey: key, pageSize: 50, title: Services, search: "Filter by service, environment or org", emptyText: "No services deployed yet.", groupBy: null }
+          children:
+            - type: ui-data-table-column
+              props: { field: attention, label: "", width: 150, filter: select }
+              children:
+                - type: element
+                  style: { display: flex, gap: 8, align-items: center }
+                  children:
+                    - { type: element, attrs: { class: "{{ 'k-dot ' + row.dot }}" } }
+                    - { type: text, props: { value: "{{ row.state }}" } }
+            - type: ui-data-table-column
+              props: { field: svc, label: Service }
+              children:
+                - type: stack
+                  props: { gap: 0 }
+                  children:
+                    - { type: text, props: { value: "{{ row.svc }}" }, style: { font-weight: 500 } }
+                    - { type: text, props: { value: "{{ row.group }}", tag: small }, style: { color: $color.muted } }
+            - type: ui-data-table-column
+              props: { field: short, label: Environment, filter: select }
+              children:
+                - type: element
+                  props: { tag: a }
+                  attrs: { href: "{{ row.wlHref }}" }
+                  children: [ { type: text, props: { value: "{{ row.short }}" } } ]
+            - { type: ui-data-table-column, props: { field: org, label: Org, filter: select } }
+            - { type: ui-data-table-column, props: { field: version, label: Version } }
+            - { type: ui-data-table-column, props: { field: restarts, label: Restarts, align: right } }
+            - { type: ui-data-table-column, props: { field: up, label: Up for } }
+            - type: ui-data-table-column
+              props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+              children:
+                - type: ui-dropdown-menu
+                  props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                  children:
+                    - type: if
+                      props: { when: "{{ row.local }}" }
+                      children: [ { type: ui-menu-item, props: { label: Live log, href: "{{ row.logHref }}" } } ]
+                    - { type: ui-menu-item, props: { label: "Search its log", href: "/ops/logs?org={{ row.org }}&wl={{ row.wl }}&svcs={{ row.svc }}" } }
+                    - type: ui-menu-item
+                      props: { label: Last 300 lines }
+                      on: { click: [ { action: submit, endpoint: /api/ops, body: { org: "{{ row.org }}", wl: "{{ row.wl }}", svc: "{{ row.svc }}", action: logs }, into: resp }, { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" } ] }
+                    - { type: ui-menu-separator }
+                    - type: ui-menu-item
+                      props: { label: Restart… }
+                      attrs: { command: show-modal, commandfor: ops-confirm }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: restart }, { action: set_state, key: confirmText, value: "{{ 'Restart ' + row.svc + ' in ' + row.short + '? Same image and env; it is down for a moment.' }}" } ] }
+                    - type: ui-menu-item
+                      props: { label: Pull and recreate… }
+                      attrs: { command: show-modal, commandfor: ops-confirm }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: pull }, { action: set_state, key: confirmText, value: "{{ 'Pull ' + row.svc + '\\'s image and recreate it if it changed?' }}" } ] }
+                    - type: if
+                      props: { when: "{{ row.back != '' }}" }
+                      children:
+                        - type: ui-menu-item
+                          props: { label: "{{ row.backLabel + '…' }}", variant: destructive }
+                          attrs: { command: show-modal, commandfor: ops-confirm }
+                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: rollback }, { action: set_state, key: confirmText, value: "{{ 'Deploy ' + row.svc + ' ' + row.back + ' again (it runs ' + row.version + ' now)? If the deploy fails, ikit puts the current version back.' }}" } ] }
+                    - type: ui-menu-item
+                      props: { label: Redeploy the environment… }
+                      attrs: { command: show-modal, commandfor: ops-confirm }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: redeploy }, { action: set_state, key: confirmText, value: "{{ 'Apply ' + row.short + ' again, recreating drifted containers?' }}" } ] }
+                    - { type: ui-menu-separator }
+                    - { type: ui-menu-item, props: { label: Timeline, href: "{{ row.timelineHref }}" } }
+                    - { type: ui-menu-item, props: { label: Open the environment, href: "{{ row.wlHref }}" } }
+
+    - type: ui-card
+      props: { title: Environments }
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ envs }}", rowKey: wl, pageSize: 20, title: Environments, emptyText: "No environments yet." }
+          children:
+            - type: ui-data-table-column
+              props: { field: short, label: Environment }
+              children:
+                - type: element
+                  props: { tag: a }
+                  attrs: { href: "{{ row.href }}" }
+                  children: [ { type: text, props: { value: "{{ row.short }}" } } ]
+            - { type: ui-data-table-column, props: { field: org, label: Org } }
+            - { type: ui-data-table-column, props: { field: target, label: Target } }
+            - { type: ui-data-table-column, props: { field: bad, label: Need attention, align: right } }
+            - { type: ui-data-table-column, props: { field: lastRun, label: Last deploy } }
+            - type: ui-data-table-column
+              props: { field: backup, label: Stalest backup }
+              children: [ { type: text, props: { value: "{{ row.backup }}" }, style: { color: "{{ row.backupStale ? 'var(--k-warn)' : 'inherit' }}" } } ]
+            - { type: ui-data-table-column, props: { field: lastError, label: Last error } }
+            - type: ui-data-table-column
+              props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+              children:
+                - type: ui-dropdown-menu
+                  props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                  children:
+                    - { type: ui-menu-item, props: { label: Timeline, href: "{{ row.timelineHref }}" } }
+                    - { type: ui-menu-item, props: { label: Search logs, href: "{{ row.logsHref }}" } }
+                    - type: ui-menu-item
+                      props: { label: Restart every container… }
+                      attrs: { command: show-modal, commandfor: ops-confirm }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: restart-all }, { action: set_state, key: confirmText, value: "{{ 'Restart every container of ' + row.short + '? Each is down for a moment.' }}" } ] }
+                    - type: ui-menu-item
+                      props: { label: Redeploy… }
+                      attrs: { command: show-modal, commandfor: ops-confirm }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: confirmAction, value: redeploy }, { action: set_state, key: confirmText, value: "{{ 'Apply ' + row.short + ' again, recreating drifted containers?' }}" } ] }
+
+    - type: ui-dialog
+      props: { id: ops-confirm, title: Are you sure?, description: "{{ confirmText }}" }
+      children:
+        # A refusal shows in the dialog, not only in the banner behind it.
+        - type: if
+          props: { when: "{{ resp && resp.error }}" }
+          children:
+            - { type: ui-alert, props: { variant: destructive, title: Not started, description: "{{ resp.error }}" } }
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: "{{ confirmAction == 'rollback' ? 'Roll back' : 'Go ahead' }}", variant: "{{ confirmAction == 'rollback' ? 'destructive' : 'default' }}" }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/ops, body: { org: "{{ pick.org }}", wl: "{{ pick.wl }}", svc: "{{ pick.svc }}", action: "{{ confirmAction }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

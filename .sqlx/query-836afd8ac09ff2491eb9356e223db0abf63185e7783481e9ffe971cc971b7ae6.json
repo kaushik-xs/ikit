@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO service_groups (workload_id, kind, created_at) VALUES (?, ?, ?)\n               ON CONFLICT (workload_id, kind) DO UPDATE SET kind = excluded.kind\n               RETURNING id AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "836afd8ac09ff2491eb9356e223db0abf63185e7783481e9ffe971cc971b7ae6"
+}

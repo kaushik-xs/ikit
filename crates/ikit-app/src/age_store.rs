@@ -6,8 +6,12 @@
 //! orgs/<org>/secrets/org.age      {"format":1,"secrets":{"org/<org>/profile/…": "…"}}
 //! ```
 //!
-//! An org uses the file once `recipients/org.txt` exists (`ikit org secrets init`); until then
-//! it uses the OS keychain. Keys are the same as the keychain's, so callers do not change.
+//! Every org keeps its secrets here, never in the OS keychain. An org from before this
+//! (no `recipients/org.txt` yet) has its keychain secrets moved in by the first command that
+//! changes it; see [`crate::org_secrets_migrate`]. Keys are the ones the keychain used.
+//!
+//! This machine's private key lives in a file too, `~/.config/ikit/identity.txt` (mode 0600),
+//! unless `--identity-file` or `IKIT_AGE_IDENTITY` names another.
 //!
 //! An environment can have its own file for a smaller group (`ikit org secrets split prod`):
 //! `secrets/prod.age` with `recipients/prod.txt` then holds the secrets of `prod` workloads
@@ -28,7 +32,8 @@ use crate::secrets::{SecretError, SecretStore};
 
 /// The secrets file every org has; environments may add their own.
 pub const ORG_SCOPE: &str = "org";
-/// Keychain account holding this machine's private key.
+/// Keychain account where older versions kept this machine's private key; it is moved to
+/// the identity file when found.
 pub const IDENTITY_KEY: &str = "identity/default";
 /// Environment variable holding a private key (`AGE-SECRET-KEY-…`), e.g. in CI.
 pub const IDENTITY_ENV: &str = "IKIT_AGE_IDENTITY";
@@ -52,17 +57,39 @@ pub fn secrets_path(org: &OrgPaths, scope: &str) -> PathBuf {
 }
 
 /// The environment whose workload a secret key belongs to: `org/<org>/workload/<wl>/…` and
-/// `org/<org>/hook/<wl>/…`.
-fn key_env(key: &str) -> Option<String> {
+/// `org/<org>/hook/<wl>/…`. Named workloads say it in their spec (`workloads/<wl>.yaml`,
+/// written when they are created); generated names carry it.
+fn key_env(org: &OrgPaths, key: &str) -> Option<String> {
+    let wl = key_workload(key)?;
+    spec_env(org, wl).or_else(|| {
+        wl.parse::<ikit_core::workload::WorkloadName>()
+            .ok()
+            .map(|n| n.env)
+    })
+}
+
+/// The workload a secret key belongs to: `org/<org>/workload/<wl>/…`, `org/<org>/hook/<wl>/…`.
+fn key_workload(key: &str) -> Option<&str> {
     let mut parts = key.split('/');
     let (Some("org"), Some(_), Some("workload" | "hook"), Some(wl)) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return None;
     };
-    wl.parse::<ikit_core::workload::WorkloadName>()
-        .ok()
-        .map(|n| n.env)
+    Some(wl)
+}
+
+/// The `env` in a workload's spec file, if it has one.
+fn spec_env(org: &OrgPaths, wl: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Spec {
+        env: String,
+    }
+    if !ikit_core::is_slug(wl) {
+        return None;
+    }
+    let text = std::fs::read_to_string(org.workload_spec(wl)).ok()?;
+    serde_yaml_ng::from_str::<Spec>(&text).ok().map(|s| s.env)
 }
 
 /// Whether the org keeps its secrets in the encrypted file rather than the keychain.
@@ -311,11 +338,14 @@ impl LocalIdentity {
         })
     }
 
-    /// The identity to use: `file`, else `IKIT_AGE_IDENTITY`, else the keychain's.
-    /// `None` when there is none.
+    /// The identity to use: `file`, else `IKIT_AGE_IDENTITY`, else `default_file`. When
+    /// `default_file` doesn't exist yet and `legacy` (the keychain older versions used) holds
+    /// a key, that key is written to `default_file` and, once it reads back, deleted from
+    /// `legacy`. `None` when there is none.
     pub fn resolve(
         file: Option<&Path>,
-        keychain: &dyn SecretStore,
+        default_file: Option<&Path>,
+        legacy: Option<&dyn SecretStore>,
     ) -> Result<Option<Self>, SecretError> {
         if let Some(path) = file {
             return Self::from_file(path).map(Some);
@@ -325,11 +355,79 @@ impl LocalIdentity {
                 .map(Some)
                 .map_err(|e| err(format!("{IDENTITY_ENV}: {e}")));
         }
-        match keychain.get(IDENTITY_KEY)? {
-            Some(secret) => Self::from_secret(&Zeroizing::new(secret)).map(Some),
-            None => Ok(None),
+        let Some(path) = default_file else {
+            return Ok(None);
+        };
+        if path.exists() {
+            return Self::from_file(path).map(Some);
+        }
+        let Some(legacy) = legacy else {
+            return Ok(None);
+        };
+        let Some(secret) = legacy.get(IDENTITY_KEY)?.map(Zeroizing::new) else {
+            return Ok(None);
+        };
+        let moved = Self::from_secret(&secret)?;
+        // Another process may have written the file first; whichever key is there wins.
+        let written = write_identity_file(path, &secret, false)?;
+        if written.public == moved.public {
+            legacy.delete(IDENTITY_KEY)?;
+        }
+        Ok(Some(written))
+    }
+}
+
+/// Writes `secret` (`AGE-SECRET-KEY-…`) to `path`, readable by this user only, and returns
+/// the identity the file then holds. Without `replace`, a file already there is kept and its
+/// identity returned: two processes creating one at once end up with the same key.
+pub fn write_identity_file(
+    path: &Path,
+    secret: &str,
+    replace: bool,
+) -> Result<LocalIdentity, SecretError> {
+    let identity = LocalIdentity::from_secret(secret)?;
+    let io = |e: std::io::Error| err(format!("writing {}: {e}", path.display()));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
     }
+    let text = Zeroizing::new(format!(
+        "# ikit identity: this machine's private key for orgs' secrets files. Keep it secret.\n\
+         # public key: {}\n{}\n",
+        identity.public,
+        secret.trim()
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if replace {
+        // Into a new file first, so a crash never leaves no key.
+        let tmp = path.with_extension("tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = opts.clone().create_new(true).open(&tmp).map_err(io)?;
+        f.write_all(text.as_bytes())
+            .and_then(|()| f.sync_all())
+            .map_err(io)?;
+        std::fs::rename(&tmp, path).map_err(io)?;
+    } else {
+        match opts.create_new(true).open(path) {
+            Ok(mut f) => f
+                .write_all(text.as_bytes())
+                .and_then(|()| f.sync_all())
+                .map_err(io)?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(e)),
+        }
+    }
+    LocalIdentity::from_file(path)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -395,7 +493,7 @@ impl AgeFileStore {
 
     /// The file a key belongs in: its workload's environment file when there is one.
     fn scope_for(&self, key: &str) -> String {
-        match key_env(key) {
+        match key_env(&self.org, key) {
             Some(env) if self.has_scope(&env) => env,
             _ => ORG_SCOPE.to_owned(),
         }
@@ -619,7 +717,7 @@ impl AgeFileStore {
         let mut org = self.with_secrets(ORG_SCOPE, |s| s.clone())?;
         let moved_keys: Vec<String> = org
             .keys()
-            .filter(|k| key_env(k).as_deref() == Some(env))
+            .filter(|k| key_env(&self.org, k).as_deref() == Some(env))
             .cloned()
             .collect();
         let moved: Secrets = moved_keys
@@ -674,6 +772,19 @@ impl AgeFileStore {
     }
 
     fn update(&self, key: &str, value: Option<&str>) -> Result<(), SecretError> {
+        // A workload's secret whose env can't be told would land in the org file, readable
+        // by everyone on it, when its env may have a file of its own: refuse instead.
+        if value.is_some()
+            && let Some(wl) = key_workload(key)
+            && key_env(&self.org, key).is_none()
+            && all_recipients(&self.org).keys().any(|s| s != ORG_SCOPE)
+        {
+            return Err(err(format!(
+                "can't tell which environment workload `{wl}` is in: its spec {} is missing \
+                 (ikit writes it again when the workload changes)",
+                self.org.workload_spec(wl).display()
+            )));
+        }
         let scope = self.scope_for(key);
         let recipients = self.recipients(&scope)?;
         let mut updated = self.with_secrets(&scope, |s| s.clone())?;

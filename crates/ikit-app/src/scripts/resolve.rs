@@ -1,5 +1,5 @@
 //! Resolving a script's params from ikit's state: workloads, targets, service instances and
-//! their env (with keychain secrets).
+//! their env (with the org's secrets).
 
 use std::collections::BTreeMap;
 
@@ -235,7 +235,12 @@ impl App {
                 }
             }
             Field::Service { name, field } => {
-                let (svc, linked) = side.service(name)?;
+                // A service the workload doesn't have gives no value: an optional param is
+                // left out, a required one says what's missing.
+                let (svc, linked) = match side.service(name) {
+                    Err(AppError::NotFound(_)) => return Ok(None),
+                    r => r?,
+                };
                 let wl_name = linked.unwrap_or(&side.wl.name).to_owned();
                 let host = match linked {
                     Some(w) => format!("{w}-{}", svc.name),
@@ -254,6 +259,23 @@ impl App {
                             ))),
                         }
                     }
+                    ServiceField::PublicUrl => {
+                        let (_, version) = self.service_show(&wl_name, &svc.name).await?;
+                        let port = version
+                            .spec
+                            .ports
+                            .iter()
+                            .find(|p| p.public)
+                            .or(version.spec.ports.first());
+                        Ok(port
+                            .and_then(|p| svc.publish.iter().find(|x| x.container == p.container))
+                            .map(|x| {
+                                (
+                                    ikit_provider::compose::browser_url(x.bind.as_deref(), x.host),
+                                    false,
+                                )
+                            }))
+                    }
                     ServiceField::Image => plain(svc.image.clone()),
                     ServiceField::Version => plain(svc.version.to_string()),
                     ServiceField::Port(p) => Ok(svc
@@ -268,7 +290,22 @@ impl App {
                             cache.insert(key.clone(), env);
                         }
                         let secret = svc.secret_env.contains(var);
-                        Ok(cache[&key].get(var).map(|v| (v.clone(), secret)))
+                        if let Some(v) = cache[&key].get(var) {
+                            return Ok(Some((v.clone(), secret)));
+                        }
+                        // A `from:` reference or template (e.g. a DATABASE_URL built from
+                        // postgres's password): the value its container gets.
+                        // shortcut: a `from:` var that also has a registry default reads the
+                        // default above; resolve it here first if a registry ever does that.
+                        let input = self.workload_input(&wl_name).await?;
+                        ikit_provider::compose::resolve_env(&input, &svc.name, var)
+                            .map(|v| v.map(|(v, s)| (v, s || secret)))
+                            .map_err(|e| {
+                                AppError::Invalid(format!(
+                                    "service `{}` env var {var}: {e}",
+                                    svc.name
+                                ))
+                            })
                     }
                 }
             }

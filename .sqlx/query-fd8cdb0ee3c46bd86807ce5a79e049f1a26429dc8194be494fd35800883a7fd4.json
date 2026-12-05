@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO ghcr_owners (owner, added_at) VALUES (?, ?) ON CONFLICT (owner) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "fd8cdb0ee3c46bd86807ce5a79e049f1a26429dc8194be494fd35800883a7fd4"
+}

@@ -1,0 +1,247 @@
+# Save as stack (src/stacks.rs save_page): a workload, and the workloads it links to,
+# written down as a stack in the stacks folder with every service pinned to the version it
+# runs (`ikit wl save-stack`). Launch a stack then deploys the same versions in any
+# environment; optional values stay per environment, required secrets are asked for.
+# Data: org, wl, wlOptions, dir, existingCsv (stack names: ,a,b,), crumbs, and for a workload: name
+# (suggested), hasLinks, linksTo, withLinks, rows [{ key, role, group, service, version }],
+# asks (prompts, comma joined), files [{ file, text }], skipped [text], moving (the
+# service@versions on :latest, comma joined), movingCount, error. Rows have `moving`.
+# questions [{ name, kind, prompt, scope, uses, hint }] (first 24 editable: state qp*/qs*, seeded from ip*/is*), tooManyQuestions.
+version: 1
+state:
+  sWl: "{{ wl }}"
+  sName: "{{ name ? name : '' }}"
+  sDesc: ""
+  replace: false
+  pinDigests: true
+  links: "{{ withLinks == true }}"
+  resp: null
+  qp0: "{{ ip0 ? ip0 : '' }}"
+  qs0: "{{ is0 ? is0 : 'env' }}"
+  qp1: "{{ ip1 ? ip1 : '' }}"
+  qs1: "{{ is1 ? is1 : 'env' }}"
+  qp2: "{{ ip2 ? ip2 : '' }}"
+  qs2: "{{ is2 ? is2 : 'env' }}"
+  qp3: "{{ ip3 ? ip3 : '' }}"
+  qs3: "{{ is3 ? is3 : 'env' }}"
+  qp4: "{{ ip4 ? ip4 : '' }}"
+  qs4: "{{ is4 ? is4 : 'env' }}"
+  qp5: "{{ ip5 ? ip5 : '' }}"
+  qs5: "{{ is5 ? is5 : 'env' }}"
+  qp6: "{{ ip6 ? ip6 : '' }}"
+  qs6: "{{ is6 ? is6 : 'env' }}"
+  qp7: "{{ ip7 ? ip7 : '' }}"
+  qs7: "{{ is7 ? is7 : 'env' }}"
+  qp8: "{{ ip8 ? ip8 : '' }}"
+  qs8: "{{ is8 ? is8 : 'env' }}"
+  qp9: "{{ ip9 ? ip9 : '' }}"
+  qs9: "{{ is9 ? is9 : 'env' }}"
+  qp10: "{{ ip10 ? ip10 : '' }}"
+  qs10: "{{ is10 ? is10 : 'env' }}"
+  qp11: "{{ ip11 ? ip11 : '' }}"
+  qs11: "{{ is11 ? is11 : 'env' }}"
+  qp12: "{{ ip12 ? ip12 : '' }}"
+  qs12: "{{ is12 ? is12 : 'env' }}"
+  qp13: "{{ ip13 ? ip13 : '' }}"
+  qs13: "{{ is13 ? is13 : 'env' }}"
+  qp14: "{{ ip14 ? ip14 : '' }}"
+  qs14: "{{ is14 ? is14 : 'env' }}"
+  qp15: "{{ ip15 ? ip15 : '' }}"
+  qs15: "{{ is15 ? is15 : 'env' }}"
+  qp16: "{{ ip16 ? ip16 : '' }}"
+  qs16: "{{ is16 ? is16 : 'env' }}"
+  qp17: "{{ ip17 ? ip17 : '' }}"
+  qs17: "{{ is17 ? is17 : 'env' }}"
+  qp18: "{{ ip18 ? ip18 : '' }}"
+  qs18: "{{ is18 ? is18 : 'env' }}"
+  qp19: "{{ ip19 ? ip19 : '' }}"
+  qs19: "{{ is19 ? is19 : 'env' }}"
+  qp20: "{{ ip20 ? ip20 : '' }}"
+  qs20: "{{ is20 ? is20 : 'env' }}"
+  qp21: "{{ ip21 ? ip21 : '' }}"
+  qs21: "{{ is21 ? is21 : 'env' }}"
+  qp22: "{{ ip22 ? ip22 : '' }}"
+  qs22: "{{ is22 ? is22 : 'env' }}"
+  qp23: "{{ ip23 ? ip23 : '' }}"
+  qs23: "{{ is23 ? is23 : 'env' }}"
+fragments:
+  # Question `i` of the stack: its prompt in state key `p`, per env or once per org in `sc`.
+  q-row:
+    type: if
+    props: { when: "{{ questions && questions.length > i }}" }
+    children:
+      - type: element
+        style: { display: grid, grid-template-columns: "minmax(0, 1.3fr) 80px minmax(0, 1.3fr) 150px minmax(0, 1fr)", gap: 12, align-items: center, padding: "10px 0", border-top: "1px solid var(--k-line)" }
+        children:
+          - { type: ui-input, props: { bind: "{{ p }}", placeholder: "{{ questions[i].name }}" }, attrs: { aria-label: "{{ 'Prompt for ' + questions[i].name }}", spellcheck: "false" } }
+          - { type: ui-badge, props: { text: "{{ questions[i].kind }}", variant: "{{ questions[i].kind == 'Secret' ? 'secondary' : 'outline' }}" } }
+          - type: element
+            style: { display: flex, gap: 4, flex-wrap: wrap }
+            children:
+              - type: list
+                props: { items: "{{ questions[i].uses }}", as: u }
+                style: { display: contents }
+                children:
+                  - { type: text, props: { tag: code, value: "{{ u }}" }, style: { font-size: 11.5, border: "1px solid var(--k-line2)", background: "var(--k-bg2)", border-radius: 4, padding: "0 6px" } }
+          - { type: ui-select, props: { options: [ { value: env, label: Per env }, { value: org, label: Once per org } ], bind: "{{ sc }}" }, attrs: { aria-label: "{{ 'How often ' + questions[i].name + ' is asked' }}" } }
+          - { type: text, props: { tag: code, value: "{{ questions[i].hint == '' ? '—' : questions[i].hint }}" }, attrs: { class: mut }, style: { font-size: 12, overflow: hidden, text-overflow: ellipsis, white-space: nowrap } }
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - { type: include, props: { name: head-text, with: { title: Save as stack, text: "Write a workload down as a stack, every service pinned to the version it runs now. Launch it in any environment to get exactly these versions; each environment keeps its own values." } } }
+    - type: if
+      props: { when: "{{ wlOptions.length == 0 }}" }
+      children:
+        - type: ui-card
+          children:
+            - { type: ui-empty, props: { illustration: no-data, title: No workloads yet, description: "Create a workload first; then save it as a stack." } }
+    - type: if
+      props: { when: "{{ error }}" }
+      children:
+        - { type: ui-alert, props: { variant: destructive, title: "Couldn't read the workload", description: "{{ error }}" } }
+    - type: if
+      props: { when: "{{ wlOptions.length > 0 }}" }
+      children:
+        - type: element
+          style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: ui-card
+                  props: { title: From }
+                  children:
+                    - type: stack
+                      props: { gap: 14 }
+                      children:
+                        - type: ui-field
+                          props: { label: Workload, description: "The services it runs, at the versions it runs them." }
+                          children:
+                            - type: ui-select
+                              props: { options: "{{ wlOptions }}", bind: sWl }
+                              attrs: { aria-label: Workload }
+                              on:
+                                change:
+                                  - { action: navigate, url: "{{ '/stacks/save?org=' + org + '&wl=' + sWl }}" }
+                        - type: if
+                          props: { when: "{{ hasLinks }}" }
+                          children:
+                            - type: ui-switch
+                              props: { label: "{{ 'With the workloads it links to (' + linksTo + '), deployed first' }}", bind: links }
+                              on:
+                                change:
+                                  - { action: navigate, url: "{{ '/stacks/save?org=' + org + '&wl=' + wl + '&links=' + (links ? '1' : '0') }}" }
+                - type: if
+                  props: { when: "{{ rows }}" }
+                  children:
+                    - type: ui-data-table
+                      props: { rows: "{{ rows }}", rowKey: key, pageSize: 100, title: Pinned versions, emptyText: "It runs no services yet." }
+                      children:
+                        - { type: ui-data-table-column, props: { field: role, label: Role, filter: select } }
+                        - { type: ui-data-table-column, props: { field: group, label: Group, filter: select } }
+                        - { type: ui-data-table-column, props: { field: service, label: Service } }
+                        - type: ui-data-table-column
+                          props: { field: version, label: Pinned to }
+                          children:
+                            - type: element
+                              style: { display: flex, gap: 6, align-items: center }
+                              children:
+                                - { type: ui-badge, props: { text: "{{ row.version }}", variant: outline } }
+                                - type: if
+                                  props: { when: "{{ row.moving }}" }
+                                  children: [ { type: ui-badge, props: { text: "image moves (latest)", variant: warning } } ]
+                - type: if
+                  props: { when: "{{ questions && questions.length > 0 }}" }
+                  children:
+                    - type: ui-card
+                      props: { title: "{{ 'Questions (' + questions.length + ')' }}", description: "Asked where the stack launches. Values from this env are only hints; nothing is copied. Change a prompt, or ask one once for every env of the org." }
+                      children:
+                        - type: if
+                          props: { when: "{{ tooManyQuestions }}" }
+                          children:
+                            - { type: ui-alert, props: { title: "The first 24 can be changed here", description: "Change the rest with ikit wl save-stack --ask-prompt NAME=TEXT --ask-scope NAME=org." } }
+                        - type: element
+                          style: { display: grid, grid-template-columns: "minmax(0, 1.3fr) 80px minmax(0, 1.3fr) 150px minmax(0, 1fr)", gap: 12, font-size: 12, padding-bottom: 6 }
+                          attrs: { class: mut }
+                          children:
+                            - { type: text, props: { value: Question } }
+                            - { type: text, props: { value: Kind } }
+                            - { type: text, props: { value: Asked for } }
+                            - { type: text, props: { value: Asked } }
+                            - { type: text, props: { value: Hint } }
+                        - { type: include, props: { name: q-row, with: { i: 0, p: qp0, sc: qs0 } } }
+                        - { type: include, props: { name: q-row, with: { i: 1, p: qp1, sc: qs1 } } }
+                        - { type: include, props: { name: q-row, with: { i: 2, p: qp2, sc: qs2 } } }
+                        - { type: include, props: { name: q-row, with: { i: 3, p: qp3, sc: qs3 } } }
+                        - { type: include, props: { name: q-row, with: { i: 4, p: qp4, sc: qs4 } } }
+                        - { type: include, props: { name: q-row, with: { i: 5, p: qp5, sc: qs5 } } }
+                        - { type: include, props: { name: q-row, with: { i: 6, p: qp6, sc: qs6 } } }
+                        - { type: include, props: { name: q-row, with: { i: 7, p: qp7, sc: qs7 } } }
+                        - { type: include, props: { name: q-row, with: { i: 8, p: qp8, sc: qs8 } } }
+                        - { type: include, props: { name: q-row, with: { i: 9, p: qp9, sc: qs9 } } }
+                        - { type: include, props: { name: q-row, with: { i: 10, p: qp10, sc: qs10 } } }
+                        - { type: include, props: { name: q-row, with: { i: 11, p: qp11, sc: qs11 } } }
+                        - { type: include, props: { name: q-row, with: { i: 12, p: qp12, sc: qs12 } } }
+                        - { type: include, props: { name: q-row, with: { i: 13, p: qp13, sc: qs13 } } }
+                        - { type: include, props: { name: q-row, with: { i: 14, p: qp14, sc: qs14 } } }
+                        - { type: include, props: { name: q-row, with: { i: 15, p: qp15, sc: qs15 } } }
+                        - { type: include, props: { name: q-row, with: { i: 16, p: qp16, sc: qs16 } } }
+                        - { type: include, props: { name: q-row, with: { i: 17, p: qp17, sc: qs17 } } }
+                        - { type: include, props: { name: q-row, with: { i: 18, p: qp18, sc: qs18 } } }
+                        - { type: include, props: { name: q-row, with: { i: 19, p: qp19, sc: qs19 } } }
+                        - { type: include, props: { name: q-row, with: { i: 20, p: qp20, sc: qs20 } } }
+                        - { type: include, props: { name: q-row, with: { i: 21, p: qp21, sc: qs21 } } }
+                        - { type: include, props: { name: q-row, with: { i: 22, p: qp22, sc: qs22 } } }
+                        - { type: include, props: { name: q-row, with: { i: 23, p: qp23, sc: qs23 } } }
+                - type: if
+                  props: { when: "{{ skipped && skipped.length > 0 }}" }
+                  children:
+                    - type: ui-alert
+                      props: { variant: warning, title: Left out of the stack, description: "{{ join(skipped, '; ') }}" }
+                - type: if
+                  props: { when: "{{ files }}" }
+                  children:
+                    - type: ui-card
+                      props: { title: What gets written, description: "{{ 'A folder in ' + dir + ': the recipe, these registry versions (so another org has them) and the scripts its hooks run.' }}" }
+                      children:
+                        - type: stack
+                          props: { gap: 12 }
+                          children:
+                            - type: list
+                              props: { items: "{{ files }}", as: f }
+                              children:
+                                - { type: ui-code-block, props: { code: "{{ f.text }}", language: "{{ f.file == 'recipe.yaml' || f.file == 'registry.yaml' ? 'yaml' : 'text' }}", title: "{{ f.file }}" } }
+            - type: ui-card
+              props: { title: Save }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: ui-field
+                      props: { label: Stack name, description: "Lowercase letters, digits and dashes, e.g. orders-1-4. It becomes the folder name.", error: "{{ sName != '' && replace(existingCsv, ',' + lower(trim(sName)) + ',', '') != existingCsv && !replace ? 'There is a stack with this name: pick another, or replace it.' : '' }}" }
+                      children: [ { type: ui-input, props: { bind: sName, placeholder: orders-1-4 } } ]
+                    - type: ui-field
+                      props: { label: Description, description: Optional }
+                      children: [ { type: ui-input, props: { bind: sDesc, placeholder: "{{ 'Saved from ' + wl }}" } } ]
+                    - type: if
+                      props: { when: "{{ movingCount > 0 }}" }
+                      children:
+                        - type: ui-alert
+                          props: { variant: warning, title: "{{ movingCount + ' on a moving image tag' }}", description: "{{ moving + ' use :latest, so the version alone does not fix what runs. Pin them to the image they point to now so the stack always deploys exactly that.' }}" }
+                        - { type: ui-switch, props: { label: Pin them to their current image digest, bind: pinDigests } }
+                    - { type: ui-switch, props: { label: Replace a stack with this name, bind: replace } }
+                    - type: ui-description-list
+                      props: { divided: true }
+                      children:
+                        - { type: ui-description-item, props: { label: Services, value: "{{ rows ? rows.length : 0 }}" } }
+                        - { type: ui-description-item, props: { label: Asked when launched, value: "{{ questions && questions.length > 0 ? questions.length + ' questions (see Questions)' : 'Nothing: everything it needs is known' }}" } }
+                        - { type: ui-description-item, props: { label: Folder, value: "{{ dir + '/' + (sName != '' ? lower(trim(sName)) : '<name>') }}" } }
+                    - type: ui-button
+                      props: { label: Save as stack, disabled: "{{ trim(sName) == '' || !rows || rows.length == 0 }}" }
+                      style: { width: 100% }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/stacks/save, body: { org: "{{ org }}", wl: "{{ wl }}", name: "{{ lower(trim(sName)) }}", description: "{{ trim(sDesc) }}", withLinks: "{{ withLinks == true }}", replace: "{{ replace }}", pinDigests: "{{ movingCount > 0 && pinDigests }}", asks: [{ name: "{{ questions && questions.length > 0 ? questions[0].name : '' }}", prompt: "{{ qp0 }}", scope: "{{ qs0 }}" }, { name: "{{ questions && questions.length > 1 ? questions[1].name : '' }}", prompt: "{{ qp1 }}", scope: "{{ qs1 }}" }, { name: "{{ questions && questions.length > 2 ? questions[2].name : '' }}", prompt: "{{ qp2 }}", scope: "{{ qs2 }}" }, { name: "{{ questions && questions.length > 3 ? questions[3].name : '' }}", prompt: "{{ qp3 }}", scope: "{{ qs3 }}" }, { name: "{{ questions && questions.length > 4 ? questions[4].name : '' }}", prompt: "{{ qp4 }}", scope: "{{ qs4 }}" }, { name: "{{ questions && questions.length > 5 ? questions[5].name : '' }}", prompt: "{{ qp5 }}", scope: "{{ qs5 }}" }, { name: "{{ questions && questions.length > 6 ? questions[6].name : '' }}", prompt: "{{ qp6 }}", scope: "{{ qs6 }}" }, { name: "{{ questions && questions.length > 7 ? questions[7].name : '' }}", prompt: "{{ qp7 }}", scope: "{{ qs7 }}" }, { name: "{{ questions && questions.length > 8 ? questions[8].name : '' }}", prompt: "{{ qp8 }}", scope: "{{ qs8 }}" }, { name: "{{ questions && questions.length > 9 ? questions[9].name : '' }}", prompt: "{{ qp9 }}", scope: "{{ qs9 }}" }, { name: "{{ questions && questions.length > 10 ? questions[10].name : '' }}", prompt: "{{ qp10 }}", scope: "{{ qs10 }}" }, { name: "{{ questions && questions.length > 11 ? questions[11].name : '' }}", prompt: "{{ qp11 }}", scope: "{{ qs11 }}" }, { name: "{{ questions && questions.length > 12 ? questions[12].name : '' }}", prompt: "{{ qp12 }}", scope: "{{ qs12 }}" }, { name: "{{ questions && questions.length > 13 ? questions[13].name : '' }}", prompt: "{{ qp13 }}", scope: "{{ qs13 }}" }, { name: "{{ questions && questions.length > 14 ? questions[14].name : '' }}", prompt: "{{ qp14 }}", scope: "{{ qs14 }}" }, { name: "{{ questions && questions.length > 15 ? questions[15].name : '' }}", prompt: "{{ qp15 }}", scope: "{{ qs15 }}" }, { name: "{{ questions && questions.length > 16 ? questions[16].name : '' }}", prompt: "{{ qp16 }}", scope: "{{ qs16 }}" }, { name: "{{ questions && questions.length > 17 ? questions[17].name : '' }}", prompt: "{{ qp17 }}", scope: "{{ qs17 }}" }, { name: "{{ questions && questions.length > 18 ? questions[18].name : '' }}", prompt: "{{ qp18 }}", scope: "{{ qs18 }}" }, { name: "{{ questions && questions.length > 19 ? questions[19].name : '' }}", prompt: "{{ qp19 }}", scope: "{{ qs19 }}" }, { name: "{{ questions && questions.length > 20 ? questions[20].name : '' }}", prompt: "{{ qp20 }}", scope: "{{ qs20 }}" }, { name: "{{ questions && questions.length > 21 ? questions[21].name : '' }}", prompt: "{{ qp21 }}", scope: "{{ qs21 }}" }, { name: "{{ questions && questions.length > 22 ? questions[22].name : '' }}", prompt: "{{ qp22 }}", scope: "{{ qs22 }}" }, { name: "{{ questions && questions.length > 23 ? questions[23].name : '' }}", prompt: "{{ qp23 }}", scope: "{{ qs23 }}" }] }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-use crate::resource::{Need, parse_reference};
+use crate::resource::{Need, ResourceApi, parse_reference};
 use crate::version::{Dependency, VersionConstraint, parse_version};
 
 string_enum! {
@@ -68,6 +68,10 @@ pub struct Port {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "is_tcp")]
     pub protocol: Protocol,
+    /// Browsers use it (a UI, its API, a realtime socket): `ikit open` publishes it, and
+    /// `service:<name>.public_url` is where it is then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public: bool,
 }
 
 fn is_tcp(p: &Protocol) -> bool {
@@ -98,12 +102,29 @@ pub struct EnvVar {
     /// Filled from another service's output at deploy time, e.g. `service:postgres.url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// Set only when the resource `from` reads is on this API, for a need that speaks several
+    /// (`apis: [sqs, amqp]`): `SQS_QUEUE_URL` with `when: sqs`, `AMQP_URL` with `when: amqp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<ResourceApi>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// A secret ikit generates when the service is added (or upgraded to a version that
     /// declares it) and keeps in the org's secret store, so nobody pastes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generate: Option<Generate>,
+    /// Ask a person for it before the first deploy, with this question (e.g. "Admin
+    /// password"): the console's First login form. A default or generated value still
+    /// applies until someone answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+    /// In a saved stack: the question's name, shared by every var that takes the same answer
+    /// (e.g. `smtp_pass` on each service's SMTP password), so it's asked once. Default:
+    /// `<service>_<var>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_key: Option<String>,
+    /// In a saved stack: asked once per org, or per env (the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_scope: Option<crate::recipe::AskScope>,
 }
 
 string_enum! {
@@ -239,7 +260,7 @@ impl ServiceSpec {
                 return Err(format!("resource `{}` is declared twice", n.name));
             }
         }
-        for (e, reference) in self.env.iter().flat_map(|e| {
+        for e in &self.env {
             let refs: Vec<&str> = match e.from.as_deref() {
                 Some(f) => match crate::template::template_body(f) {
                     Some(body) => crate::template::template_refs(body).unwrap_or_default(),
@@ -247,31 +268,65 @@ impl ServiceSpec {
                 },
                 None => vec![],
             };
-            refs.into_iter().map(move |r| (e, r))
-        }) {
-            let Some(reference) = parse_reference(reference) else {
-                continue;
-            };
-            let (name, field) = reference.map_err(|m| format!("env var `{}`: {m}", e.name))?;
-            let need = self.needs.iter().find(|n| n.name == name).ok_or_else(|| {
-                format!(
-                    "env var `{}` reads resource `{name}`, which is not in `needs`",
-                    e.name
-                )
-            })?;
-            // A `use` need's API is only known in a workload; checked when rendering.
-            if let Some(api) = need.api
-                && api.field(field).is_none()
-            {
-                return Err(format!(
-                    "env var `{}`: {api} resource `{name}` has no field `{field}` (fields: {})",
-                    e.name,
-                    api.fields()
-                        .iter()
-                        .map(|(f, _)| *f)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
+            let mut read = BTreeSet::new();
+            for reference in refs {
+                let Some(reference) = parse_reference(reference) else {
+                    continue;
+                };
+                let (name, field) = reference.map_err(|m| format!("env var `{}`: {m}", e.name))?;
+                let need = self.needs.iter().find(|n| n.name == name).ok_or_else(|| {
+                    format!(
+                        "env var `{}` reads resource `{name}`, which is not in `needs`",
+                        e.name
+                    )
+                })?;
+                read.insert(name);
+                // With `when`, the field must exist on that API; without, on every API the
+                // need speaks, since any of them may be picked. A `use` need's API is only
+                // known in a workload; checked when rendering.
+                let apis = match e.when {
+                    Some(api) => vec![api],
+                    None => need.apis(),
+                };
+                for api in apis {
+                    if api.field(field).is_none() {
+                        let hint = if e.when.is_none() && need.apis().len() > 1 {
+                            format!("; add `when: <api>` to read a field only {api} lacks")
+                        } else {
+                            String::new()
+                        };
+                        return Err(format!(
+                            "env var `{}`: {api} resource `{name}` has no field `{field}` (fields: {}){hint}",
+                            e.name,
+                            api.fields()
+                                .iter()
+                                .map(|(f, _)| *f)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
+                }
+            }
+            if let Some(api) = e.when {
+                let mut read = read.into_iter();
+                let (Some(name), None) = (read.next(), read.next()) else {
+                    return Err(format!(
+                        "env var `{}` has `when: {api}` but doesn't read exactly one resource with `from: resource:<name>.<field>`",
+                        e.name
+                    ));
+                };
+                let need = self
+                    .needs
+                    .iter()
+                    .find(|n| n.name == name)
+                    .expect("checked above");
+                if need.uses.is_none() && !need.speaks(api) {
+                    return Err(format!(
+                        "env var `{}` has `when: {api}`, but resource `{name}` speaks {}",
+                        e.name,
+                        need.apis_label()
+                    ));
+                }
             }
         }
         let mut volumes = BTreeSet::new();
@@ -298,6 +353,9 @@ pub struct RegistryService {
     pub tags: Vec<String>,
     pub owner: Option<String>,
     pub homepage: Option<String>,
+    /// Logo shown next to the service: an image URL (e.g. Docker Hub's, set when the service
+    /// is picked from the catalog) or a `data:` URL.
+    pub icon: Option<String>,
     pub source: Source,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -360,6 +418,9 @@ pub struct ServiceDef {
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub homepage: Option<String>,
+    /// Logo URL shown next to the service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub versions: Vec<VersionDef>,
 }
 
@@ -526,6 +587,7 @@ impl From<&RegistryEntry> for ServiceDef {
             tags: s.tags.clone(),
             owner: s.owner.clone(),
             homepage: s.homepage.clone(),
+            icon: s.icon.clone(),
             versions: e
                 .versions
                 .iter()
@@ -588,6 +650,8 @@ pub struct RegistryLogin {
 /// A workload service using a registry service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Usage {
+    /// The registry service used.
+    pub registry: String,
     pub workload: String,
     pub service: String,
     pub version: Version,
@@ -755,8 +819,29 @@ services:
             "{needs: [{name: jobs, api: sqs}], env: [{name: Q, from: 'resource:jobs.bucket'}]}",
             "{needs: [{name: jobs, api: sqs}], env: [{name: Q, from: 'resource:jobs'}]}",
             "{needs: [{name: jobs, api: sqs}, {name: jobs, api: s3}]}",
+            // dlq_url is SQS only: reading it from a need that may be on amqp needs `when`.
+            "{needs: [{name: jobs, apis: [sqs, amqp]}], env: [{name: D, from: 'resource:jobs.dlq_url'}]}",
+            // `when` names an API the need doesn't speak, or reads no resource.
+            "{needs: [{name: jobs, api: sqs}], env: [{name: A, from: 'resource:jobs.url', when: amqp}]}",
+            "{needs: [{name: jobs, api: sqs}], env: [{name: A, default: x, when: sqs}]}",
+            "{needs: [{name: jobs, apis: [sqs, amqp]}], env: [{name: V, from: 'resource:jobs.vhost', when: sqs}]}",
         ] {
             assert!(spec(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn needs_with_several_apis_read_fields_by_api() {
+        let spec = |yaml: &str| {
+            serde_yaml_ng::from_str::<ServiceSpec>(yaml)
+                .unwrap()
+                .validate()
+        };
+        let ok = "{needs: [{name: jobs, apis: [sqs, amqp]}], env: [
+            {name: QUEUE_API, from: 'resource:jobs.api'},
+            {name: QUEUE_URL, from: 'resource:jobs.url'},
+            {name: SQS_DLQ_URL, from: 'resource:jobs.dlq_url', when: sqs},
+            {name: AMQP_VHOST, from: 'resource:jobs.vhost', when: amqp}]}";
+        assert_eq!(spec(ok), Ok(()));
     }
 }

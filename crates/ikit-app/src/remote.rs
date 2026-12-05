@@ -1077,8 +1077,8 @@ impl App {
                     spec.region = spec.region.or_else(|| p.config.get("region").cloned());
                     if overrides.aws_profile.is_none() && (has_keys || spec.aws_profile.is_none()) {
                         return Err(AppError::Invalid(format!(
-                            "profile aws/{profile} keeps its keys in the keychain, which a \
-                             teammate cannot read; use a profile with `aws_profile` set, or pass \
+                            "profile aws/{profile} keeps its keys in the org's secrets file, \
+                             which ikit can only read after fetching the remote; use a profile with `aws_profile` set, or pass \
                              --aws-profile <name from ~/.aws/credentials>"
                         )));
                     }
@@ -1088,7 +1088,8 @@ impl App {
                 }
                 StorageProvider::Azure if has_keys => {
                     return Err(AppError::Invalid(format!(
-                        "profile azure/{profile} keeps its client secret in the keychain; use \
+                        "profile azure/{profile} keeps its client secret in the org's secrets \
+                         file, which ikit can only read after fetching the remote; use \
                          a storage without a profile, so credentials come from the environment"
                     )));
                 }

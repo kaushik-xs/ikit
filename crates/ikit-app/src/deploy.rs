@@ -56,6 +56,10 @@ pub struct DeployPlan {
     /// Things that won't stop the apply but likely need attention.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Another run (an apply or destroy) holds the lock: the target is changing, so this
+    /// plan may be out of date the moment it finishes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked_by: Option<String>,
     #[serde(skip)]
     pub rendered: Rendered,
 }
@@ -87,6 +91,9 @@ pub struct ContainerStatus {
     /// Compose's hash of the service config the container was created from.
     #[serde(skip)]
     pub config_hash: String,
+    /// The container's name, for `docker inspect`.
+    #[serde(skip)]
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -261,10 +268,43 @@ pub(crate) fn failed(what: &str, out: &ExecOutput) -> AppError {
     let tail = tail[tail.len().saturating_sub(15)..].join("\n");
     let detail = if out.timed_out {
         "timed out".to_owned()
+    } else if let Some(hint) = bind_hint(&out.stderr).or_else(|| bind_hint(&out.stdout)) {
+        format!("{hint}\n{tail}")
     } else {
         tail
     };
     AppError::Invalid(format!("{what} failed: {detail}"))
+}
+
+/// What Docker means by `listen tcp4 172.17.0.1:10001: bind: can't assign requested address`:
+/// a port is published on an address the host doesn't have.
+fn bind_hint(text: &str) -> Option<String> {
+    let line = text.lines().find(|l| {
+        let l = l.to_ascii_lowercase();
+        l.contains("assign requested address")
+    })?;
+    // `listen tcp4 IP:PORT:` or `listen udp IP:PORT:`; `[v6]:PORT` too.
+    let addr = line
+        .split("listen ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().nth(1))
+        .map(|a| a.trim_end_matches(':'));
+    let Some((ip, port)) = addr.and_then(|a| a.rsplit_once(':')) else {
+        return Some(
+            "a port is published on an address the target's host doesn't have (bind IP not present on host)"
+                .into(),
+        );
+    };
+    let ip = ip.trim_matches(['[', ']']);
+    let why = if ip == "172.17.0.1" {
+        " It is Docker's bridge on a Linux host; under Docker Desktop, OrbStack or Colima the engine runs in a VM and the host has no such address."
+    } else {
+        ""
+    };
+    Some(format!(
+        "bind IP not present on host: port {port} is published on {ip}, which isn't an address of the target's host.{why} \
+         Publish it on 127.0.0.1 instead (`ikit svc publish <service> 127.0.0.1:{port}:<container port> --remove {port}`)."
+    ))
 }
 
 /// `docker compose ps --format json` prints one object per line (newer) or one array (older).
@@ -294,6 +334,8 @@ pub(crate) fn parse_ps(stdout: &str) -> Vec<ContainerStatus> {
         status: String,
         #[serde(default)]
         publishers: Option<Vec<Publisher>>,
+        #[serde(default)]
+        name: String,
     }
     let trimmed = stdout.trim();
     let rows: Vec<Ps> = if trimmed.starts_with('[') {
@@ -325,6 +367,7 @@ pub(crate) fn parse_ps(stdout: &str) -> Vec<ContainerStatus> {
                 .find_map(|l| l.strip_prefix("com.docker.compose.config-hash="))
                 .unwrap_or_default()
                 .to_owned(),
+            name: r.name,
             service: r.service,
             image: r.image,
             state: r.state,
@@ -361,6 +404,23 @@ impl App {
         let mut all = args.to_vec();
         all.push(script.to_owned());
         Ok(self.exec.run("ssh", &all, stdin, timeout).await?)
+    }
+
+    /// `docker <args>` on the target: here, or over ssh.
+    pub(crate) async fn docker(&self, place: &Place, args: &[&str]) -> Result<ExecOutput> {
+        match place {
+            Place::Local(_) => {
+                let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+                Ok(self.exec.run("docker", &args, None, QUICK).await?)
+            }
+            Place::Ssh { args: ssh, .. } => {
+                let script = std::iter::once("docker".to_owned())
+                    .chain(args.iter().map(|a| sh_word(a)))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.ssh(ssh, &script, None, QUICK).await
+            }
+        }
     }
 
     pub(crate) async fn read_file(&self, place: &Place, name: &str) -> Result<Option<String>> {
@@ -495,6 +555,12 @@ impl App {
 
     /// The workload's compose files, with secret values read from the keychain.
     pub async fn render_workload(&self, workload: &str) -> Result<Rendered> {
+        let input = self.workload_input(workload).await?;
+        compose::render(&input).map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
+    /// Everything the renderer needs about a workload, with secret values from the keychain.
+    pub(crate) async fn workload_input(&self, workload: &str) -> Result<WorkloadInput> {
         let detail = self.workload_show(workload).await?;
         let services = self.service_inputs(workload, true).await?;
         let zerotier = self.zt_sidecar_network(workload).await?.map(|n| ZtSidecar {
@@ -526,7 +592,7 @@ impl App {
         }
         host_aliases.sort();
         host_aliases.dedup();
-        let input = WorkloadInput {
+        Ok(WorkloadInput {
             org: self.org.name.clone(),
             workload: workload.to_owned(),
             env: detail.workload.env.clone(),
@@ -536,8 +602,7 @@ impl App {
             linked,
             offers_link: !consumers.is_empty(),
             host_aliases,
-        };
-        compose::render(&input).map_err(|e| AppError::Invalid(e.to_string()))
+        })
     }
 
     /// Everything the renderer needs about a workload's services. `publish` adds the
@@ -561,21 +626,25 @@ impl App {
             instance
                 .publish
                 .extend(route_publishes.remove(&instance.name).unwrap_or_default());
+            // What renders is the service's own hardening over its env's profile.
+            instance.hardening =
+                self.effective_hardening(&detail.workload.env, &instance.hardening)?;
             let secrets: BTreeMap<String, String> = if instance.secret_env.is_empty() {
                 BTreeMap::new()
             } else {
                 let key = self.service_secret_key(workload, &instance.name);
                 let json = self.secrets.get(&key)?.ok_or_else(|| {
                     AppError::Invalid(format!(
-                        "keychain entry {key} is missing; set the secrets again with `ikit svc set {} --secret ... --wl {workload}`",
+                        "secret {key} is missing; set the secrets again with `ikit svc set {} --secret ... --wl {workload}`",
                         instance.name
                     ))
                 })?;
                 serde_json::from_str(&json).map_err(|e| {
-                    AppError::Invalid(format!("keychain entry {key} is not valid JSON: {e}"))
+                    AppError::Invalid(format!("secret {key} is not valid JSON: {e}"))
                 })?
             };
-            let spec = specs.remove(&instance.version_id).unwrap_or_default();
+            // Two instances of one version share its spec.
+            let spec = specs.get(&instance.version_id).cloned().unwrap_or_default();
             services.push(ServiceInput {
                 urls: urls.remove(&instance.name).unwrap_or_default(),
                 resources: resources.remove(&instance.name).unwrap_or_default(),
@@ -588,6 +657,66 @@ impl App {
     }
 
     /// What `apply` would change on the target.
+    /// Attaches the hooks the workload needs (`auto_hooks`), then plans: what an apply
+    /// should carry out.
+    pub async fn deploy_plan_for_apply(&self, workload: &str) -> Result<DeployPlan> {
+        self.sync_auto_hooks(workload).await?;
+        for line in self.move_auto_ports(workload, true).await? {
+            tracing::info!("{line}");
+        }
+        self.deploy_plan(workload).await
+    }
+
+    /// Host ports ikit picked (`auto`) that something else now holds: each moved to a free
+    /// one (with `write`), or what would move. Ports a person chose stay blockers.
+    pub async fn move_auto_ports(&self, workload: &str, write: bool) -> Result<Vec<String>> {
+        let wl = self.workload_get(workload).await?;
+        let mine = self.store.workloads().services(wl.id).await?;
+        if !mine.iter().any(|s| s.publish.iter().any(|p| p.auto)) {
+            return Ok(vec![]);
+        }
+        let scope = ClaimScope {
+            except: Some(&wl.name),
+            skip_drafts: true,
+            probe: true,
+        };
+        let ports = self.host_ports(&wl.target, scope).await?;
+        let mut out = Vec::new();
+        for s in &mine {
+            for p in s.publish.iter().filter(|p| p.auto) {
+                let Some(c) = ports.clash(p) else { continue };
+                let why = format!("host port {} is {}", p.host, c.owner);
+                if !write {
+                    out.push(format!(
+                        "`{}`: {why}; apply moves it to a free port",
+                        s.name
+                    ));
+                    continue;
+                }
+                // Moving keeps where it is reachable from (no bind: every interface).
+                let bind = p.bind.clone().unwrap_or_else(|| "0.0.0.0".to_owned());
+                let req = ikit_core::PortRequest {
+                    bind: Some(bind.clone()),
+                    host: None,
+                    container: p.container,
+                    udp: p.udp,
+                };
+                let moved = self
+                    .service_publish(workload, &s.name, vec![req], &[p.host])
+                    .await?;
+                let to = moved
+                    .publish
+                    .iter()
+                    .find(|q| {
+                        q.container == p.container && q.udp == p.udp && q.bind.as_ref() == Some(&bind)
+                    })
+                    .map_or_else(|| "?".to_owned(), |q| q.host.to_string());
+                out.push(format!("`{}`: {why}; moved to {to}", s.name));
+            }
+        }
+        Ok(out)
+    }
+
     pub async fn deploy_plan(&self, workload: &str) -> Result<DeployPlan> {
         let wl = self.workload_get(workload).await?;
         let target = self.target_show(&wl.target).await?;
@@ -629,7 +758,18 @@ impl App {
         blockers.extend(resource_blockers);
         let identities = self.identity_plans(&wl).await?;
         let mut warnings = self.boundary_warnings(&wl).await?;
+        // Hooks scripts attach themselves that this workload doesn't have yet: apply
+        // attaches them first (`deploy_plan_for_apply`).
+        for (hook, script) in self.auto_hooks_pending(workload).await?.added {
+            warnings.push(format!(
+                "apply attaches hook `{hook}` first: it runs `{script}`, which this workload needs"
+            ));
+        }
         warnings.extend(port_notes);
+        let (exposed_blockers, exposed) = self.exposure_notes(&wl).await?;
+        blockers.extend(exposed_blockers);
+        warnings.extend(exposed);
+        warnings.extend(self.move_auto_ports(workload, false).await?);
         warnings.extend(self.link_notes(&wl).await?);
         Ok(DeployPlan {
             workload: workload.to_owned(),
@@ -642,8 +782,40 @@ impl App {
             resources,
             identities,
             warnings,
+            locked_by: self.lock_holder(&wl).await?,
             rendered,
         })
+    }
+
+    /// Ports `wl` publishes on every interface: blockers in envs listed in
+    /// `ports.refuse_all_interfaces`, warnings elsewhere.
+    async fn exposure_notes(&self, wl: &Workload) -> Result<(Vec<String>, Vec<String>)> {
+        let refused = self
+            .config()?
+            .ports
+            .refuse_all_interfaces
+            .contains(&wl.env);
+        let mut notes = Vec::new();
+        for s in self.store.workloads().services(wl.id).await? {
+            for p in s.publish.iter().filter(|p| p.exposure() == ikit_core::Exposure::All) {
+                let fix = format!(
+                    "ikit svc publish {} 127.0.0.1:{}:{} --remove {}",
+                    s.name, p.host, p.container, p.host
+                );
+                notes.push(if refused {
+                    format!(
+                        "`{}` is published on all interfaces (0.0.0.0:{h} and [::]:{h}), which `{}` refuses; bind it to one address: `{fix}`",
+                        s.name, wl.env, h = p.host
+                    )
+                } else {
+                    format!(
+                        "`{}` is published on all interfaces (0.0.0.0:{h} and [::]:{h}): reachable from every network, past UFW and the INPUT chain; to keep it on this machine: `{fix}`",
+                        s.name, h = p.host
+                    )
+                });
+            }
+        }
+        Ok(if refused { (notes, vec![]) } else { (vec![], notes) })
     }
 
     /// Host ports `wl` publishes that are reserved in the org config, that another workload
@@ -664,6 +836,7 @@ impl App {
         };
         let ports = self.host_ports(&wl.target, scope).await?;
         let mut clashes = Vec::new();
+        let mut notes = ports.notes.clone();
         for s in &mine {
             for p in &s.publish {
                 if let Some(r) = ports.policy.reserved_by_org(p.host) {
@@ -674,9 +847,34 @@ impl App {
                     ));
                     continue;
                 }
+                if let Some(why) = p.bind.as_deref().and_then(|b| ports.missing_address(b)) {
+                    clashes.push(format!(
+                        "`{}` publishes {p}, but {why}, so Docker can't bind it; \
+                         publish it on loopback with `ikit svc publish {} 127.0.0.1:{}:{}{} --remove {} --wl {}`",
+                        s.name,
+                        s.name,
+                        p.host,
+                        p.container,
+                        if p.udp { "/udp" } else { "" },
+                        p.host,
+                        wl.name,
+                    ));
+                    continue;
+                }
                 let Some(c) = ports.clash(p) else {
+                    if let Some(c) = ports.proxy_upstream(p).filter(|_| !p.auto) {
+                        notes.push(format!(
+                            "`{}` publishes {p}; host port {} on `{}` is {}: fine if that \
+                             route is meant for this service",
+                            s.name, p.host, ports.target, c.owner
+                        ));
+                    }
                     continue;
                 };
+                // ikit's own pick: apply moves it (`move_auto_ports`).
+                if p.auto {
+                    continue;
+                }
                 let free = c
                     .owner
                     .workload()
@@ -697,7 +895,7 @@ impl App {
                 ));
             }
         }
-        Ok((clashes, ports.notes))
+        Ok((clashes, notes))
     }
 
     pub(crate) async fn lock(&self, wl: &Workload, holder: &str) -> Result<()> {
@@ -719,10 +917,18 @@ impl App {
                 Some(other) => by = other,
             }
         }
-        Err(AppError::Invalid(format!(
+        Err(AppError::Locked(format!(
             "{} is locked by another run ({by}); try again when it finishes",
             wl.name
         )))
+    }
+
+    /// Who holds `wl`'s lock, unless that run was killed (its process is gone).
+    pub async fn lock_holder(&self, wl: &Workload) -> Result<Option<String>> {
+        let by = self.store.workloads().lock_holder(wl.id).await?;
+        Ok(by.filter(|by| {
+            org_remote_path(&self.org).is_some() || holder_pid(by).is_none_or(process_alive)
+        }))
     }
 
     /// Applies `expected` (from [`App::deploy_plan`]). Refused if the plan changed since.
@@ -1252,12 +1458,12 @@ mod tests {
     #[test]
     fn compose_images_are_keyed_by_service() {
         let json = r#"[
-          {"ID":"sha256:aa","ContainerName":"wl-x-dev-001-web-1","Repository":"ghcr.io/acme/web","Tag":"latest"},
-          {"ID":"sha256:bb","ContainerName":"wl-x-dev-001-sim-worker-2","Repository":"ghcr.io/acme/sim-worker","Tag":"1.0"},
-          {"ID":"sha256:cc","ContainerName":"wl-x-dev-001-sim-worker-1","Repository":"ghcr.io/acme/sim-worker","Tag":"1.0"},
+          {"ID":"sha256:aa","ContainerName":"dev-wl-x-00001-web-1","Repository":"ghcr.io/acme/web","Tag":"latest"},
+          {"ID":"sha256:bb","ContainerName":"dev-wl-x-00001-sim-worker-2","Repository":"ghcr.io/acme/sim-worker","Tag":"1.0"},
+          {"ID":"sha256:cc","ContainerName":"dev-wl-x-00001-sim-worker-1","Repository":"ghcr.io/acme/sim-worker","Tag":"1.0"},
           {"ID":"sha256:dd","ContainerName":"other-project-web-1","Repository":"web","Tag":"latest"}
         ]"#;
-        let images = parse_compose_images("wl-x-dev-001", json);
+        let images = parse_compose_images("dev-wl-x-00001", json);
         assert_eq!(images.len(), 2);
         assert_eq!(
             images["web"],
@@ -1281,10 +1487,12 @@ mod tests {
         app.target_attach("box", ikit_core::Connection::Local)
             .await
             .unwrap();
-        let wl = app.workload_create("dev", "box").await.unwrap();
+        let wl = app.workload_create("dev", "box", None).await.unwrap();
         let dead = format!("cli:me (pid {})", i32::MAX);
         let mine = format!("cli:me (pid {})", std::process::id());
         app.lock(&wl, &dead).await.unwrap();
+        // A killed run's lock doesn't count as a run in progress.
+        assert_eq!(app.lock_holder(&wl).await.unwrap(), None);
         // Shared state: the process may be on another machine.
         let remote = app.org.dir.join("remote.yaml");
         std::fs::write(&remote, "").unwrap();
@@ -1293,7 +1501,8 @@ mod tests {
         app.lock(&wl, &mine).await.unwrap();
         // A live one keeps it, and the workload can't be removed under it.
         let err = app.lock(&wl, &dead).await.unwrap_err();
-        assert!(err.to_string().contains("locked by another run"), "{err}");
+        assert!(matches!(err, AppError::Locked(_)), "{err}");
+        assert_eq!(app.lock_holder(&wl).await.unwrap(), Some(mine.clone()));
         let err = app
             .workload_remove(&wl.name, Default::default())
             .await
@@ -1317,6 +1526,8 @@ mod tests {
         claims: Mutex<Vec<String>>,
         /// Whether `compose pull` ran: `compose images` then reports a newer image.
         pulled: Mutex<bool>,
+        /// What the edge probe prints (`@@adapt` …), empty: no proxy on the host.
+        edge: Mutex<String>,
     }
 
     impl FakeDocker {
@@ -1406,6 +1617,13 @@ mod tests {
                     ..Default::default()
                 });
             }
+            if line.contains("caddy adapt") {
+                return Ok(ExecOutput {
+                    code: Some(0),
+                    stdout: self.edge.lock().unwrap().clone(),
+                    ..Default::default()
+                });
+            }
             if line.contains("ss -Htulnp") {
                 return Ok(match &*self.listeners_fail.lock().unwrap() {
                     None => ExecOutput {
@@ -1486,15 +1704,16 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "redis".into(),
             constraint: "7".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         (dir, app, docker)
@@ -1503,13 +1722,13 @@ mod tests {
     #[tokio::test]
     async fn apply_pull_pulls_before_up_and_reports_new_images() {
         let (_dir, app, docker) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
         // Nothing changed in the plan, yet a pull still runs and recreates what changed.
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(!plan.needs_apply());
         assert!(
-            app.deploy_check_pull("wl-acme-dev-001", &["nope".into()])
+            app.deploy_check_pull("dev-wl-acme-00001", &["nope".into()])
                 .await
                 .unwrap_err()
                 .to_string()
@@ -1545,11 +1764,11 @@ mod tests {
     #[tokio::test]
     async fn svc_deploy_registers_pins_and_applies_a_version() {
         let (_dir, app, _) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
 
         let report = app
-            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('a')), "test")
+            .service_deploy_version("dev-wl-acme-00001", &release("7.9.0", Some('a')), "test")
             .await
             .unwrap();
         let p = &report.prepared;
@@ -1557,11 +1776,11 @@ mod tests {
         assert_eq!(p.previous.to_string(), "7.4.1");
         assert_eq!(p.image, "redis:7.9.0");
         assert!(report.apply.is_some());
-        let svc = &app.services_list("wl-acme-dev-001").await.unwrap()[0];
+        let svc = &app.services_list("dev-wl-acme-00001").await.unwrap()[0];
         assert_eq!(svc.version.to_string(), "7.9.0");
         assert_eq!(svc.constraint.to_string(), "7.9.0");
         let compose = app
-            .render_workload("wl-acme-dev-001")
+            .render_workload("dev-wl-acme-00001")
             .await
             .unwrap()
             .compose;
@@ -1569,18 +1788,18 @@ mod tests {
 
         // Again with the same digest: nothing to do. With another one: the tag moved.
         let again = app
-            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('a')), "test")
+            .service_deploy_version("dev-wl-acme-00001", &release("7.9.0", Some('a')), "test")
             .await
             .unwrap();
         assert!(!again.prepared.registered && again.apply.is_none());
         let err = app
-            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('b')), "test")
+            .service_deploy_version("dev-wl-acme-00001", &release("7.9.0", Some('b')), "test")
             .await
             .unwrap_err()
             .to_string();
         assert!(err.contains("must never move"), "{err}");
         let err = app
-            .service_deploy_version("wl-acme-dev-001", &release("7.9.1", Some('z')), "test")
+            .service_deploy_version("dev-wl-acme-00001", &release("7.9.1", Some('z')), "test")
             .await
             .unwrap_err()
             .to_string();
@@ -1590,12 +1809,12 @@ mod tests {
     #[tokio::test]
     async fn svc_deploy_rolls_back_when_the_apply_fails() {
         let (_dir, app, docker) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
 
         docker.fail_up.lock().unwrap().push_back(true);
         let err = app
-            .service_deploy_version("wl-acme-dev-001", &release("7.9.0", Some('c')), "test")
+            .service_deploy_version("dev-wl-acme-00001", &release("7.9.0", Some('c')), "test")
             .await
             .unwrap_err()
             .to_string();
@@ -1603,10 +1822,10 @@ mod tests {
         assert!(err.contains("removed from the registry"), "{err}");
         let entry = app.registry_show("redis").await.unwrap();
         assert!(entry.version(&"7.9.0".parse().unwrap()).is_none());
-        let svc = &app.services_list("wl-acme-dev-001").await.unwrap()[0];
+        let svc = &app.services_list("dev-wl-acme-00001").await.unwrap()[0];
         assert_eq!(svc.version.to_string(), "7.4.1");
         assert_eq!(
-            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            app.workload_get("dev-wl-acme-00001").await.unwrap().status,
             WorkloadStatus::Applied
         );
     }
@@ -1650,9 +1869,9 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("prod", "laptop").await.unwrap();
+        app.workload_create("prod", "laptop", None).await.unwrap();
         let err = app
-            .deploy_check_pull("wl-acme-prod-001", &[])
+            .deploy_check_pull("prod-wl-acme-00001", &[])
             .await
             .unwrap_err()
             .to_string();
@@ -1662,12 +1881,12 @@ mod tests {
     #[tokio::test]
     async fn plan_apply_then_nothing_to_do() {
         let (_dir, app, docker) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(plan.plan.first_apply && plan.needs_apply());
 
         let report = app.deploy_apply(&plan, "test", false).await.unwrap();
         assert_eq!(report.containers[0].ports, ["0.0.0.0:16379->6379/tcp"]);
-        let dir = app.org().dir.join("deploy/wl-acme-dev-001");
+        let dir = app.org().dir.join("deploy/dev-wl-acme-00001");
         assert!(dir.join(COMPOSE_FILE).exists());
         #[cfg(unix)]
         {
@@ -1682,18 +1901,18 @@ mod tests {
         assert!(
             calls
                 .iter()
-                .any(|c| c.contains("-p wl-acme-dev-001") && c.contains(" up --detach")),
+                .any(|c| c.contains("-p dev-wl-acme-00001") && c.contains(" up --detach")),
             "{calls:?}"
         );
         assert_eq!(
-            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            app.workload_get("dev-wl-acme-00001").await.unwrap().status,
             WorkloadStatus::Applied
         );
 
-        let again = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let again = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(!again.needs_apply(), "{:?}", again.plan);
         assert_eq!(
-            app.workload_runs("wl-acme-dev-001", 5).await.unwrap()[0].result,
+            app.workload_runs("dev-wl-acme-00001", 5).await.unwrap()[0].result,
             RunResult::Ok
         );
     }
@@ -1703,17 +1922,17 @@ mod tests {
         let (_dir, app, docker) = setup().await;
         crate::testing::zt_profile(&app).await;
         let n = app
-            .zt_create("dev-net", "zt", None, Some("wl-acme-dev-001"))
+            .zt_create("dev-net", "zt", None, Some("dev-wl-acme-00001"))
             .await
             .unwrap();
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(
             !plan.rendered.compose.contains(ZT_SIDECAR),
             "off by default"
         );
 
-        app.zt_sidecar("wl-acme-dev-001", true).await.unwrap();
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        app.zt_sidecar("dev-wl-acme-00001", true).await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(
             plan.plan.changes.iter().any(|c| c.service() == ZT_SIDECAR),
             "{:?}",
@@ -1723,10 +1942,10 @@ mod tests {
         let member = report.zerotier.unwrap();
         assert_eq!(member.node_id, "f1e2d3c4b5");
         assert!(member.authorized);
-        assert_eq!(member.name, "wl-acme-dev-001");
+        assert_eq!(member.name, "dev-wl-acme-00001");
         assert!(!member.ips.is_empty());
 
-        app.deploy_destroy("wl-acme-dev-001", true, "test")
+        app.deploy_destroy("dev-wl-acme-00001", true, "test")
             .await
             .unwrap();
         let members = app.zt_members(&n.name).await.unwrap();
@@ -1742,9 +1961,9 @@ mod tests {
     #[tokio::test]
     async fn stale_plan_is_refused() {
         let (_dir, app, _) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         let publish = vec!["16379:6379".parse().unwrap()];
-        app.service_publish("wl-acme-dev-001", "redis", publish, &[])
+        app.service_publish("dev-wl-acme-00001", "redis", publish, &[])
             .await
             .unwrap();
         let err = app.deploy_apply(&plan, "test", false).await.unwrap_err();
@@ -1754,23 +1973,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn bind_failures_say_the_address_is_missing() {
+        let err = "Error response from daemon: ports are not available: exposing port TCP 172.17.0.1:10001 -> 127.0.0.1:0: \
+                   listen tcp4 172.17.0.1:10001: bind: can't assign requested address";
+        let hint = bind_hint(err).unwrap();
+        assert!(hint.starts_with("bind IP not present on host"), "{hint}");
+        assert!(
+            hint.contains("port 10001 is published on 172.17.0.1"),
+            "{hint}"
+        );
+        assert!(hint.contains("Docker Desktop"), "{hint}");
+        let v6 =
+            bind_hint("listen tcp6 [fd00::5]:8080: bind: cannot assign requested address").unwrap();
+        assert!(
+            v6.contains("published on fd00::5") && !v6.contains("Docker Desktop"),
+            "{v6}"
+        );
+        assert!(bind_hint("bind: cannot assign requested address").is_some());
+        assert_eq!(
+            bind_hint("Bind for 0.0.0.0:80 failed: port is already allocated"),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn failed_apply_is_recorded_and_retried() {
         let (_dir, app, docker) = setup().await;
         docker.fail_up.lock().unwrap().push_back(true);
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         let err = app.deploy_apply(&plan, "test", false).await.unwrap_err();
         assert!(err.to_string().contains("unhealthy"), "{err}");
         assert_eq!(
-            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            app.workload_get("dev-wl-acme-00001").await.unwrap().status,
             WorkloadStatus::Failed
         );
 
         // Files are already on the target, but a failed workload still needs an apply.
-        let retry = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let retry = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(retry.plan.is_empty() && retry.needs_apply());
         app.deploy_apply(&retry, "test", false).await.unwrap();
-        let runs = app.workload_runs("wl-acme-dev-001", 5).await.unwrap();
+        let runs = app.workload_runs("dev-wl-acme-00001", 5).await.unwrap();
         assert_eq!(
             runs.iter().map(|r| r.result).collect::<Vec<_>>(),
             [RunResult::Ok, RunResult::Failed]
@@ -1780,21 +2023,21 @@ mod tests {
     #[tokio::test]
     async fn destroy_removes_project_and_returns_to_draft() {
         let (_dir, app, docker) = setup().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
         assert!(
-            app.workload_remove("wl-acme-dev-001", crate::ResourcePolicy::Refuse)
+            app.workload_remove("dev-wl-acme-00001", crate::ResourcePolicy::Refuse)
                 .await
                 .is_err(),
             "applied workloads must be destroyed first"
         );
 
-        app.deploy_destroy("wl-acme-dev-001", false, "test")
+        app.deploy_destroy("dev-wl-acme-00001", false, "test")
             .await
             .unwrap();
-        assert!(!app.org().dir.join("deploy/wl-acme-dev-001").exists());
+        assert!(!app.org().dir.join("deploy/dev-wl-acme-00001").exists());
         assert_eq!(
-            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            app.workload_get("dev-wl-acme-00001").await.unwrap().status,
             WorkloadStatus::Draft
         );
         let calls = docker.calls.lock().unwrap().clone();
@@ -1802,7 +2045,7 @@ mod tests {
             calls.iter().any(|c| c.ends_with("down --remove-orphans")),
             "{calls:?}"
         );
-        app.workload_remove("wl-acme-dev-001", crate::ResourcePolicy::Refuse)
+        app.workload_remove("dev-wl-acme-00001", crate::ResourcePolicy::Refuse)
             .await
             .unwrap();
     }
@@ -1819,19 +2062,20 @@ mod tests {
         )
         .await
         .unwrap();
-        app.workload_create("dev", "kind").await.unwrap();
+        app.workload_create("dev", "kind", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "redis".into(),
             constraint: "latest".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         assert!(
-            app.deploy_plan("wl-acme-dev-001")
+            app.deploy_plan("dev-wl-acme-00001")
                 .await
                 .unwrap_err()
                 .to_string()
@@ -1852,15 +2096,16 @@ mod tests {
             zerotier: None,
         };
         app.target_attach("edge", conn).await.unwrap();
-        app.workload_create("dev", "edge").await.unwrap();
+        app.workload_create("dev", "edge", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "redis".into(),
             constraint: "7".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         app.registry_login("docker.io", "bot", "token")
@@ -1868,13 +2113,13 @@ mod tests {
             .unwrap();
 
         // The fake answers `cat` with an empty file, so this is a plan against an empty project.
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
 
         let calls = docker.calls.lock().unwrap().clone();
         let dest = "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@10.0.0.5";
         assert!(calls.iter().all(|c| c.starts_with(dest)), "{calls:#?}");
-        let dir = "'.ikit/acme/wl-acme-dev-001'";
+        let dir = "'.ikit/acme/dev-wl-acme-00001'";
         assert!(
             calls.iter().any(|c| c.ends_with(&format!(
                 "umask 077 && mkdir -p {dir} && cat > {dir}/secrets.compose.yaml"
@@ -1888,7 +2133,7 @@ mod tests {
             "{calls:#?}"
         );
         let up = calls.iter().find(|c| c.contains(" up ")).unwrap();
-        assert!(up.contains(&format!("cd {dir} && docker compose -p 'wl-acme-dev-001' -f compose.yaml -f secrets.compose.yaml up --detach")), "{up}");
+        assert!(up.contains(&format!("cd {dir} && docker compose -p 'dev-wl-acme-00001' -f compose.yaml -f secrets.compose.yaml up --detach")), "{up}");
     }
 
     fn sql_hook(name: &str, service: &str, source: std::path::PathBuf) -> crate::NewHookRequest {
@@ -1926,7 +2171,7 @@ mod tests {
     #[tokio::test]
     async fn shell_hooks_run_in_their_phase() {
         let (_dir, app, docker) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         app.hook_add(
             wl,
             shell_hook("warm", HookPhase::PreApply, "echo warm", Some("redis")),
@@ -1970,7 +2215,7 @@ mod tests {
         let smoke = calls.iter().find(|c| c.contains("redis-cli ping")).unwrap();
         assert!(
             smoke.contains("exec -T -e IKIT_ENV=dev")
-                && smoke.contains("-e IKIT_WORKLOAD=wl-acme-dev-001"),
+                && smoke.contains("-e IKIT_WORKLOAD=dev-wl-acme-00001"),
             "{smoke}"
         );
 
@@ -1999,7 +2244,7 @@ mod tests {
     #[tokio::test]
     async fn post_data_hooks_run_between_the_data_and_the_rest() {
         let (_dir, app, docker) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         app.hook_add(
             wl,
             shell_hook("dbs", HookPhase::PostData, "echo make-dbs", Some("redis")),
@@ -2031,7 +2276,7 @@ mod tests {
     #[tokio::test]
     async fn failing_hooks_follow_their_policy() {
         let (_dir, app, _) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         // The fake answers `exec` with SQL semantics; a shell command containing FAIL fails.
         let mut soft = shell_hook("soft", HookPhase::PostApply, "FAIL soft", Some("redis"));
         soft.fail_on_error = Some(false);
@@ -2072,7 +2317,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let req = crate::NewHookRequest {
             name: "slack".into(),
             phase: HookPhase::PostApply,
@@ -2084,14 +2329,14 @@ mod tests {
                 headers: BTreeMap::new(),
             },
         };
-        let hook = app.hook_add("wl-acme-dev-001", req).await.unwrap();
+        let hook = app.hook_add("dev-wl-acme-00001", req).await.unwrap();
         assert!(!hook.fail_on_error, "http hooks warn by default");
         let stored = serde_json::to_string(&hook).unwrap();
         assert!(
             !stored.contains("secret") && stored.contains("https://hooks.slack.com"),
             "{stored}"
         );
-        let key = "org/acme/hook/wl-acme-dev-001/slack";
+        let key = "org/acme/hook/dev-wl-acme-00001/slack";
         assert!(
             crate::SecretStore::get(secrets.as_ref(), key)
                 .unwrap()
@@ -2099,7 +2344,7 @@ mod tests {
                 .ends_with("/secret")
         );
 
-        app.workload_remove("wl-acme-dev-001", crate::ResourcePolicy::Refuse)
+        app.workload_remove("dev-wl-acme-00001", crate::ResourcePolicy::Refuse)
             .await
             .unwrap();
         assert_eq!(
@@ -2116,15 +2361,16 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "postgres".into(),
             constraint: "16".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::from([("POSTGRES_PASSWORD".to_owned(), "pw".to_owned())]),
+            backends: Vec::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req])
+        app.services_add("dev-wl-acme-00001", vec![req])
             .await
             .unwrap();
         let sql = tempfile::tempdir().unwrap();
@@ -2139,14 +2385,14 @@ mod tests {
         )
         .unwrap();
         let hook = sql_hook("schema", "postgres", sql.path().to_path_buf());
-        app.hook_add("wl-acme-dev-001", hook).await.unwrap();
+        app.hook_add("dev-wl-acme-00001", hook).await.unwrap();
         (dir, app, docker, sql)
     }
 
     #[tokio::test]
     async fn hooks_run_once_after_apply_and_repeatables_rerun() {
         let (_dir, app, docker, sql) = setup_postgres().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert_eq!(plan.hooks[0].pending(), 2);
 
         let report = app.deploy_apply(&plan, "test", false).await.unwrap();
@@ -2161,7 +2407,7 @@ mod tests {
         assert!(calls.iter().any(|c| c.contains("exec -T postgres sh -c exec psql -X -q -v ON_ERROR_STOP=1 -1")), "{calls:#?}");
 
         // Nothing left to do.
-        let again = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let again = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert!(!again.needs_apply(), "{:?}", again.hooks);
 
         // A repeatable script reruns when changed; a new script runs; nothing else does.
@@ -2176,7 +2422,7 @@ mod tests {
         )
         .unwrap();
         let ran = app
-            .hook_run("wl-acme-dev-001", None, false, "test")
+            .hook_run("dev-wl-acme-00001", None, false, "test")
             .await
             .unwrap();
         let ran: Vec<(&str, Option<ikit_core::ScriptStatus>)> =
@@ -2189,7 +2435,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            app.hook_history("wl-acme-dev-001", Some("schema"), 10)
+            app.hook_history("dev-wl-acme-00001", Some("schema"), 10)
                 .await
                 .unwrap()
                 .len(),
@@ -2200,7 +2446,7 @@ mod tests {
     #[tokio::test]
     async fn changed_scripts_are_refused_unless_allowed() {
         let (_dir, app, _, sql) = setup_postgres().await;
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
 
         std::fs::write(
@@ -2208,17 +2454,17 @@ mod tests {
             "CREATE TABLE orders (id bigint);",
         )
         .unwrap();
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         assert_eq!(plan.hooks[0].changed(), ["001_init.sql"]);
         assert!(plan.needs_apply());
         let err = app.deploy_apply(&plan, "test", false).await.unwrap_err();
         assert!(err.to_string().contains("--allow-changed"), "{err}");
         assert_eq!(
-            app.workload_get("wl-acme-dev-001").await.unwrap().status,
+            app.workload_get("dev-wl-acme-00001").await.unwrap().status,
             WorkloadStatus::Failed
         );
 
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         let report = app.deploy_apply(&plan, "test", true).await.unwrap();
         assert_eq!(
             report.hooks_ran[0].reason,
@@ -2230,7 +2476,7 @@ mod tests {
     async fn failing_script_fails_the_apply_and_is_retried() {
         let (_dir, app, docker, sql) = setup_postgres().await;
         std::fs::write(sql.path().join("002_bad.sql"), "FAIL;").unwrap();
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         let err = app.deploy_apply(&plan, "test", false).await.unwrap_err();
         assert!(
             err.to_string().contains("002_bad.sql failed (rolled back)"),
@@ -2243,11 +2489,14 @@ mod tests {
                 .unwrap()
                 .contains_key(&("schema".into(), "001_init.sql".into()))
         );
-        let history = app.hook_history("wl-acme-dev-001", None, 10).await.unwrap();
+        let history = app
+            .hook_history("dev-wl-acme-00001", None, 10)
+            .await
+            .unwrap();
         assert_eq!(history[0].result, RunResult::Failed);
 
         std::fs::write(sql.path().join("002_bad.sql"), "SELECT 1;").unwrap();
-        let plan = app.deploy_plan("wl-acme-dev-001").await.unwrap();
+        let plan = app.deploy_plan("dev-wl-acme-00001").await.unwrap();
         let report = app.deploy_apply(&plan, "test", false).await.unwrap();
         let ran: Vec<&str> = report.hooks_ran.iter().map(|r| r.step.as_str()).collect();
         // The run stopped at the failure, so the script after it had not run either.
@@ -2263,24 +2512,26 @@ mod tests {
         let (_dir, app, _, sql) = setup_postgres().await;
         let mut req = sql_hook("seed", "nope", sql.path().to_path_buf());
         assert!(matches!(
-            app.hook_add("wl-acme-dev-001", req.clone()).await,
+            app.hook_add("dev-wl-acme-00001", req.clone()).await,
             Err(AppError::NotFound(_))
         ));
         req = sql_hook("schema", "postgres", sql.path().to_path_buf());
         assert!(matches!(
-            app.hook_add("wl-acme-dev-001", req.clone()).await,
+            app.hook_add("dev-wl-acme-00001", req.clone()).await,
             Err(AppError::AlreadyExists(_))
         ));
         req = sql_hook("seed", "postgres", sql.path().join("missing.sql"));
-        assert!(app.hook_add("wl-acme-dev-001", req).await.is_err());
+        assert!(app.hook_add("dev-wl-acme-00001", req).await.is_err());
 
         let err = app
-            .services_remove("wl-acme-dev-001", &["postgres".into()])
+            .services_remove("dev-wl-acme-00001", &["postgres".into()])
             .await
             .unwrap_err();
         assert!(err.to_string().contains("hook `schema`"), "{err}");
-        app.hook_remove("wl-acme-dev-001", "schema").await.unwrap();
-        app.services_remove("wl-acme-dev-001", &["postgres".into()])
+        app.hook_remove("dev-wl-acme-00001", "schema")
+            .await
+            .unwrap();
+        app.services_remove("dev-wl-acme-00001", &["postgres".into()])
             .await
             .unwrap();
     }
@@ -2288,7 +2539,7 @@ mod tests {
     #[tokio::test]
     async fn backups_round_trip_through_storage() {
         let (dir, app, docker, _sql) = setup_postgres().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         assert!(
             app.backup_run(wl, "postgres", None, None, "test")
                 .await
@@ -2325,7 +2576,7 @@ mod tests {
         assert!(
             first
                 .object_key
-                .starts_with("backups/acme/wl-acme-dev-001/postgres/app-"),
+                .starts_with("backups/acme/dev-wl-acme-00001/postgres/app-"),
             "{}",
             first.object_key
         );
@@ -2455,8 +2706,9 @@ services:
             constraint: "latest".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
-        app.services_add("wl-acme-dev-001", vec![req("sim"), req("sim-worker")])
+        app.services_add("dev-wl-acme-00001", vec![req("sim"), req("sim-worker")])
             .await
             .unwrap();
         (dir, app, docker, driver)
@@ -2480,14 +2732,305 @@ services:
         }
     }
 
+    /// A backend `name` for `api` on the `acme` profile, at `endpoint` if given.
+    async fn add_backend(
+        app: &App,
+        name: &str,
+        api: ikit_core::ResourceApi,
+        endpoint: Option<&str>,
+    ) {
+        app.resource_backend_add(crate::NewBackendRequest {
+            name: name.into(),
+            api,
+            provider: ikit_core::ResourceProvider::Aws,
+            profile: Some("acme".into()),
+            options: ikit_core::BackendOptions {
+                endpoint: endpoint.map(str::to_owned),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn each_service_picks_backends_for_its_needs() {
+        let (_dir, app, _docker, driver) = setup_sim().await;
+        let wl = "dev-wl-acme-00001";
+        add_backends(&app).await;
+        add_backend(
+            &app,
+            "nas-s3",
+            ikit_core::ResourceApi::S3,
+            Some("http://nas:9000"),
+        )
+        .await;
+        add_backend(
+            &app,
+            "nas-sqs",
+            ikit_core::ResourceApi::Sqs,
+            Some("http://nas:9324"),
+        )
+        .await;
+        let req = |name: &str, backends: &[(&str, &str)]| ServiceRequest {
+            name: Some(name.into()),
+            registry: "sim".into(),
+            constraint: "latest".parse().unwrap(),
+            group: Category::Platform,
+            env: BTreeMap::new(),
+            backends: backends
+                .iter()
+                .map(|(need, backend)| crate::NeedBackend {
+                    need: (*need).into(),
+                    backend: (*backend).into(),
+                })
+                .collect(),
+        };
+
+        // Checked before anything is added: an unknown need, a backend of the wrong API,
+        // a shared need.
+        for (bad, wanted) in [
+            (req("sim-b", &[("nope", "nas-s3")]), "no resource `nope`"),
+            (req("sim-b", &[("jobs", "nas-s3")]), "speaks sqs"),
+        ] {
+            let err = app.services_add(wl, vec![bad]).await.unwrap_err();
+            assert!(err.to_string().contains(wanted), "{err}");
+        }
+        assert!(
+            app.services_list(wl)
+                .await
+                .unwrap()
+                .iter()
+                .all(|s| s.name != "sim-b")
+        );
+
+        // A second instance of the same registry service, its bucket and queue on the NAS;
+        // the first stays on the env's binding.
+        app.services_add(
+            wl,
+            vec![req("sim-b", &[("assets", "nas-s3"), ("jobs", "nas-sqs")])],
+        )
+        .await
+        .unwrap();
+        let plan = app.deploy_plan(wl).await.unwrap();
+        let on: BTreeMap<&str, Option<&str>> = plan
+            .resources
+            .iter()
+            .map(|r| (r.resource.as_str(), r.backend.as_deref()))
+            .collect();
+        assert_eq!(on["sim.jobs"], Some("aws-sqs"));
+        assert_eq!(on["sim.assets"], Some("aws-s3"));
+        assert_eq!(on["sim-b.jobs"], Some("nas-sqs"));
+        assert_eq!(on["sim-b.assets"], Some("nas-s3"));
+        assert!(
+            plan.rendered
+                .compose
+                .contains("AWS_ENDPOINT_URL: http://nas:9324"),
+            "{}",
+            plan.rendered.compose
+        );
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+        assert!(
+            driver
+                .items
+                .lock()
+                .unwrap()
+                .contains_key("wl-acme-dev-00001-sim-b-jobs")
+        );
+    }
+
+    #[tokio::test]
+    async fn needs_speaking_several_apis_take_the_env_default() {
+        let (_dir, app, _docker, _driver) = setup_sim().await;
+        let wl = "dev-wl-acme-00001";
+        let file: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(
+            r#"
+services:
+  - name: relay
+    category: platform
+    versions:
+      - version: 1.0.0
+        image: ghcr.io/acme/relay:1.0.0
+        needs:
+          - {name: jobs, apis: [amqp, sqs]}
+        env:
+          - {name: QUEUE_API, from: "resource:jobs.api"}
+          - {name: SQS_QUEUE_URL, from: "resource:jobs.url", when: sqs}
+          - {name: AMQP_URL, from: "resource:jobs.url", when: amqp, secret: true}
+"#,
+        )
+        .unwrap();
+        app.registry_import(&file, ikit_core::registry::ImportMode::Merge)
+            .await
+            .unwrap();
+        // amqp needs a provider ikit doesn't have yet.
+        let err = app
+            .resource_backend_add(crate::NewBackendRequest {
+                name: "mq".into(),
+                api: ikit_core::ResourceApi::Amqp,
+                provider: ikit_core::ResourceProvider::Aws,
+                profile: None,
+                options: Default::default(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("amqp"), "{err}");
+
+        add_backends(&app).await;
+        app.services_add(
+            wl,
+            vec![ServiceRequest {
+                name: None,
+                registry: "relay".into(),
+                constraint: "latest".parse().unwrap(),
+                group: Category::Platform,
+                env: BTreeMap::new(),
+                backends: Vec::new(),
+            }],
+        )
+        .await
+        .unwrap();
+        // The env binds sqs, not amqp: the first of its APIs the env binds.
+        let jobs = app.resource_show(wl, "relay.jobs").await.unwrap();
+        assert_eq!(jobs.resource.api, ikit_core::ResourceApi::Sqs);
+        assert_eq!(jobs.bound_to.as_deref(), Some("aws-sqs"));
+        let plan = app.deploy_plan(wl).await.unwrap();
+        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+        let written =
+            std::fs::read_to_string(app.org().dir.join("deploy").join(wl).join(COMPOSE_FILE))
+                .unwrap();
+        assert!(written.contains("QUEUE_API: sqs"), "{written}");
+        assert!(written.contains("SQS_QUEUE_URL: https://sqs.test/1/wl-acme-dev-00001-relay-jobs"));
+        assert!(!written.contains("AMQP_URL"));
+    }
+
+    #[tokio::test]
+    async fn moving_an_existing_resource_replaces_it() {
+        let (_dir, app, _docker, driver) = setup_sim().await;
+        let wl = "dev-wl-acme-00001";
+        add_backends(&app).await;
+        add_backend(
+            &app,
+            "nas-sqs",
+            ikit_core::ResourceApi::Sqs,
+            Some("http://nas:9324"),
+        )
+        .await;
+        let plan = app.deploy_plan(wl).await.unwrap();
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+        let first = app.resource_show(wl, "sim.jobs").await.unwrap().resource;
+        assert_eq!(first.status, ikit_core::ResourceStatus::Ready);
+
+        // Wrong API, or where it already is.
+        assert!(app.resource_bind(wl, "sim.jobs", "aws-s3").await.is_err());
+        assert!(app.resource_bind(wl, "sim.jobs", "aws-sqs").await.is_err());
+
+        // Moved, then back before any apply: the first queue is current again, and the row in
+        // between (never created) is gone, so `rm --replaced` can't touch the live queue.
+        let moved = app.resource_bind(wl, "sim.jobs", "nas-sqs").await.unwrap();
+        assert_eq!(moved.status, ikit_core::ResourceStatus::Pending);
+        assert_ne!(moved.id, first.id);
+        assert_ne!(
+            moved.external_id, first.external_id,
+            "a replacement never reuses the name of what it replaces"
+        );
+        let back = app.resource_bind(wl, "sim.jobs", "aws-sqs").await.unwrap();
+        assert_eq!(back.id, first.id);
+        assert!(back.is_current() && !back.orphaned);
+        let rows = app.resources_list(Some(wl)).await.unwrap();
+        assert!(rows.iter().all(|r| r.resource.id != moved.id));
+        let plan = app.deploy_plan(wl).await.unwrap();
+        assert!(plan.resources.iter().all(|r| r.resource != "sim.jobs"));
+        assert!(
+            app.resource_remove(wl, "sim.jobs", false, true)
+                .await
+                .is_err(),
+            "nothing replaced"
+        );
+
+        let moved = app.resource_bind(wl, "sim.jobs", "nas-sqs").await.unwrap();
+        assert_ne!(moved.external_id, first.external_id);
+        let plan = app.deploy_plan(wl).await.unwrap();
+        let jobs = plan
+            .resources
+            .iter()
+            .find(|r| r.resource == "sim.jobs")
+            .unwrap();
+        assert_eq!(jobs.backend.as_deref(), Some("nas-sqs"));
+        let replaces = jobs.replaces.as_ref().unwrap();
+        assert_eq!(replaces.external_id, first.external_id);
+        assert_eq!(replaces.backend.as_deref(), Some("aws-sqs"));
+        // Both sim and sim-worker (which uses it) move with it.
+        assert_eq!(
+            plan.rendered.compose.matches("http://nas:9324").count(),
+            1,
+            "sim's endpoint"
+        );
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+        let now = app.resource_show(wl, "sim.jobs").await.unwrap().resource;
+        assert_eq!(now.backend.as_deref(), Some("nas-sqs"));
+        assert_eq!(now.status, ikit_core::ResourceStatus::Ready);
+
+        // The old queue is still there, listed as replaced; the spec shows only the new one.
+        let listed = app.resources_list(Some(wl)).await.unwrap();
+        let old = listed.iter().find(|r| r.resource.id == first.id).unwrap();
+        assert_eq!(old.resource.replaced_by, Some(now.id));
+        assert!(old.used_by.is_empty());
+        assert!(
+            driver
+                .items
+                .lock()
+                .unwrap()
+                .contains_key(&first.external_id)
+        );
+
+        // Back to aws-sqs: the old queue is current again, nothing new is created.
+        let back = app.resource_bind(wl, "sim.jobs", "aws-sqs").await.unwrap();
+        assert_eq!(back.id, first.id);
+        let plan = app.deploy_plan(wl).await.unwrap();
+        assert!(plan.resources.iter().all(|r| r.resource != "sim.jobs"));
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+
+        // The current one can't go while what it replaced is recorded; --replaced removes those.
+        app.services_remove(wl, &["sim-worker".into(), "sim".into()])
+            .await
+            .unwrap();
+        let err = app
+            .resource_remove(wl, "sim.jobs", false, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("--replaced"), "{err}");
+        assert_eq!(
+            app.resource_remove(wl, "sim.jobs", false, true)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(!driver.items.lock().unwrap().contains_key(&now.external_id));
+        assert_eq!(
+            app.resource_remove(wl, "sim.jobs", false, false)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            !driver
+                .items
+                .lock()
+                .unwrap()
+                .contains_key(&first.external_id)
+        );
+    }
+
     #[tokio::test]
     async fn apply_brings_back_a_created_resource_that_was_deleted() {
         let (_dir, app, _docker, driver) = setup_sim().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         add_backends(&app).await;
         let plan = app.deploy_plan(wl).await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
-        let queue = "wl-acme-dev-001-sim-jobs";
+        let queue = "wl-acme-dev-00001-sim-jobs";
         assert!(driver.items.lock().unwrap().contains_key(queue));
 
         // Someone deletes the queue (or a mock backend restarts and forgets it).
@@ -2503,7 +3046,7 @@ services:
     #[tokio::test]
     async fn resources_are_created_on_apply_and_passed_to_services() {
         let (_dir, app, _docker, driver) = setup_sim().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         let listed = app.resources_list(Some(wl)).await.unwrap();
         let addresses: Vec<String> = listed.iter().map(|r| r.resource.address()).collect();
         assert_eq!(addresses, ["sim.assets", "sim.jobs"]);
@@ -2512,12 +3055,12 @@ services:
             listed[0]
                 .resource
                 .external_id
-                .starts_with("wl-acme-dev-001-sim-assets-")
+                .starts_with("wl-acme-dev-00001-sim-assets-")
         );
         let spec =
             std::fs::read_to_string(app.org().dir.join("workloads").join(format!("{wl}.yaml")))
                 .unwrap();
-        assert!(spec.contains("id: wl-acme-dev-001-sim-jobs"), "{spec}");
+        assert!(spec.contains("id: wl-acme-dev-00001-sim-jobs"), "{spec}");
 
         // No backend bound: plan says so, apply refuses.
         let plan = app.deploy_plan(wl).await.unwrap();
@@ -2555,7 +3098,7 @@ services:
         let written =
             std::fs::read_to_string(app.org().dir.join("deploy").join(wl).join(COMPOSE_FILE))
                 .unwrap();
-        let url = "https://sqs.test/1/wl-acme-dev-001-sim-jobs";
+        let url = "https://sqs.test/1/wl-acme-dev-00001-sim-jobs";
         assert_eq!(
             written.matches(url).count(),
             2,
@@ -2565,7 +3108,7 @@ services:
         assert_eq!(report.plan.resources.len(), 2);
         {
             let items = driver.items.lock().unwrap();
-            let (_, outputs) = &items["wl-acme-dev-001-sim-jobs"];
+            let (_, outputs) = &items["wl-acme-dev-00001-sim-jobs"];
             assert_eq!(outputs["tag ikit:service"], "sim");
             assert!(outputs.contains_key("dlq_url"));
         }
@@ -2595,13 +3138,18 @@ services:
             .await
             .unwrap_err();
         assert!(err.to_string().contains("--delete-resources"), "{err}");
-        assert!(app.resource_remove(wl, "sim.jobs", false).await.unwrap());
+        assert_eq!(
+            app.resource_remove(wl, "sim.jobs", false, false)
+                .await
+                .unwrap(),
+            1
+        );
         assert!(
             !driver
                 .items
                 .lock()
                 .unwrap()
-                .contains_key("wl-acme-dev-001-sim-jobs")
+                .contains_key("wl-acme-dev-00001-sim-jobs")
         );
         app.workload_remove(wl, crate::ResourcePolicy::Delete)
             .await
@@ -2616,7 +3164,7 @@ services:
     #[tokio::test]
     async fn per_service_keys_give_each_service_its_own_iam_user() {
         let (_dir, app, _docker, driver) = setup_sim().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         add_backends(&app).await;
         let boundary = "arn:aws:iam::123456789012:policy/ikit-acme-boundary";
         // Needs a boundary.
@@ -2653,10 +3201,10 @@ services:
             users,
             [
                 (
-                    "wl-acme-dev-001-sim",
+                    "dev-wl-acme-00001-sim",
                     &["sim.assets".to_owned(), "sim.jobs".to_owned()][..]
                 ),
-                ("wl-acme-dev-001-sim-worker", &["sim.jobs".to_owned()][..]),
+                ("dev-wl-acme-00001-sim-worker", &["sim.jobs".to_owned()][..]),
             ]
         );
         assert!(
@@ -2667,15 +3215,15 @@ services:
         app.deploy_apply(&plan, "test", false).await.unwrap();
         {
             let users = driver.users.lock().unwrap();
-            let sim = &users["wl-acme-dev-001-sim"];
+            let sim = &users["dev-wl-acme-00001-sim"];
             assert_eq!(sim.path, "/ikit/acme/");
             assert_eq!(sim.boundary, boundary);
             assert!(
                 sim.policy
-                    .contains("arn:aws:s3:::wl-acme-dev-001-sim-assets-")
+                    .contains("arn:aws:s3:::wl-acme-dev-00001-sim-assets-")
             );
-            assert!(sim.policy.contains("wl-acme-dev-001-sim-jobs-dlq"));
-            let worker = &users["wl-acme-dev-001-sim-worker"];
+            assert!(sim.policy.contains("wl-acme-dev-00001-sim-jobs-dlq"));
+            let worker = &users["dev-wl-acme-00001-sim-worker"];
             assert!(
                 !worker.policy.contains("s3:::"),
                 "the worker only shares the queue"
@@ -2685,7 +3233,7 @@ services:
         let secrets_file =
             std::fs::read_to_string(app.org().dir.join("deploy").join(wl).join(SECRETS_FILE))
                 .unwrap();
-        let sim_key = driver.users.lock().unwrap()["wl-acme-dev-001-sim"].keys[0]
+        let sim_key = driver.users.lock().unwrap()["dev-wl-acme-00001-sim"].keys[0]
             .1
             .clone();
         assert!(secrets_file.contains(&sim_key), "{secrets_file}");
@@ -2728,7 +3276,7 @@ services:
         let rotated = app.identity_rotate(wl, "sim").await.unwrap();
         assert!(rotated[0].retiring_key_id.is_some());
         assert_eq!(
-            driver.users.lock().unwrap()["wl-acme-dev-001-sim"]
+            driver.users.lock().unwrap()["dev-wl-acme-00001-sim"]
                 .keys
                 .len(),
             2
@@ -2744,7 +3292,7 @@ services:
             "the new key is deployed"
         );
         app.deploy_apply(&plan, "test", false).await.unwrap();
-        let keys = driver.users.lock().unwrap()["wl-acme-dev-001-sim"]
+        let keys = driver.users.lock().unwrap()["dev-wl-acme-00001-sim"]
             .keys
             .clone();
         assert_eq!(keys.len(), 1);
@@ -2752,11 +3300,11 @@ services:
 
         // A lost secret (another machine with a keychain org): a new key replaces it.
         app.secrets
-            .delete("org/acme/workload/wl-acme-dev-001/identity/sim-worker")
+            .delete("org/acme/workload/dev-wl-acme-00001/identity/sim-worker")
             .unwrap();
         let plan = app.deploy_plan(wl).await.unwrap();
         app.deploy_apply(&plan, "test", false).await.unwrap();
-        let keys = driver.users.lock().unwrap()["wl-acme-dev-001-sim-worker"]
+        let keys = driver.users.lock().unwrap()["dev-wl-acme-00001-sim-worker"]
             .keys
             .clone();
         assert_eq!(keys.len(), 1);
@@ -2769,7 +3317,7 @@ services:
             .await
             .unwrap_err();
         assert!(
-            err.to_string().contains("IAM user wl-acme-dev-001-sim"),
+            err.to_string().contains("IAM user dev-wl-acme-00001-sim"),
             "{err}"
         );
         app.workload_remove(wl, crate::ResourcePolicy::Delete)
@@ -2778,7 +3326,7 @@ services:
         assert!(driver.users.lock().unwrap().is_empty());
         assert!(
             app.secrets
-                .get("org/acme/workload/wl-acme-dev-001/identity/sim")
+                .get("org/acme/workload/dev-wl-acme-00001/identity/sim")
                 .unwrap()
                 .is_none()
         );
@@ -2787,7 +3335,7 @@ services:
     #[tokio::test]
     async fn adopted_and_failed_resources() {
         let (_dir, app, _docker, driver) = setup_sim().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         add_backends(&app).await;
         // An existing queue, adopted by URL.
         let existing = crate::resources::Want {
@@ -2864,10 +3412,15 @@ services:
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
-        let (a, b, c) = ("wl-acme-dev-001", "wl-acme-dev-002", "wl-acme-dev-003");
+        let (a, b, c) = (
+            "dev-wl-acme-00001",
+            "dev-wl-acme-00002",
+            "dev-wl-acme-00003",
+        );
         for (wl, target) in [(a, "box"), (b, "box"), (c, "edge")] {
-            app.workload_create("dev", target).await.unwrap();
+            app.workload_create("dev", target, None).await.unwrap();
             app.services_add(wl, vec![nginx()]).await.unwrap();
             app.service_publish(wl, "nginx", vec!["8080:80".parse().unwrap()], &[])
                 .await
@@ -2888,7 +3441,7 @@ services:
         assert!(
             plan.blockers[0].contains("host port 8080 on `box`")
                 && plan.blockers[0].contains(a)
-                && plan.blockers[0].contains("--remove 8080 --wl wl-acme-dev-002"),
+                && plan.blockers[0].contains("--remove 8080 --wl dev-wl-acme-00002"),
             "{}",
             plan.blockers[0]
         );
@@ -2924,14 +3477,15 @@ services:
         let (_dir, app, _) = app().await;
         let app = app.with_exec(Arc::new(FakeDocker::default()));
         app.target_attach("box", Connection::Local).await.unwrap();
-        let wl = "wl-acme-dev-001";
-        app.workload_create("dev", "box").await.unwrap();
+        let wl = "dev-wl-acme-00001";
+        app.workload_create("dev", "box", None).await.unwrap();
         let nginx = ServiceRequest {
             name: None,
             registry: "nginx".into(),
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add(wl, vec![nginx]).await.unwrap();
         // Published before the port was reserved.
@@ -2967,6 +3521,51 @@ services:
     }
 
     #[tokio::test]
+    async fn every_interface_is_a_warning_and_refused_in_prod() {
+        let (_dir, app, _) = app().await;
+        let app = app.with_exec(Arc::new(FakeDocker::default()));
+        app.target_attach("box", Connection::Local).await.unwrap();
+        let svc = ServiceRequest {
+            name: None,
+            registry: "nginx".into(),
+            constraint: "*".parse().unwrap(),
+            group: Category::Platform,
+            env: BTreeMap::new(),
+            backends: Vec::new(),
+        };
+        let (dev, prod) = ("dev-wl-acme-00001", "prod-wl-acme-00001");
+        app.workload_create("dev", "box", None).await.unwrap();
+        app.workload_create("prod", "box", None).await.unwrap();
+        app.services_add(dev, vec![svc.clone()]).await.unwrap();
+        app.services_add(prod, vec![svc]).await.unwrap();
+
+        app.service_publish(dev, "nginx", vec!["0.0.0.0:18080:80".parse().unwrap()], &[])
+            .await
+            .unwrap();
+        let plan = app.deploy_plan(dev).await.unwrap();
+        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+        assert!(
+            plan.warnings.iter().any(|w| w.contains("all interfaces")
+                && w.contains("ikit svc publish nginx 127.0.0.1:18080:80 --remove 18080")),
+            "{:?}",
+            plan.warnings
+        );
+
+        let e = app
+            .service_publish(prod, "nginx", vec!["0.0.0.0:18081:80".parse().unwrap()], &[])
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("every interface"), "{e}");
+        // Loopback is fine in prod.
+        app.service_publish(prod, "nginx", vec!["18081:80".parse().unwrap()], &[])
+            .await
+            .unwrap();
+        // (prod's other blocker here is its unpinned image.)
+        let plan = app.deploy_plan(prod).await.unwrap();
+        assert!(!plan.blockers.iter().any(|b| b.contains("interfaces")), "{:?}", plan.blockers);
+    }
+
+    #[tokio::test]
     async fn ikit_picks_free_host_ports_and_keeps_them() {
         let (_dir, app, _) = app().await;
         let app = app.with_exec(Arc::new(FakeDocker::default()));
@@ -2977,10 +3576,11 @@ services:
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
-        let (a, b) = ("wl-acme-dev-001", "wl-acme-dev-002");
-        app.workload_create("dev", "box").await.unwrap();
-        app.workload_create("dev", "box").await.unwrap();
+        let (a, b) = ("dev-wl-acme-00001", "dev-wl-acme-00002");
+        app.workload_create("dev", "box", None).await.unwrap();
+        app.workload_create("dev", "box", None).await.unwrap();
         app.services_add(a, vec![svc("nginx")]).await.unwrap();
         app.services_add(b, vec![svc("traefik")]).await.unwrap();
         std::fs::write(
@@ -3000,16 +3600,16 @@ services:
             .service_publish(a, "nginx", vec!["80".parse().unwrap()], &[])
             .await
             .unwrap();
-        assert_eq!(hosts(&s), ["30002:80"]);
+        assert_eq!(hosts(&s), ["127.0.0.1:30002:80"], "no address: this machine only");
 
-        // Asking again keeps the host port; a bound or UDP request is a new mapping.
+        // Asking again keeps the host port; another address or UDP is a new mapping.
         let s = app
             .service_publish(
                 a,
                 "nginx",
                 vec![
                     "80".parse().unwrap(),
-                    "127.0.0.1::80".parse().unwrap(),
+                    "0.0.0.0::80".parse().unwrap(),
                     "80/udp".parse().unwrap(),
                 ],
                 &[],
@@ -3018,12 +3618,12 @@ services:
             .unwrap();
         assert_eq!(
             hosts(&s),
-            ["30002:80", "127.0.0.1:30003:80", "30000:80/udp"]
+            ["127.0.0.1:30002:80", "0.0.0.0:30003:80", "127.0.0.1:30000:80/udp"]
         );
 
         // --auto publishes the declared ports it does not publish yet.
         let s = app.service_publish_auto(b, "traefik", None).await.unwrap();
-        assert_eq!(hosts(&s), ["30000:8080", "30004:80"]);
+        assert_eq!(hosts(&s), ["127.0.0.1:30000:8080", "127.0.0.1:30004:80"]);
         let again = app.service_publish_auto(b, "traefik", None).await.unwrap();
         assert_eq!(hosts(&again), hosts(&s));
 
@@ -3033,7 +3633,7 @@ services:
             .await
             .unwrap();
         assert!(
-            hosts(&s).contains(&"30002:8443".to_owned()),
+            hosts(&s).contains(&"127.0.0.1:30002:8443".to_owned()),
             "{:?}",
             hosts(&s)
         );
@@ -3058,19 +3658,102 @@ services:
     }
 
     #[tokio::test]
+    async fn a_hand_written_caddy_config_holds_its_ports_and_domains() {
+        let (_dir, app, _) = app().await;
+        let fake = Arc::new(FakeDocker::default());
+        // legacy.foo.com → localhost:30000 (its backend is down), plus app:8080, a Docker
+        // name that holds no host port.
+        *fake.edge.lock().unwrap() = r#"@@adapt
+{"apps":{"http":{"servers":{"srv0":{"listen":[":443"],"routes":[{"match":[{"host":["legacy.foo.com"]}],"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"localhost:30000"},{"dial":"app:30001"}]}]}]}}}}}
+@@end
+"#
+        .into();
+        let app = app.with_exec(fake);
+        app.target_attach("box", Connection::Local).await.unwrap();
+        let wl = "dev-wl-acme-00001";
+        app.workload_create("dev", "box", None).await.unwrap();
+        app.services_add(
+            wl,
+            vec![ServiceRequest {
+                name: None,
+                registry: "nginx".into(),
+                constraint: "*".parse().unwrap(),
+                group: Category::Platform,
+                env: BTreeMap::new(),
+                backends: Vec::new(),
+            }],
+        )
+        .await
+        .unwrap();
+        std::fs::write(
+            app.org.config_file(),
+            "envs: [dev, prod]\nprefix: wl-acme\nports:\n  range: [30000, 30010]\n",
+        )
+        .unwrap();
+
+        // Auto-picks skip the hand-written upstream.
+        let s = app
+            .service_publish(wl, "nginx", vec!["80".parse().unwrap()], &[])
+            .await
+            .unwrap();
+        assert_eq!(s.publish[0].to_string(), "127.0.0.1:30001:80");
+        let report = app.target_ports("box").await.unwrap();
+        let held = report.ports.iter().find(|p| p.port == 30000).unwrap();
+        assert_eq!(
+            (held.kind.as_str(), held.holder.as_str()),
+            ("proxy", "caddy config: legacy.foo.com")
+        );
+
+        // Chosen by hand it only warns: the route may be meant for this very service.
+        app.service_publish(wl, "nginx", vec!["30000:8080".parse().unwrap()], &[])
+            .await
+            .unwrap();
+        let w = app.workload_get(wl).await.unwrap();
+        let (blockers, notes) = app.port_clashes(&w).await.unwrap();
+        assert!(blockers.is_empty(), "{blockers:?}");
+        assert!(
+            notes.iter().any(|n| n.contains("legacy.foo.com")),
+            "{notes:?}"
+        );
+
+        // Its domain can't get an ikit route: Caddy would refuse the host twice.
+        let route = |host: &str| crate::RouteRequest {
+            service: "nginx".into(),
+            port: Some("80".into()),
+            host: Some(host.into()),
+            path: None,
+            tls: None,
+            static_dir: None,
+            spa: false,
+            to: None,
+            keep_prefix: false,
+        };
+        let err = app
+            .route_add(wl, route("legacy.foo.com"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("hand-written Caddy config"),
+            "{err}"
+        );
+        app.route_add(wl, route("new.foo.com")).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn host_probe_finds_ports_in_use() {
         let (_dir, app, _) = app().await;
         let docker = Arc::new(FakeDocker::default());
         let app = app.with_exec(docker.clone());
         app.target_attach("box", Connection::Local).await.unwrap();
-        let wl = "wl-acme-dev-001";
-        app.workload_create("dev", "box").await.unwrap();
+        let wl = "dev-wl-acme-00001";
+        app.workload_create("dev", "box", None).await.unwrap();
         let traefik = ServiceRequest {
             name: None,
             registry: "traefik".into(),
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add(wl, vec![traefik]).await.unwrap();
         let config = "envs: [dev, prod]\nprefix: wl-acme\nports:\n  range: [30000, 30010]\n";
@@ -3080,7 +3763,7 @@ services:
              tcp LISTEN 0 4096 0.0.0.0:30000 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\n\
              tcp LISTEN 0 4096 127.0.0.1:30003 0.0.0.0:*\n\
              ## docker\n\
-             wl-globex-dev-001|wl-globex-dev-001-web-1|0.0.0.0:30001->80/tcp\n\
+             dev-wl-globex-00001|dev-wl-globex-00001-web-1|0.0.0.0:30001->80/tcp\n\
              {wl}|{wl}-traefik-1|0.0.0.0:30002->80/tcp\n"
         );
         let publish = |p: &'static str| {
@@ -3108,7 +3791,7 @@ services:
             blockers[0]
         );
         assert!(
-            blockers[1].contains("container `wl-globex-dev-001-web-1`"),
+            blockers[1].contains("container `dev-wl-globex-00001-web-1`"),
             "{}",
             blockers[1]
         );
@@ -3158,14 +3841,15 @@ services:
         let docker = Arc::new(FakeDocker::default());
         let app = app.with_exec(docker.clone());
         app.target_attach("box", Connection::Local).await.unwrap();
-        let wl = "wl-acme-dev-001";
-        app.workload_create("dev", "box").await.unwrap();
+        let wl = "dev-wl-acme-00001";
+        app.workload_create("dev", "box", None).await.unwrap();
         let nginx = ServiceRequest {
             name: None,
             registry: "nginx".into(),
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add(wl, vec![nginx]).await.unwrap();
         std::fs::write(
@@ -3177,10 +3861,10 @@ services:
         *docker.listeners.lock().unwrap() = "## ss\n## claims\n\
              @@file /var/lib/ikit/ports/globex.json\n\
              {\"org\":\"globex\",\"ports\":[\
-             {\"workload\":\"wl-globex-dev-001\",\"service\":\"web\",\"host\":30000,\"container\":80},\
-             {\"workload\":\"wl-globex-dev-001\",\"service\":\"api\",\"host\":30001,\"container\":8080}]}\n\
+             {\"workload\":\"dev-wl-globex-00001\",\"service\":\"web\",\"host\":30000,\"container\":80},\
+             {\"workload\":\"dev-wl-globex-00001\",\"service\":\"api\",\"host\":30001,\"container\":8080}]}\n\
              @@file /var/lib/ikit/ports/acme.json\n\
-             {\"org\":\"acme\",\"ports\":[{\"workload\":\"wl-acme-dev-001\",\"service\":\"nginx\",\"host\":30002,\"container\":80}]}\n"
+             {\"org\":\"acme\",\"ports\":[{\"workload\":\"dev-wl-acme-00001\",\"service\":\"nginx\",\"host\":30002,\"container\":80}]}\n"
             .into();
 
         let s = app
@@ -3194,7 +3878,7 @@ services:
         let claims: ikit_provider::listeners::OrgClaims = serde_json::from_str(&written).unwrap();
         assert_eq!(claims.org, "acme");
         assert_eq!(claims.ports.len(), 1);
-        assert_eq!(claims.ports[0].port.to_string(), "30002:80");
+        assert_eq!(claims.ports[0].port.to_string(), "127.0.0.1:30002:80");
 
         // plan blocks a port another org claimed, even though nothing runs on it.
         app.service_publish(wl, "nginx", vec!["30001:81".parse().unwrap()], &[])
@@ -3203,7 +3887,7 @@ services:
         let blockers = app.deploy_plan(wl).await.unwrap().blockers;
         assert_eq!(blockers.len(), 1, "{blockers:?}");
         assert!(
-            blockers[0].contains("claimed by org `globex` for `api` of wl-globex-dev-001"),
+            blockers[0].contains("claimed by org `globex` for `api` of dev-wl-globex-00001"),
             "{}",
             blockers[0]
         );
@@ -3215,14 +3899,15 @@ services:
         let docker = Arc::new(FakeDocker::default());
         let app = app.with_exec(docker.clone());
         app.target_attach("box", Connection::Local).await.unwrap();
-        let wl = "wl-acme-dev-001";
-        app.workload_create("dev", "box").await.unwrap();
+        let wl = "dev-wl-acme-00001";
+        app.workload_create("dev", "box", None).await.unwrap();
         let nginx = ServiceRequest {
             name: None,
             registry: "nginx".into(),
             constraint: "*".parse().unwrap(),
             group: Category::Platform,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
         app.services_add(wl, vec![nginx]).await.unwrap();
         std::fs::write(
@@ -3241,7 +3926,7 @@ services:
              {wl}|{wl}-nginx-1|0.0.0.0:30000->80/tcp\n\
              ## claims\n\
              @@file /var/lib/ikit/ports/globex.json\n\
-             {{\"org\":\"globex\",\"ports\":[{{\"workload\":\"wl-globex-dev-001\",\"service\":\"web\",\"host\":30002,\"container\":80}}]}}\n"
+             {{\"org\":\"globex\",\"ports\":[{{\"workload\":\"dev-wl-globex-00001\",\"service\":\"web\",\"host\":30002,\"container\":80}}]}}\n"
         );
 
         let r = app.target_ports("box").await.unwrap();
@@ -3254,9 +3939,9 @@ services:
             rows,
             [
                 (22, "process", "sshd"),
-                (30000, "service", "wl-acme-dev-001 / nginx"),
+                (30000, "service", "dev-wl-acme-00001 / nginx"),
                 (30001, "process", "unknown process"),
-                (30002, "org-claim", "org globex: wl-globex-dev-001 / web"),
+                (30002, "org-claim", "org globex: dev-wl-globex-00001 / web"),
             ]
         );
         assert_eq!(
@@ -3292,18 +3977,19 @@ services:
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("prod", "laptop").await.unwrap();
+        app.workload_create("prod", "laptop", None).await.unwrap();
         let req = ServiceRequest {
             name: None,
             registry: "redis".into(),
             constraint: "7".parse().unwrap(),
             group: Category::Data,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         };
-        app.services_add("wl-acme-prod-001", vec![req])
+        app.services_add("prod-wl-acme-00001", vec![req])
             .await
             .unwrap();
-        let plan = app.deploy_plan("wl-acme-prod-001").await.unwrap();
+        let plan = app.deploy_plan("prod-wl-acme-00001").await.unwrap();
         assert!(plan.blockers[0].contains("redis"), "{:?}", plan.blockers);
         assert!(
             app.deploy_apply(&plan, "test", false)
@@ -3320,7 +4006,7 @@ services:
         app.registry_version_update("redis", &semver::Version::new(7, 4, 1), changes)
             .await
             .unwrap();
-        let plan = app.deploy_plan("wl-acme-prod-001").await.unwrap();
+        let plan = app.deploy_plan("prod-wl-acme-00001").await.unwrap();
         assert!(plan.blockers.is_empty());
         assert!(
             plan.rendered.compose.contains("redis:7.4.1@sha256:0123"),

@@ -1,0 +1,56 @@
+# Search logs: the recent log of an environment's services (on any target), merged by time
+# and filtered. The form reloads the page with its answers.
+# Data: org, wl, workloads [{ value: org/wl, label }], services [names], svcs, since, grep,
+# lines [{ time, svc, text, level }], count, note.
+version: 1
+state:
+  pick: "{{ org != '' ? org + '/' + wl : '' }}"
+  svcs: "{{ svcs }}"
+  since: "{{ since }}"
+  grep: "{{ grep }}"
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: [ { label: Operations, href: /ops }, { label: Search logs } ] } }
+    - { type: include, props: { name: head-text, with: { title: Search logs, text: "Recent lines from an environment's services, on this machine or a server, merged by time. Errors are marked." } } }
+    - type: ui-card
+      children:
+        - type: element
+          style: { display: grid, gap: 12, grid-template-columns: "2fr 2fr 1fr 2fr auto", align-items: end, "@media (max-width: 1000px)": { grid-template-columns: "1fr" } }
+          children:
+            - type: ui-field
+              props: { label: Environment }
+              children: [ { type: ui-select, props: { options: "{{ workloads }}", bind: pick, placeholder: Pick one } } ]
+            - type: ui-field
+              props: { label: Services, description: "Comma-separated; blank: all" }
+              children: [ { type: ui-input, props: { bind: svcs, placeholder: all } } ]
+            - type: ui-field
+              props: { label: Since }
+              children: [ { type: ui-input, props: { bind: since, placeholder: 15m } } ]
+            - type: ui-field
+              props: { label: Containing }
+              children: [ { type: ui-input, props: { bind: grep, placeholder: "error, timeout, a request id…" } } ]
+            - type: ui-button
+              props: { label: Search, icon: search }
+              on: { click: { action: navigate, url: "/ops/logs?pick={{ pick }}&svcs={{ svcs }}&since={{ since }}&grep={{ grep }}" } }
+        - type: if
+          props: { when: "{{ services.length > 0 }}" }
+          children:
+            - { type: text, props: { value: "{{ 'Its services: ' + servicesText }}", tag: small }, style: { color: $color.muted, margin-top: 10, display: block } }
+    - type: if
+      props: { when: "{{ note != '' }}" }
+      children:
+        - { type: ui-alert, props: { title: "{{ note }}" } }
+    - type: if
+      props: { when: "{{ wl != '' }}" }
+      children:
+        - type: ui-log
+          props:
+            lines: "{{ lines }}"
+            levels: [info, warn, error]
+            title: "{{ wl + ' · ' + (count ? count : 0) + ' lines' }}"
+            download: "{{ wl }}.log"
+            height: 640
+            wrap: true
+            emptyText: Nothing logged in that time.

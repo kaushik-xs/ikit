@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ikit_core::env_history::{EnvChangeEntry, EnvChangeRecord, EnvHistoryQuery};
 use ikit_core::registry::{
     ImportMode, ImportReport, RegistryLogin, ServiceDef, Source, Usage, VersionDef,
 };
@@ -15,8 +16,8 @@ use ikit_core::{
     HookAction, HookPhase, HookRunRecord, Identity, Network, NetworkOrigin, Profile, ProfileKind,
     PublishedPort, RegistryEntry, RegistryVersion, Resource, ResourceApi, ResourceOrigin,
     ResourceProvider, ResourceStatus, Run, RunAction, RunResult, Script, ScriptRunRecord,
-    ServiceInstance, SqlEngine, Storage, StorageOptions, StorageProvider, Target, TargetStatus,
-    VersionConstraint, Workload, WorkloadStatus,
+    ScriptVersion, ServiceInstance, SqlEngine, Storage, StorageOptions, StorageProvider, Target,
+    TargetStatus, VersionConstraint, Workload, WorkloadStatus,
 };
 use ikit_core::{Interpreter, RunsOn, ScriptSpec};
 use semver::Version;
@@ -82,6 +83,14 @@ pub trait RegistryRepo: Send + Sync {
     /// Replaces an existing version's image, digest, spec, notes and deprecation.
     /// Returns whether the version exists.
     async fn update_version(&self, service: &str, def: &VersionDef) -> Result<bool>;
+    /// Replaces several versions of a service at once, recording `history` with them: all
+    /// or nothing. Fails with [`StateError::NotFound`] naming a version that doesn't exist.
+    async fn update_versions(
+        &self,
+        service: &str,
+        defs: &[VersionDef],
+        history: Option<EnvHistoryWrite<'_>>,
+    ) -> Result<()>;
     /// Fails with [`StateError::InUse`] while a workload uses the service.
     async fn delete_service(&self, name: &str) -> Result<bool>;
     /// Fails with [`StateError::InUse`] while a workload uses the version.
@@ -95,10 +104,18 @@ pub trait RegistryRepo: Send + Sync {
     ) -> Result<ImportReport>;
     /// Workload services using the registry service `name`.
     async fn usage(&self, name: &str) -> Result<Vec<Usage>>;
+    /// Workload services using any registry service, by registry service, workload, service.
+    async fn usage_all(&self) -> Result<Vec<Usage>>;
     async fn logins(&self) -> Result<Vec<RegistryLogin>>;
     /// Adds or replaces the login for `host`.
     async fn set_login(&self, host: &str, username: &str) -> Result<RegistryLogin>;
     async fn delete_login(&self, host: &str) -> Result<bool>;
+    /// GitHub users and orgs whose GHCR packages are listed besides the login's own, sorted.
+    async fn ghcr_owners(&self) -> Result<Vec<String>>;
+    /// Returns whether `owner` was new.
+    async fn add_ghcr_owner(&self, owner: &str) -> Result<bool>;
+    /// Returns whether `owner` was there.
+    async fn remove_ghcr_owner(&self, owner: &str) -> Result<bool>;
 }
 
 #[async_trait]
@@ -124,8 +141,14 @@ pub trait TargetRepo: Send + Sync {
 
 #[async_trait]
 pub trait WorkloadRepo: Send + Sync {
-    /// Allocates the next number for `env` and creates `{prefix}-{env}-{nnn}`, atomically.
-    async fn create(&self, prefix: &str, env: &str, target_id: i64) -> Result<Workload>;
+    /// Allocates the next number for `env` and creates the workload `name(number)`,
+    /// atomically: if the name is taken, the number is not used up.
+    async fn create(
+        &self,
+        env: &str,
+        target_id: i64,
+        name: &(dyn Fn(u32) -> String + Send + Sync),
+    ) -> Result<Workload>;
     async fn get(&self, name: &str) -> Result<Option<Workload>>;
     async fn list(&self, env: Option<&str>) -> Result<Vec<Workload>>;
     /// Deletes the workload with its groups and services.
@@ -135,12 +158,26 @@ pub trait WorkloadRepo: Send + Sync {
     /// Adds services in one transaction, creating their groups as needed.
     /// Fails with [`StateError::Conflict`] if a name is already used in the workload.
     async fn add_services(&self, workload_id: i64, new: &[NewService<'_>]) -> Result<()>;
+    /// Replaces a service's own hardening settings; false when there is no such service.
+    async fn set_service_hardening(
+        &self,
+        workload_id: i64,
+        name: &str,
+        hardening: &ikit_core::hardening::Hardening,
+    ) -> Result<bool>;
     async fn update_service(
         &self,
         workload_id: i64,
         name: &str,
         update: ServiceUpdate<'_>,
     ) -> Result<bool>;
+    /// Records env changes that come with no other write (e.g. an export of the secrets).
+    async fn record_env(&self, history: EnvHistoryWrite<'_>) -> Result<()>;
+    /// Env changes, newest first.
+    async fn env_history(&self, q: &EnvHistoryQuery<'_>) -> Result<Vec<EnvChangeRecord>>;
+    /// Moves a service to another group (created if needed) and drops groups left empty.
+    /// Returns false if the workload has no service by that name.
+    async fn move_service(&self, workload_id: i64, name: &str, group: Category) -> Result<bool>;
     /// Removes services by name and drops groups left empty. Returns how many were removed.
     async fn remove_services(&self, workload_id: i64, names: &[String]) -> Result<u64>;
     async fn set_status(&self, workload_id: i64, status: WorkloadStatus) -> Result<()>;
@@ -190,8 +227,16 @@ pub trait ResourceRepo: Send + Sync {
     async fn unbind(&self, env: &str, api: ResourceApi) -> Result<bool>;
     /// Resources of one workload, or of every workload, ordered by workload, service, name.
     async fn list(&self, workload_id: Option<i64>) -> Result<Vec<Resource>>;
-    /// Fails with `Conflict` if the service already has a resource with that name.
+    /// Fails with `Conflict` if the service already has a current (not replaced) resource
+    /// with that name.
     async fn insert(&self, workload_id: i64, new: NewResource<'_>) -> Result<Resource>;
+    /// Records `new` as what its `<service>.<name>` means from now on: every other row of that
+    /// address is orphaned and marked replaced by it. Fails with `NotFound` for an unknown
+    /// backend.
+    async fn insert_replacing(&self, workload_id: i64, new: NewResource<'_>) -> Result<Resource>;
+    /// Makes the existing row `id` current again (switching back to a backend it is on), and
+    /// the other rows of its address replaced by it.
+    async fn make_current(&self, id: i64) -> Result<()>;
     /// Fails with `NotFound` for an unknown backend.
     async fn update(&self, id: i64, update: ResourceUpdate<'_>) -> Result<()>;
     async fn delete(&self, id: i64) -> Result<bool>;
@@ -264,23 +309,28 @@ pub struct NewResource<'a> {
 /// Every mutable field of a resource; callers start from the current [`Resource`].
 #[derive(Debug, Clone, Copy)]
 pub struct ResourceUpdate<'a> {
+    /// Changes only while pending, when a need that speaks several APIs is put on a backend.
+    pub api: ResourceApi,
     pub backend: Option<&'a str>,
     pub external_id: &'a str,
     pub outputs: &'a BTreeMap<String, String>,
     pub origin: ResourceOrigin,
     pub status: ResourceStatus,
     pub orphaned: bool,
+    pub replaced_by: Option<i64>,
 }
 
 impl<'a> From<&'a Resource> for ResourceUpdate<'a> {
     fn from(r: &'a Resource) -> Self {
         Self {
+            api: r.api,
             backend: r.backend.as_deref(),
             external_id: &r.external_id,
             outputs: &r.outputs,
             origin: r.origin,
             status: r.status,
             orphaned: r.orphaned,
+            replaced_by: r.replaced_by,
         }
     }
 }
@@ -416,6 +466,10 @@ pub trait HookRepo: Send + Sync {
     /// In run order.
     async fn list(&self, workload_id: i64) -> Result<Vec<Hook>>;
     async fn delete(&self, workload_id: i64, name: &str) -> Result<bool>;
+    /// Hooks someone removed after ikit attached them, which ikit leaves off.
+    async fn optouts(&self, workload_id: i64) -> Result<Vec<String>>;
+    /// Marks `name` as removed by someone (`out`), or clears that.
+    async fn set_optout(&self, workload_id: i64, name: &str, out: bool) -> Result<()>;
     async fn record(&self, hook_id: i64, run: ScriptRun<'_>) -> Result<()>;
     /// Most recent first; `hook` limits it to one hook.
     async fn history(
@@ -436,6 +490,10 @@ pub trait ScriptRepo: Send + Sync {
     /// Deletes the script and its run history.
     async fn delete(&self, name: &str) -> Result<bool>;
     async fn record(&self, script_id: i64, run: ScriptExecution<'_>) -> Result<()>;
+    /// The script's saved versions, newest first.
+    async fn versions(&self, name: &str, limit: i64) -> Result<Vec<ScriptVersion>>;
+    /// One saved version of the script.
+    async fn version(&self, name: &str, id: i64) -> Result<Option<ScriptVersion>>;
     /// Most recent first, optionally for one script and/or one workload (as either side).
     async fn history(
         &self,
@@ -455,6 +513,8 @@ pub struct NewScript<'a> {
     pub checksum: &'a str,
     pub spec: &'a ScriptSpec,
     pub source: Option<&'a str>,
+    /// Who is adding it, kept with the version when the body changes; '' when unknown.
+    pub saved_by: &'a str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -478,6 +538,8 @@ pub struct NewHook<'a> {
     pub phase: HookPhase,
     pub fail_on_error: bool,
     pub action: &'a HookAction,
+    /// The script that attaches it; `None` when a person adds it.
+    pub auto: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -515,6 +577,16 @@ pub struct ServiceUpdate<'a> {
     pub env: &'a BTreeMap<String, String>,
     pub secret_env: &'a [String],
     pub publish: &'a [PublishedPort],
+    /// Env changes this update makes, recorded in the same transaction.
+    pub history: Option<EnvHistoryWrite<'a>>,
+}
+
+/// Env changes to record: one action's (`batch`), by `actor`.
+#[derive(Debug, Clone, Copy)]
+pub struct EnvHistoryWrite<'a> {
+    pub batch: &'a str,
+    pub actor: &'a str,
+    pub entries: &'a [EnvChangeEntry],
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -63,6 +63,13 @@ impl AwsDriver {
         }
     }
 
+    fn no_amqp(&self) -> AppError {
+        AppError::Invalid(format!(
+            "backend {}: the aws provider speaks s3 and sqs, not amqp",
+            self.backend
+        ))
+    }
+
     /// AWS's own code and message when it sent them, else the whole error chain.
     fn error(&self, what: &str, e: impl std::error::Error + ProvideErrorMetadata) -> AppError {
         let detail = match (e.code(), e.message()) {
@@ -297,6 +304,7 @@ impl ResourceDriver for AwsDriver {
         match want.api {
             ResourceApi::S3 => self.ensure_bucket(want).await,
             ResourceApi::Sqs => self.ensure_queue(want).await,
+            ResourceApi::Amqp => Err(self.no_amqp()),
         }
     }
 
@@ -311,6 +319,7 @@ impl ResourceDriver for AwsDriver {
                 .await?
                 .then(|| (id.to_owned(), BTreeMap::new()))),
             ResourceApi::Sqs => self.inspect_queue(id).await,
+            ResourceApi::Amqp => Err(self.no_amqp()),
         }
     }
 
@@ -349,6 +358,7 @@ impl ResourceDriver for AwsDriver {
                     }
                 }
             }
+            ResourceApi::Amqp => return Err(self.no_amqp()),
         }
         Ok(())
     }

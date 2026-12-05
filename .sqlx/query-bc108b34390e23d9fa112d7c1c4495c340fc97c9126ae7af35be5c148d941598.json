@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE workload_resources SET replaced_by = ?1, orphaned = 1, updated_at = ?2\n               WHERE id != ?1 AND (workload_id, service, name) =\n                     (SELECT workload_id, service, name FROM workload_resources WHERE id = ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "bc108b34390e23d9fa112d7c1c4495c340fc97c9126ae7af35be5c148d941598"
+}
