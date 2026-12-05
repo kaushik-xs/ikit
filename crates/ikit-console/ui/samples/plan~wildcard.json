@@ -1,0 +1,96 @@
+{
+ "org": "acme",
+ "wl": {
+  "name": "dev-wl-demo-00001",
+  "target": "this-machine"
+ },
+ "crumbs": [
+  {
+   "label": "Workloads",
+   "href": "/workloads"
+  },
+  {
+   "label": "acme",
+   "href": "/workloads?org=acme"
+  },
+  {
+   "label": "dev-wl-demo-00001",
+   "href": "/workloads/dev-wl-demo-00001?org=acme"
+  },
+  {
+   "label": "Plan"
+  }
+ ],
+ "locked": false,
+ "lockedBy": null,
+ "services": [
+  {
+   "name": "web",
+   "action": "update",
+   "badge": "Will recreate",
+   "tone": "warning",
+   "image": null,
+   "fields": [
+    {
+     "id": "env LOG_LEVEL",
+     "field": "env LOG_LEVEL",
+     "from": "debug",
+     "to": "info",
+     "kind": "Env",
+     "tone": "secondary"
+    },
+    {
+     "id": "security_opt",
+     "field": "security_opt",
+     "from": "\u2014",
+     "to": "[\"no-new-privileges:true\"]",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "pids_limit",
+     "field": "pids_limit",
+     "from": "\u2014",
+     "to": "512",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "user",
+     "field": "user",
+     "from": "\u2014 (root)",
+     "to": "\"65532\"",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "cap_drop",
+     "field": "cap_drop",
+     "from": "\u2014",
+     "to": "[\"ALL\"]",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "deploy",
+     "field": "deploy",
+     "from": "\u2014",
+     "to": "{\"resources\":{\"limits\":{\"memory\":\"256M\",\"cpus\":\"1.0\"}}}",
+     "kind": "Resources",
+     "tone": "secondary"
+    }
+   ],
+   "count": 6,
+   "before": "web:\n  image: ghcr.io/acme/web:3.1.0\n",
+   "after": "web:\n  image: ghcr.io/acme/web:3.1.0\n  user: '65532'\n"
+  }
+ ],
+ "fieldsChanging": 6,
+ "recreated": 1,
+ "warnings": [
+  "`web` is published on all interfaces (0.0.0.0:18080 and [::]:18080): reachable from every network, past UFW and the INPUT chain; to keep it on this machine: `ikit svc publish web 127.0.0.1:18080:80 --remove 18080`"
+ ],
+ "blockers": [],
+ "drift": [],
+ "upToDate": false
+}

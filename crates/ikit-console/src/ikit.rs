@@ -106,6 +106,25 @@ async fn run_json(args: &[&str], all: &[String]) -> Result<Json> {
     serde_json::from_str(&text).map_err(|e| anyhow!("ikit {}: not JSON ({e})", args.join(" ")))
 }
 
+/// Runs a read-only command with `-o json`, uncached, keeping its answer on the exits ikit
+/// uses to say something rather than to fail: 2 (e.g. drift) and 3 (another run holds the
+/// lock). Returns the JSON and the exit code.
+pub async fn json_exit(args: &[&str]) -> Result<(Json, i32)> {
+    let mut all: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    all.extend(["-o".into(), "json".into()]);
+    let out = command(&all, &[])
+        .output()
+        .await
+        .with_context(|| format!("running {}", bin()))?;
+    let code = out.status.code().unwrap_or(1);
+    if !matches!(code, 0 | 2 | 3) {
+        bail!("ikit {}: {}", args.join(" "), last_lines(&String::from_utf8_lossy(&out.stderr), 3));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v = serde_json::from_str(&text).map_err(|e| anyhow!("ikit {}: not JSON ({e})", args.join(" ")))?;
+    Ok((v, code))
+}
+
 /// Like [`json`], but an error becomes `fallback` (for pages that should still show).
 pub async fn json_or(args: &[&str], fallback: Json) -> Json {
     match json(args).await {

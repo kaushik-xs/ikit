@@ -481,6 +481,24 @@ async fn sample_page(
     page(&app, &name, &name, &name, Ok(data)).await
 }
 
+/// What a deploy of the workload would change, field by field (`ikit plan`), its drift, or
+/// that another run is changing it now.
+async fn plan_page(
+    State(app): State<Shared>,
+    AxPath(name): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    if !name_ok(&name) || !name_ok(&org) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut d = pages::plan(&name, &org).await;
+    if let Ok(d) = &mut d {
+        d["openTab"] = json!(q.get("view").map_or("changes", String::as_str));
+    }
+    page(&app, "plan", "workloads", &format!("Plan · {name}"), d).await
+}
+
 async fn org_new(State(app): State<Shared>) -> Response {
     let d = pages::org_new().await;
     page(&app, "org-new", "orgs", "Create org", d).await
@@ -4373,6 +4391,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/environments/add", post(environment_add))
         .route("/workloads/new", get(workload_new))
         .route("/workloads/{name}", get(workload))
+        .route("/workloads/{name}/plan", get(plan_page))
         .route("/secrets/new", get(secret_new))
         .route("/orgs/edit", get(org_edit_page))
         .route("/api/orgs/edit", post(org_update))

@@ -109,7 +109,7 @@ root:
                   props: { when: "{{ open.main }}" }
                   children:
                     - { type: ui-button, props: { label: "Open ↗", size: sm, href: "{{ open.main }}" }, attrs: { target: _blank, rel: noopener, title: "{{ open.main }}" } }
-                - { type: include, props: { name: act, with: { label: Plan, icon: list, variant: outline, action: plan } } }
+                - { type: ui-button, props: { label: Plan, icon: list, variant: outline, size: sm, href: "/workloads/{{ wl.name }}/plan?org={{ org }}" } }
                 - { type: include, props: { name: act, with: { label: Status, icon: refresh, variant: outline, action: status } } }
                 - { type: include, props: { name: act, with: { label: Deploy, icon: "it:deploy", variant: default, action: apply } } }
                 - type: ui-dropdown-menu

@@ -612,6 +612,92 @@ pub async fn org_new() -> Result<Json> {
     )
 }
 
+/// A plan field's kind as a badge: (label, variant).
+fn kind_badge(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "security" => ("Security", "info"),
+        "resources" => ("Resources", "secondary"),
+        "network" => ("Network", "outline"),
+        "env" => ("Env", "secondary"),
+        "image" => ("Image", "info"),
+        "storage" => ("Storage", "outline"),
+        "metadata" => ("Metadata", "outline"),
+        _ => ("Runtime", "secondary"),
+    }
+}
+
+/// The Plan page (`/workloads/<wl>/plan`): every field `apply` changes per service, drift
+/// field by field, or that another run holds the lock.
+pub async fn plan(name: &str, org: &str) -> Result<Json> {
+    let w = ["--org", org, "--wl", name];
+    let (a, b) = ([&w[..], &["plan"]].concat(), [&w[..], &["status", "--drift"]].concat());
+    let (planned, drift) = tokio::join!(crate::ikit::json_exit(&a), crate::ikit::json_exit(&b));
+    let (p, code) = planned?;
+    let mut fields_changing = 0;
+    let mut recreated = 0;
+    let services: Vec<Json> = arr(&p["plan"]["changes"])
+        .iter()
+        .map(|c| {
+            let action = st(&c["action"]);
+            let fields: Vec<Json> = arr(&c["fields"])
+                .iter()
+                .map(|f| {
+                    let (label, tone) = kind_badge(&st(&f["kind"]));
+                    json!({ "id": st(&f["field"]), "field": f["field"], "from": f["from"], "to": f["to"], "kind": label, "tone": tone })
+                })
+                .collect();
+            fields_changing += fields.len().max(usize::from(action != "update"));
+            recreated += usize::from(action != "remove");
+            let (badge, tone) = match action.as_str() {
+                "add" => ("Will create", "success"),
+                "remove" => ("Will remove", "destructive"),
+                _ => ("Will recreate", "warning"),
+            };
+            json!({
+                "name": c["service"], "action": action, "badge": badge, "tone": tone,
+                "image": c["image"], "fields": fields, "count": arr(&c["fields"]).len(),
+                "before": c["before"], "after": c["after"],
+            })
+        })
+        .collect();
+    let drift: Vec<Json> = drift
+        .ok()
+        .and_then(|(d, _)| d.as_array().and_then(|a| a.first().cloned()))
+        .map(|d| {
+            arr(&d["items"])
+                .iter()
+                .map(|i| {
+                    let modified = i["kind"] == "modified";
+                    let fields: Vec<Json> = arr(&i["fields"])
+                        .iter()
+                        .map(|f| json!({
+                            "id": st(&f["field"]), "field": f["field"], "ikit": f["from"], "running": f["to"],
+                            "why": "Changed on the target by hand, or the files were written without recreating it",
+                            "next": "Recreated with ikit's value",
+                        }))
+                        .collect();
+                    json!({ "service": i["service"], "kind": i["kind"], "detail": i["detail"], "fields": fields, "modified": modified })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let locked = code == 3;
+    Ok(json!({
+        "org": org,
+        "wl": { "name": name, "target": p["target"] },
+        "crumbs": [{ "label": "Workloads", "href": "/workloads" }, { "label": org, "href": format!("/workloads?org={org}") }, { "label": name, "href": format!("/workloads/{name}?org={org}") }, { "label": "Plan" }],
+        "locked": locked,
+        "lockedBy": p["locked_by"],
+        "services": services,
+        "fieldsChanging": fields_changing,
+        "recreated": recreated,
+        "warnings": p["warnings"].as_array().cloned().unwrap_or_default(),
+        "blockers": p["blockers"].as_array().cloned().unwrap_or_default(),
+        "drift": drift,
+        "upToDate": !locked && services.is_empty(),
+    }))
+}
+
 /// The publish dialog's "Reachable from" choices, this machine first.
 pub fn reach_options(has_private: bool, refuse_all: bool) -> Json {
     json!([
