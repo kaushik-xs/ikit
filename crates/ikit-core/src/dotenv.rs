@@ -160,7 +160,6 @@ pub fn looks_secret(name: &str) -> bool {
     [
         "PASS",
         "SECRET",
-        "TOKEN",
         "PRIVATE",
         "CREDENTIAL",
         "API_KEY",
@@ -168,6 +167,8 @@ pub fn looks_secret(name: &str) -> bool {
     ]
     .iter()
     .any(|w| n.contains(w))
+        // A token word (`GH_TOKEN`, `ACCESSTOKEN`), not a count of them (`MAX_TOKENS`).
+        || n.split('_').any(|w| w.ends_with("TOKEN"))
         || n.ends_with("_KEY")
         || n == "KEY"
 }
@@ -260,12 +261,19 @@ mod tests {
             "SMTP_PASS",
             "JWT_SECRET",
             "GH_TOKEN",
+            "GITHUB_ACCESSTOKEN",
             "STRIPE_API_KEY",
             "AES_KEY",
         ] {
             assert!(looks_secret(n), "{n}");
         }
-        for n in ["LOG_LEVEL", "KEYCLOAK_URL", "PORT", "MONKEY_COUNT"] {
+        for n in [
+            "LOG_LEVEL",
+            "KEYCLOAK_URL",
+            "PORT",
+            "MONKEY_COUNT",
+            "GW_AI__DEFAULT_MAX_TOKENS",
+        ] {
             assert!(!looks_secret(n), "{n}");
         }
     }

@@ -331,7 +331,8 @@ fn is_frontend_url(n: &str) -> bool {
 
 /// A generated secret for an internal key, or `None` when the name may be a third party's.
 fn internal_key(n: &str) -> Option<Generate> {
-    if n.ends_with("ENCRYPTION_KEY") {
+    // A pepper is an HMAC key: platform-gw refuses anything but 32 bytes of base64.
+    if n.ends_with("ENCRYPTION_KEY") || n.ends_with("PEPPER") {
         return Some(Generate::Base64_32);
     }
     let external = [
@@ -340,11 +341,10 @@ fn internal_key(n: &str) -> Option<Generate> {
     if external.iter().any(|w| n.contains(w)) {
         return None;
     }
-    (n.ends_with("PEPPER")
-        || INTERNAL_SECRETS
-            .iter()
-            .any(|s| n == *s || n.ends_with(&format!("_{s}"))))
-    .then_some(Generate::Password)
+    INTERNAL_SECRETS
+        .iter()
+        .any(|s| n == *s || n.ends_with(&format!("_{s}")))
+        .then_some(Generate::Password)
 }
 
 /// The data images whose own passwords ikit generates (the superuser's, the broker's).
@@ -738,6 +738,37 @@ pub fn plan(
             }
         }
     }
+    // The built-in seed-app hook makes authrs's first admin from these; declaring them with
+    // `ask:` puts them on the workload's First login card.
+    if service == "authrs" {
+        let first_login = [
+            ("SEED_ADMIN_EMAIL", "First login: the admin's email", None),
+            (
+                "SEED_ADMIN_PASSWORD",
+                "First login: the admin's password",
+                Some(Generate::Password),
+            ),
+        ];
+        for (name, ask, generate) in first_login {
+            if kept(name) || declared(name).is_some() || env.contains_key(name) {
+                continue;
+            }
+            let var = EnvVar {
+                name: name.to_owned(),
+                secret: generate.is_some(),
+                generate,
+                ask: Some(ask.to_owned()),
+                description: Some("Read by the seed-app hook; authrs itself ignores it".to_owned()),
+                ..Default::default()
+            };
+            set(
+                &mut w,
+                &mut env,
+                var,
+                "asked on the First login card".to_owned(),
+            );
+        }
+    }
     w.asked.retain(|n| !env.contains_key(n));
     db_hints(&mut w, service, spec, providers, keep);
     for n in w
@@ -1005,6 +1036,12 @@ mod tests {
                 "DB_PASSWORD"
             ]
         );
+        let pepper = w
+            .env
+            .iter()
+            .find(|e| e.name == "GW_SECURITY__KEY_PEPPER")
+            .unwrap();
+        assert_eq!(pepper.generate, Some(Generate::Base64_32));
     }
 
     /// authrs as a pasted `.env` declares it: every blank value required.
@@ -1051,6 +1088,10 @@ mod tests {
             Some("service:dwigital-shell.public_url")
         );
         assert_eq!(w.asked, ["SMTP_PASS"]);
+        // The First login card's two values, for the seed-app hook.
+        assert!(by("SEED_ADMIN_EMAIL").ask.is_some() && !by("SEED_ADMIN_EMAIL").needs_value());
+        assert_eq!(by("SEED_ADMIN_PASSWORD").generate, Some(Generate::Password));
+        assert!(by("SEED_ADMIN_PASSWORD").secret);
         assert!(w.database);
         let deps: Vec<_> = w.depends_on.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(deps, ["postgres", "valkey"]);
