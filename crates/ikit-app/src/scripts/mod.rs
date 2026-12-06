@@ -642,7 +642,11 @@ impl App {
                 )
             }
             (None, Some(spec)) => {
-                let (content, preview) = self.render_csv(ctx, spec).await?;
+                let runs_in = match &script.runs_on {
+                    RunsOn::Service(n) => Some(n.as_str()),
+                    _ => None,
+                };
+                let (content, preview) = self.render_csv(ctx, spec, runs_in).await?;
                 (Some(content), Some(preview))
             }
             (None, None) => (None, None),
@@ -1027,7 +1031,7 @@ impl App {
         phase: HookPhase,
         run_id: Option<i64>,
     ) -> std::result::Result<Option<String>, String> {
-        let script = self
+        let mut script = self
             .store
             .scripts()
             .get(&action.script)
@@ -1039,6 +1043,9 @@ impl App {
                     action.script
                 )
             })?;
+        if let Some(on) = &action.on {
+            run_in(&mut script, on);
+        }
         if script.spec.uses_from() {
             return Err(format!(
                 "script `{}` reads a --from workload, which hooks cannot give it",
@@ -1120,6 +1127,26 @@ impl App {
             .await
             .map_err(|e| e.to_string())
     }
+}
+
+/// Points a script that runs in a service at the instance `on` (a hook's `on`): its
+/// `runs_on` and the `service.<name>.…` params that read the service it ran in.
+pub(crate) fn run_in(script: &mut Script, on: &str) {
+    let RunsOn::Service(old) = &script.runs_on else {
+        return;
+    };
+    let old = old.clone();
+    for p in &mut script.spec.params {
+        if let Some(ikit_core::script::SourcePath {
+            field: ikit_core::script::Field::Service { name, .. },
+            ..
+        }) = &mut p.from
+            && *name == old
+        {
+            *name = on.to_owned();
+        }
+    }
+    script.runs_on = RunsOn::Service(on.to_owned());
 }
 
 #[cfg(test)]

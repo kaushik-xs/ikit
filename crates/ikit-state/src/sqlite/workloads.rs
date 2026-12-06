@@ -79,6 +79,7 @@ struct ServiceRow {
     publish_json: Json<Vec<PublishedPort>>,
     hardening_json: Json<ikit_core::hardening::Hardening>,
     replicas: Option<i64>,
+    uses_json: Json<BTreeMap<String, String>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -114,6 +115,7 @@ impl TryFrom<ServiceRow> for ServiceInstance {
             publish: r.publish_json.0,
             hardening: r.hardening_json.0,
             replicas,
+            uses: r.uses_json.0,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -230,6 +232,7 @@ impl WorkloadRepo for SqliteWorkloads {
                       s.publish_json AS "publish_json: Json<Vec<PublishedPort>>",
                       s.hardening_json AS "hardening_json: Json<ikit_core::hardening::Hardening>",
                       s.replicas,
+                      s.uses_json AS "uses_json: Json<BTreeMap<String, String>>",
                       s.created_at AS "created_at: DateTime<Utc>", s.updated_at AS "updated_at: DateTime<Utc>"
                FROM services s
                JOIN service_groups g ON g.id = s.group_id
@@ -319,6 +322,26 @@ impl WorkloadRepo for SqliteWorkloads {
         let result = sqlx::query!(
             "UPDATE services SET replicas = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
             replicas,
+            now,
+            workload_id,
+            name,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn set_service_uses(
+        &self,
+        workload_id: i64,
+        name: &str,
+        uses: &BTreeMap<String, String>,
+    ) -> Result<bool> {
+        let now = Utc::now();
+        let uses = Json(uses);
+        let result = sqlx::query!(
+            "UPDATE services SET uses_json = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
+            uses,
             now,
             workload_id,
             name,

@@ -237,6 +237,19 @@ fn unmet(
         .collect()
 }
 
+/// The services a spec's env reads through `service:<name>.…` (references and templates),
+/// by that name; ones in linked workloads (`<workload>/<name>`) left out.
+pub(crate) fn service_refs(spec: &ServiceSpec) -> BTreeSet<String> {
+    spec.env
+        .iter()
+        .filter_map(|e| e.from.as_deref())
+        .flat_map(|f| f.split("service:").skip(1))
+        .filter_map(|r| r.split('.').next())
+        .filter(|n| !n.is_empty() && !n.contains('/'))
+        .map(str::to_owned)
+        .collect()
+}
+
 impl App {
     pub async fn services_list(&self, workload: &str) -> Result<Vec<ServiceInstance>> {
         Ok(self.workload_show(workload).await?.services)
@@ -1009,6 +1022,95 @@ impl App {
         Ok(self.service_show(workload, name).await?.0)
     }
 
+    /// Points `name`'s database references (`service:postgres.…` in `DATABASE_URL`,
+    /// `PGHOST`, …) at the postgres `instance` of this workload, or back to the default one
+    /// (`None`). Its workers (services reading its `DB_*` values) follow. Returns the
+    /// services changed. Takes effect on the next apply; the database user is made in that
+    /// postgres by the `service-dbs` hook.
+    pub async fn service_db(
+        &self,
+        workload: &str,
+        name: &str,
+        instance: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let wl = self.workload_get(workload).await?;
+        let services = self.store.workloads().services(wl.id).await?;
+        let svc = services
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| AppError::NotFound(format!("service `{name}` in {workload}")))?;
+        if let Some(i) = instance {
+            let target = services
+                .iter()
+                .find(|s| s.name == i)
+                .ok_or_else(|| AppError::NotFound(format!("service `{i}` in {workload}")))?;
+            if !target.is_postgres() {
+                return Err(AppError::Invalid(format!(
+                    "`{i}` ({}) is not a postgres service",
+                    target.image
+                )));
+            }
+        }
+        let mut specs = BTreeMap::new();
+        for s in &services {
+            let (_, version) = self.service_show(workload, &s.name).await?;
+            specs.insert(s.name.clone(), version.spec);
+        }
+        let is_pg = |n: &str| {
+            services
+                .iter()
+                .any(|p| p.is_postgres() && (p.name == n || p.registry_service == n))
+                || ikit_core::SqlEngine::detect(n) == Some(ikit_core::SqlEngine::Postgres)
+        };
+        // The names it reaches postgres by, and those it already picked an instance for.
+        let pg_keys = |s: &ServiceInstance| -> BTreeSet<String> {
+            service_refs(&specs[&s.name])
+                .into_iter()
+                .filter(|n| is_pg(n))
+                .chain(
+                    s.uses
+                        .iter()
+                        .filter(|(_, i)| is_pg(i))
+                        .map(|(k, _)| k.clone()),
+                )
+                .collect()
+        };
+        if pg_keys(svc).is_empty() {
+            return Err(AppError::Invalid(format!(
+                "`{name}` reads no postgres (no `service:postgres…` in its env), so it has no database to pick"
+            )));
+        }
+        // A worker shares its service's database user (`service:<name>.env.DB_PASSWORD`).
+        let reads_db = format!("service:{name}.env.DB_");
+        let workers = services.iter().filter(|w| {
+            w.name != name
+                && specs[&w.name]
+                    .env
+                    .iter()
+                    .any(|e| e.from.as_deref().is_some_and(|f| f.contains(&reads_db)))
+        });
+        let mut changed = Vec::new();
+        for s in std::iter::once(svc).chain(workers) {
+            let mut uses = s.uses.clone();
+            for k in pg_keys(s) {
+                match instance {
+                    Some(i) => uses.insert(k, i.to_owned()),
+                    None => uses.remove(&k),
+                };
+            }
+            if uses != s.uses {
+                self.store
+                    .workloads()
+                    .set_service_uses(wl.id, &s.name, &uses)
+                    .await?;
+                changed.push(s.name.clone());
+            }
+        }
+        self.write_spec(workload).await?;
+        self.sync_auto_hooks(workload).await?;
+        Ok(changed)
+    }
+
     /// Removes services and their keychain secrets. Unknown names are an error.
     pub async fn services_remove(&self, workload: &str, names: &[String]) -> Result<()> {
         let wl = self.workload_get(workload).await?;
@@ -1031,6 +1133,23 @@ impl App {
             if !services.iter().any(|s| &s.name == n) {
                 return Err(AppError::NotFound(format!("service `{n}` in {workload}")));
             }
+        }
+        // A service another one picked as its database stays until that one picks another.
+        let users: Vec<String> = services
+            .iter()
+            .filter(|s| !names.contains(&s.name))
+            .flat_map(|s| {
+                s.uses
+                    .values()
+                    .filter(|i| names.contains(i))
+                    .map(move |i| format!("{} uses {i} (`ikit svc db {} --reset`)", s.name, s.name))
+            })
+            .collect();
+        if !users.is_empty() {
+            return Err(AppError::InUse {
+                what: names.join(", "),
+                by: users,
+            });
         }
         self.store.workloads().remove_services(wl.id, names).await?;
         self.remove_service_routes(&wl, names).await?;

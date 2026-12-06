@@ -346,8 +346,12 @@ fn find_service<'a>(
     match matches.as_slice() {
         [] => Ok(None),
         [one] => Ok(Some(*one)),
-        _ => Err(format!(
-            "`{name}` matches several services; use an instance name"
+        many => Err(format!(
+            "`{name}` matches several services ({})",
+            many.iter()
+                .map(|s| s.instance.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
 }
@@ -407,17 +411,32 @@ fn joins_links(group: Category) -> bool {
 }
 
 /// Resolves `service:<name>.host | .port | .port.<port name> | .env.<VAR> | .url |
-/// .internal_url`. `<name>` is a service instance, or a registry service if exactly one
-/// instance uses it, in this workload or a linked one. A `.host` must be on a network that
-/// a service in `from` joins.
-fn resolve_ref(reference: &str, from: Category, input: &WorkloadInput) -> Result<Resolved, String> {
+/// .internal_url` for the service `from`. `<name>` is the instance `from` picked for it
+/// (`uses`), a service instance, or a registry service if exactly one instance uses it, in
+/// this workload or a linked one. A `.host` must be on a network that `from`'s group joins.
+fn resolve_ref(
+    reference: &str,
+    from_inst: &ServiceInstance,
+    input: &WorkloadInput,
+) -> Result<Resolved, String> {
+    let from = from_inst.group;
     let rest = reference.strip_prefix("service:").ok_or_else(|| {
         format!("unsupported reference `{reference}` (expected service:<name>.<field>)")
     })?;
     let (name, field) = rest
         .split_once('.')
         .ok_or_else(|| format!("reference `{reference}` has no field"))?;
-    let found = find_ref(name, input)?;
+    let name = from_inst.uses.get(name).map_or(name, String::as_str);
+    let found = find_ref(name, input).map_err(|e| {
+        if e.contains("matches several services") {
+            format!(
+                "{e}; pick the one `{}` uses with `ikit svc db {} <instance>`",
+                from_inst.name, from_inst.name
+            )
+        } else {
+            e
+        }
+    })?;
     let target = found.svc;
     let plain = |value: String| {
         Ok(Resolved {
@@ -571,7 +590,7 @@ fn resolve_var(
             let (name, field) = parsed?;
             resolve_resource(s, name, field)
         }
-        None => resolve_ref(reference, inst.group, input).map(Some),
+        None => resolve_ref(reference, inst, input).map(Some),
     }
 }
 
@@ -612,7 +631,7 @@ fn resolve_template(
                     let (name, field) = parsed?;
                     resolve_resource(s, name, field)?
                 } else {
-                    Some(resolve_ref(r, s.instance.group, input)?)
+                    Some(resolve_ref(r, &s.instance, input)?)
                 }
             }
         };
@@ -766,9 +785,14 @@ pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
 
         let mut depends_on = BTreeMap::new();
         for dep in &s.spec.depends_on {
-            let provider = input.services.iter().find(|o| {
-                o.instance.registry_service == dep.name
-                    && dep.constraint.matches(&o.instance.version)
+            // The instance it picked for this dependency, else the first that matches.
+            let picked = inst.uses.get(&dep.name);
+            let provider = input.services.iter().find(|o| match picked {
+                Some(p) => &o.instance.name == p,
+                None => {
+                    o.instance.registry_service == dep.name
+                        && dep.constraint.matches(&o.instance.version)
+                }
             });
             // Unmet dependencies live outside the workload.
             if let Some(p) = provider {
@@ -1033,6 +1057,7 @@ pub(crate) mod tests {
             publish: vec![],
             hardening: Default::default(),
             replicas: None,
+            uses: Default::default(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -1144,6 +1169,39 @@ pub(crate) mod tests {
 
     fn yaml(s: &str) -> serde_yaml_ng::Value {
         serde_yaml_ng::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn a_service_reaches_the_postgres_it_picked() {
+        let mut input = sample();
+        let mut pg2 = input.services[0].clone();
+        pg2.instance.name = "pg-analytics".into();
+        input.services.push(pg2);
+        // Two postgres, no pick: the one named `postgres`.
+        let c = yaml(&render(&input).unwrap().compose);
+        assert_eq!(
+            c["services"]["orders-api"]["environment"]["DB_HOST"],
+            "postgres"
+        );
+
+        input.services[1]
+            .instance
+            .uses
+            .insert("postgres".into(), "pg-analytics".into());
+        let c = yaml(&render(&input).unwrap().compose);
+        let api = &c["services"]["orders-api"];
+        assert_eq!(api["environment"]["DB_HOST"], "pg-analytics");
+        assert!(api["depends_on"].get("pg-analytics").is_some());
+        assert!(api["depends_on"].get("postgres").is_none());
+
+        // Neither is named postgres and nothing is picked: the error says how to pick.
+        input.services[0].instance.name = "pg-main".into();
+        input.services[1].instance.uses.clear();
+        let e = render(&input).unwrap_err().to_string();
+        assert!(
+            e.contains("pg-main, pg-analytics") && e.contains("ikit svc db orders-api"),
+            "{e}"
+        );
     }
 
     #[test]

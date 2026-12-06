@@ -1187,6 +1187,92 @@ fn newest(service: &Json) -> Json {
         .unwrap_or(Json::Null)
 }
 
+/// The most apps Create a workload asks a database for (form slots db0…db15).
+pub const MAX_DB_PICKS: usize = 16;
+
+/// Whether a registry entry runs postgres (postgres, postgis, pgvector, … images).
+fn runs_postgres(entry: &Json) -> bool {
+    ikit_core::SqlEngine::detect(&st(&entry["name"])) == Some(ikit_core::SqlEngine::Postgres)
+        || ikit_core::SqlEngine::detect_image(&st(&newest(entry)["image"]))
+            == Some(ikit_core::SqlEngine::Postgres)
+}
+
+/// When the picks run several postgres, the apps reading one (a `service:<pg>.` reference
+/// in a value ikit sets) and the postgres they can pick: `([{ service, label, default }],
+/// [{ value, label }])`. Empty with fewer than two postgres. The default is the one named
+/// `postgres`, else the first, as ikit's own.
+pub fn db_picks(registry: &Json, chosen: &[Json]) -> (Vec<Json>, Vec<Json>) {
+    let services = arr(registry);
+    let registry_of = |c: &Json| {
+        if c["instance"] == true {
+            st(&c["service"])
+        } else {
+            st(&c["name"])
+        }
+    };
+    let pg_rows: Vec<&Json> = chosen
+        .iter()
+        .filter(|c| {
+            let r = registry_of(c);
+            services
+                .iter()
+                .any(|e| st(&e["name"]) == r && runs_postgres(e))
+        })
+        .collect();
+    if pg_rows.len() < 2 {
+        return (vec![], vec![]);
+    }
+    let pg_names: Vec<String> = pg_rows.iter().map(|c| st(&c["name"])).collect();
+    let pg_registry: Vec<String> = pg_rows.iter().map(|c| registry_of(c)).collect();
+    let default = pg_names
+        .iter()
+        .find(|n| *n == "postgres")
+        .unwrap_or(&pg_names[0])
+        .clone();
+    let reads_pg = |c: &Json| {
+        arr(&c["handled"]).iter().any(|h| {
+            let f = st(&h["from"]);
+            pg_names
+                .iter()
+                .chain(&pg_registry)
+                .any(|n| f.contains(&format!("service:{n}.")))
+        })
+    };
+    // A worker reads its service's database user (`service:<app>.env.DB_…`): it follows.
+    let worker = |c: &Json| {
+        arr(&c["handled"]).iter().any(|h| {
+            let f = st(&h["from"]);
+            chosen.iter().any(|o| {
+                o["name"] != c["name"] && f.contains(&format!("service:{}.env.DB_", st(&o["name"])))
+            })
+        })
+    };
+    let apps = chosen
+        .iter()
+        .filter(|c| !pg_names.contains(&st(&c["name"])) && reads_pg(c) && !worker(c))
+        .take(MAX_DB_PICKS)
+        .map(|c| json!({ "service": c["name"], "label": c["label"], "default": default }))
+        .collect();
+    let options = pg_rows
+        .iter()
+        .map(|c| {
+            let n = st(&c["name"]);
+            let tail = if n == default { ", the default" } else { "" };
+            json!({ "value": n, "label": format!("{n} ({} {}{tail})", registry_of(c), st(&c["version"])) })
+        })
+        .collect();
+    (apps, options)
+}
+
+/// Which app each database slot is for (`service,…`), posted back so the server refuses
+/// picks whose slots moved.
+pub fn db_sig(apps: &[Json]) -> String {
+    apps.iter()
+        .map(|a| st(&a["service"]))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// How ikit sets an env var nobody is asked for (generated, or built from other services),
 /// in words; `None` for one with a plain default or no value.
 fn set_by_ikit(var: &Json) -> Option<String> {
@@ -1898,6 +1984,10 @@ pub async fn workload_new(
         "draft": Json::Null,
         "dv": vec![""; MAX_NEEDS],
         "dg": vec![""; MAX_NEEDS],
+        "dbApps": [],
+        "dbOptions": [],
+        "dbDefaults": vec![""; MAX_DB_PICKS],
+        "dbSig": "",
     });
     if let Some((env, target, csv, instances)) = picks {
         let names: Vec<String> = csv
@@ -1930,6 +2020,13 @@ pub async fn workload_new(
                 .map(|c| c["name"].clone())
                 .collect::<Vec<_>>()
         );
+        let (db_apps, db_options) = db_picks(&registry, &chosen);
+        let mut defaults: Vec<Json> = db_apps.iter().map(|a| a["default"].clone()).collect();
+        defaults.resize(MAX_DB_PICKS, json!(""));
+        d["dbDefaults"] = json!(defaults);
+        d["dbSig"] = json!(db_sig(&db_apps));
+        d["dbApps"] = json!(db_apps);
+        d["dbOptions"] = json!(db_options);
         d["chosen"] = json!(chosen);
         d["asked"] = json!(asked_sig(&needs));
         d["needs"] = json!(needs);
@@ -2263,13 +2360,16 @@ fn constraint_options(current: &str, versions: &[Json]) -> Vec<Json> {
 
 /// Edit a service: its group and version constraint, with the versions the registry has.
 pub async fn service_edit(org: &str, wl: &str, name: &str) -> Result<Json> {
-    let (a, r) = (
+    let (a, r, l) = (
         ["--org", org, "--wl", wl, "svc", "show", name],
         ["--org", org, "registry", "list"],
+        ["--org", org, "--wl", wl, "svc", "list"],
     );
-    let (show, registry) = tokio::join!(ik(&a), json_or(&r, json!([])));
+    let (show, registry, list) =
+        tokio::join!(ik(&a), json_or(&r, json!([])), json_or(&l, json!([])));
     let show = show?;
     let svc = show["service"].clone();
+    let (db, db_options) = service_db_choice(&svc, &show["version"]["spec"], &arr(&list));
     // The workload's own count, else the registry version's, else one container.
     let registry_replicas = show["version"]["spec"]["replicas"].as_u64().unwrap_or(1);
     let own = svc["replicas"].as_u64();
@@ -2291,7 +2391,9 @@ pub async fn service_edit(org: &str, wl: &str, name: &str) -> Result<Json> {
             "replicas": own.unwrap_or(registry_replicas).to_string(),
             "replicasFrom": if own.is_some() { "set for this workload".to_owned() } else { format!("the registry's ({registry_replicas})") },
             "ownReplicas": own.is_some(),
+            "db": db,
         },
+        "dbOptions": db_options,
         "groupOptions": group_options(&format!("Keep it in {}", st(&svc["group"]))),
         "versionOptions": constraint_options(&constraint, &arr(&entry["versions"])),
         "crumbs": [
@@ -2300,6 +2402,50 @@ pub async fn service_edit(org: &str, wl: &str, name: &str) -> Result<Json> {
             { "label": format!("Edit {}", st(&svc["name"])) },
         ],
     }))
+}
+
+/// The postgres a workload service uses and the ones it can pick, when the workload runs
+/// several and its env reads one: `(instance, [{ value, label }])`, else `("", [])`.
+fn service_db_choice(svc: &Json, spec: &Json, services: &[Json]) -> (String, Vec<Json>) {
+    let pg = Some(ikit_core::SqlEngine::Postgres);
+    let pgs: Vec<&Json> = services
+        .iter()
+        .filter(|s| {
+            ikit_core::SqlEngine::detect(&st(&s["registry_service"])) == pg
+                || ikit_core::SqlEngine::detect_image(&st(&s["image"])) == pg
+        })
+        .collect();
+    if pgs.len() < 2 || pgs.iter().any(|p| p["name"] == svc["name"]) {
+        return (String::new(), vec![]);
+    }
+    let reads = arr(&spec["env"]).iter().any(|e| {
+        let f = st(&e["from"]);
+        pgs.iter().any(|p| {
+            f.contains(&format!("service:{}.", st(&p["name"])))
+                || f.contains(&format!("service:{}.", st(&p["registry_service"])))
+        })
+    });
+    if !reads {
+        return (String::new(), vec![]);
+    }
+    let default = pgs
+        .iter()
+        .find(|p| p["name"] == "postgres")
+        .unwrap_or(&pgs[0]);
+    let picked = svc["uses"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .find_map(|v| pgs.iter().find(|p| p["name"] == *v));
+    let options = pgs
+        .iter()
+        .map(|p| {
+            let n = st(&p["name"]);
+            let tail = if p["name"] == default["name"] { ", the default" } else { "" };
+            json!({ "value": n, "label": format!("{n} ({} {}{tail})", st(&p["registry_service"]), st(&p["version"])) })
+        })
+        .collect();
+    (st(&picked.unwrap_or(default)["name"]), options)
 }
 
 // ───────────────────────────── registry: add and edit a service
@@ -2782,6 +2928,32 @@ fn pin_label(v: &Json) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_postgres_ask_each_app_for_its_database() {
+        let v = |image: &str| json!([{ "id": 1, "image": image }]);
+        let registry = json!([
+            { "name": "postgres", "versions": v("postgres:17") },
+            { "name": "api", "versions": v("acme/api:1") },
+            { "name": "api-worker", "versions": v("acme/api:1") },
+        ]);
+        let url = json!({ "from": "postgresql://{{service:postgres.host}}/x" });
+        let api = json!({ "name": "api", "label": "API", "version": "1", "handled": [url] });
+        let worker = json!({ "name": "api-worker", "label": "W", "version": "1",
+            "handled": [url, { "from": "service:api.env.DB_PASSWORD" }] });
+        let pg = json!({ "name": "postgres", "version": "17", "handled": [] });
+        let pg2 = json!({ "name": "pg2", "service": "postgres", "instance": true, "version": "17", "handled": [] });
+        let (apps, opts) = db_picks(&registry, &[pg.clone(), api.clone(), worker.clone()]);
+        assert!(
+            apps.is_empty() && opts.is_empty(),
+            "one postgres: nothing to pick"
+        );
+        let (apps, opts) = db_picks(&registry, &[pg, api, worker, pg2]);
+        assert_eq!(db_sig(&apps), "api", "the worker follows its app");
+        assert_eq!(apps[0]["default"], "postgres");
+        let values: Vec<_> = opts.iter().map(|o| st(&o["value"])).collect();
+        assert_eq!(values, ["postgres", "pg2"]);
+    }
 
     #[test]
     fn named_instances_resolve_with_their_deps_values_and_names() {

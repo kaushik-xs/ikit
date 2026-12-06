@@ -28,7 +28,12 @@ use crate::{App, AppError, Result, ScriptAddRequest};
 /// The org's services an app's values can be built from, by registry name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Providers {
+    /// The registry's postgres (any postgres image: postgis, pgvector, …), the one named
+    /// `postgres` when there are several.
     pub postgres: Option<String>,
+    /// The registry's other postgres services: a workload running several picks one per
+    /// app with `ikit svc db`.
+    pub postgres_others: Vec<String>,
     /// Redis or Valkey.
     pub kv: Option<String>,
     /// RabbitMQ, when it declares `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS` (the URL
@@ -66,12 +71,32 @@ impl Providers {
         };
         let ported =
             |e: &RegistryEntry| e.versions.first().is_some_and(|v| !v.spec.ports.is_empty());
+        let pgs: Vec<String> = registry
+            .iter()
+            .filter(|e| {
+                e.versions.first().is_some_and(|v| {
+                    ikit_core::SqlEngine::detect_image(&v.image)
+                        == Some(ikit_core::SqlEngine::Postgres)
+                })
+            })
+            .map(|e| e.service.name.clone())
+            .collect();
+        let pg = pgs
+            .iter()
+            .find(|n| *n == "postgres")
+            .or(pgs.first())
+            .cloned();
         let fronts: Vec<_> = registry
             .iter()
             .filter(|e| e.service.tags.iter().any(|t| t == "frontend" || t == "ui"))
             .collect();
         Self {
-            postgres: first(&["postgres", "postgresql"]),
+            postgres_others: pgs
+                .iter()
+                .filter(|n| Some(*n) != pg.as_ref())
+                .cloned()
+                .collect(),
+            postgres: pg,
             kv: first(&["valkey", "redis", "redis-stack-server"]),
             amqp: registry
                 .iter()
@@ -512,6 +537,14 @@ pub fn plan(
         .postgres
         .as_deref()
         .filter(|p| *p != service && wants_db);
+    if let Some(pg) = pg
+        && !providers.postgres_others.is_empty()
+    {
+        w.hints.push(format!(
+            "database: built from {pg}; the registry also has {}. In a workload running several, pick the one {service} uses with `ikit svc db {service} <instance>`",
+            providers.postgres_others.join(", ")
+        ));
+    }
 
     for e in spec.env.iter().filter(asked) {
         let n = e.name.as_str();
@@ -784,7 +817,9 @@ pub fn plan(
         let repo = image.split(['@', ':']).next().unwrap_or("");
         let last = repo.rsplit('/').next().unwrap_or(repo);
         let known = match last {
-            "postgres" | "postgresql" => Some((5432, "postgres")),
+            _ if ikit_core::SqlEngine::detect(last) == Some(ikit_core::SqlEngine::Postgres) => {
+                Some((5432, "postgres"))
+            }
             "valkey" | "redis" | "redis-stack-server" => Some((6379, last)),
             "mysql" | "mariadb" => Some((3306, last)),
             "mongo" => Some((27017, "mongo")),
@@ -973,9 +1008,29 @@ mod tests {
         serde_yaml_ng::from_str(yaml).unwrap()
     }
 
+    #[test]
+    fn several_postgres_in_the_registry_say_how_to_pick() {
+        let s = spec("env:\n  - {name: DATABASE_URL, required: true}\n");
+        let p = Providers {
+            postgres_others: vec!["maps-db".into()],
+            ..providers()
+        };
+        let w = plan("authrs", Category::App, "a:1", &s, &p, &[]);
+        assert!(
+            w.hints
+                .iter()
+                .any(|h| h.contains("maps-db") && h.contains("ikit svc db authrs")),
+            "{:?}",
+            w.hints
+        );
+        let w = plan("authrs", Category::App, "a:1", &s, &providers(), &[]);
+        assert!(w.hints.iter().all(|h| !h.contains("ikit svc db")));
+    }
+
     fn providers() -> Providers {
         Providers {
             postgres: Some("postgres".into()),
+            postgres_others: vec![],
             kv: Some("valkey".into()),
             amqp: Some("rabbitmq".into()),
             frontend: Some("dwigital-shell".into()),

@@ -48,6 +48,10 @@ pub enum ServiceCmd {
         /// need with several candidate backends is asked about.
         #[arg(long = "backend", value_name = "SERVICE.NEED=BACKEND")]
         backend: Vec<String>,
+        /// The postgres a service uses when the workload runs several: SERVICE=INSTANCE
+        /// (repeatable), e.g. reports=pg-analytics. Same as `ikit svc db` after adding.
+        #[arg(long = "db", value_name = "SERVICE=INSTANCE")]
+        db: Vec<String>,
     },
     /// Change a service: move it to another group, switch its version constraint, and set,
     /// unset or generate env values, all in one step. Everything is checked against the
@@ -150,6 +154,20 @@ pub enum ServiceCmd {
         #[arg(required_unless_present = "reset", conflicts_with = "reset")]
         replicas: Option<u32>,
         /// Use the registry version's replicas again.
+        #[arg(long)]
+        reset: bool,
+    },
+    /// Pick the postgres a service uses when the workload runs several (`ikit svc add
+    /// postgres --name pg-analytics`): its DATABASE_URL, PGHOST and the like point there, its
+    /// workers follow, and ikit makes its database user there. `--reset` goes back to the
+    /// default one (the instance named `postgres`). Takes effect on the next apply, e.g.
+    /// `ikit svc db reports pg-analytics`.
+    Db {
+        name: String,
+        /// The postgres instance in this workload.
+        #[arg(required_unless_present = "reset", conflicts_with = "reset")]
+        instance: Option<String>,
+        /// Use the default postgres again.
         #[arg(long)]
         reset: bool,
     },
@@ -315,7 +333,17 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
             with_deps,
             set,
             backend,
+            db,
         } => {
+            let db = db
+                .iter()
+                .map(|d| {
+                    d.split_once('=')
+                        .filter(|(a, b)| !a.is_empty() && !b.is_empty())
+                        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                        .ok_or_else(|| anyhow::anyhow!("--db takes SERVICE=INSTANCE, not `{d}`"))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
             if name.is_some() && services.len() != 1 {
                 bail!("--name renames one service; add the others with their own `ikit svc add`");
             }
@@ -335,6 +363,12 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                 })
                 .collect();
             super::group::add(ctx, &app, &wl, wanted, with_deps, set, backend).await?;
+            for (svc, instance) in &db {
+                app.service_db(&wl, svc, Some(instance)).await?;
+                if ctx.output != Output::Json {
+                    println!("{svc} uses the postgres {instance}.");
+                }
+            }
         }
         ServiceCmd::Edit {
             name,
@@ -606,6 +640,24 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                 (Some(n), _) => println!("{name} runs {n} container(s) in {wl}."),
                 (None, Some(n)) => println!("{name} runs {n} container(s), as the registry says."),
                 (None, None) => println!("{name} runs 1 container, as the registry says."),
+            }
+            println!("Run `ikit plan` to review, then `ikit apply`.");
+        }
+        ServiceCmd::Db {
+            name,
+            instance,
+            reset: _,
+        } => {
+            let changed = app.service_db(&wl, &name, instance.as_deref()).await?;
+            if ctx.output == Output::Json {
+                return print_json(&serde_json::json!({ "changed": changed }));
+            }
+            match (&instance, changed.is_empty()) {
+                (_, true) => println!("{name} already uses that postgres; nothing changed."),
+                (Some(i), false) => println!("{} use(s) the postgres {i}.", changed.join(", ")),
+                (None, false) => {
+                    println!("{} use(s) the default postgres again.", changed.join(", "))
+                }
             }
             println!("Run `ikit plan` to review, then `ikit apply`.");
         }

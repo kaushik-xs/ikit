@@ -175,6 +175,14 @@ pub trait WorkloadRepo: Send + Sync {
         name: &str,
         replicas: Option<u32>,
     ) -> Result<bool>;
+    /// Sets which instance a service's `service:<name>` references reach, by that name
+    /// (an empty map: the default ones); false when there is no such service.
+    async fn set_service_uses(
+        &self,
+        workload_id: i64,
+        name: &str,
+        uses: &BTreeMap<String, String>,
+    ) -> Result<bool>;
     async fn update_service(
         &self,
         workload_id: i64,

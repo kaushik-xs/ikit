@@ -234,8 +234,21 @@ pub struct ServiceInstance {
     /// `replicas` (`None`: the registry's, else one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replicas: Option<u32>,
+    /// The instance its `service:<name>` references reach, by that name, when the workload
+    /// runs several of a service (`postgres → pg-analytics`, set by `ikit svc db`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub uses: BTreeMap<String, String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl ServiceInstance {
+    /// Whether it runs postgres: by its registry name or its image (postgis, pgvector, …).
+    pub fn is_postgres(&self) -> bool {
+        let pg = Some(crate::SqlEngine::Postgres);
+        crate::SqlEngine::detect(&self.registry_service) == pg
+            || crate::SqlEngine::detect_image(&self.image) == pg
+    }
 }
 
 string_enum! {

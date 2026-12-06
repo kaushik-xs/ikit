@@ -1487,6 +1487,7 @@ e.g. `ikit svc add postgres@16`, `ikit svc add orders-api@^1.4 redis --group app
 - `--with-deps` Add missing dependencies without asking
 - `--set` Env value: SERVICE.KEY=VALUE (repeatable), SERVICE being the instance name. Secrets come from prompts or IKIT_SECRET_<SERVICE>_<KEY>
 - `--backend` Backend for one of a service's own buckets or queues: SERVICE.NEED=BACKEND (repeatable), SERVICE being the instance name, e.g. sim.jobs=rabbitmq. It must speak one of the APIs the need lists. Others go on the env's binding; interactively, a need with several candidate backends is asked about
+- `--db` The postgres a service uses when the workload runs several: SERVICE=INSTANCE (repeatable), e.g. reports=pg-analytics. Same as `ikit svc db` after adding
 
 ### `ikit svc edit`
 
@@ -1546,6 +1547,14 @@ Run more (or fewer) containers of a service in this workload, e.g. 3 workers on 
 - `<NAME>`
 - `<REPLICAS>` Containers to run (at least 1)
 - `--reset` Use the registry version's replicas again
+
+### `ikit svc db`
+
+Pick the postgres a service uses when the workload runs several (`ikit svc add postgres --name pg-analytics`): its DATABASE_URL, PGHOST and the like point there, its workers follow, and ikit makes its database user there. `--reset` goes back to the default one (the instance named `postgres`). Takes effect on the next apply, e.g. `ikit svc db reports pg-analytics`
+
+- `<NAME>`
+- `<INSTANCE>` The postgres instance in this workload
+- `--reset` Use the default postgres again
 
 ### `ikit svc harden`
 

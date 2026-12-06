@@ -384,21 +384,44 @@ impl App {
         Ok((env, shown))
     }
 
-    /// One CSV row per service of the primary workload with a value for every column.
-    /// Returns the file and its preview (secret values masked).
+    /// One CSV row per service of the primary workload with a value for every column; for a
+    /// script running in a service (`runs_in`), only those using that instance when the
+    /// workload has several of it (`ikit svc db`). Returns the file and its preview (secret
+    /// values masked).
     pub(crate) async fn render_csv(
         &self,
         ctx: &Ctx,
         csv: &CsvInput,
+        runs_in: Option<&str>,
     ) -> Result<(String, InputPreview)> {
         let mut content = format!("{}\n", csv.header);
         let mut lines = vec![csv.header.clone()];
         let mut skipped = Vec::new();
-        let mut services: Vec<&ServiceInstance> = ctx
-            .primary
-            .services
+        let all = &ctx.primary.services;
+        // Which instance of its kind each row's service uses, and the one this runs in.
+        let kind = runs_in
+            .and_then(|n| all.iter().find(|s| s.name == n))
+            .map(|t| {
+                let key = if t.is_postgres() {
+                    "postgres"
+                } else {
+                    t.registry_service.as_str()
+                };
+                (
+                    t.name.as_str(),
+                    key,
+                    crate::auto_hooks::run_targets(key, all),
+                )
+            });
+        let mut services: Vec<&ServiceInstance> = all
             .iter()
             .filter(|s| csv.services.is_none_or(|g| s.group == g))
+            .filter(|s| match &kind {
+                Some((t, key, targets)) if targets.len() > 1 => {
+                    crate::auto_hooks::target_of(s, key, targets).is_some_and(|x| x.name == *t)
+                }
+                _ => true,
+            })
             .collect();
         services.sort_by(|a, b| a.name.cmp(&b.name));
         for svc in services {

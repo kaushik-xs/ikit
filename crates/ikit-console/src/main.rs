@@ -2957,6 +2957,25 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
     if let Err(e) = slots_match(&b, &needs) {
         return bad(e);
     }
+    // With several postgres, db slot i is the one dbApps[i] uses; only changes are run.
+    let (db_apps, db_options) = pages::db_picks(&registry, &chosen);
+    let db_sent = s(&b, "dbAsked");
+    if !db_sent.is_empty() && db_sent != pages::db_sig(&db_apps) {
+        return bad(
+            "the services that read a database changed since this page loaded: reload the page",
+        );
+    }
+    let mut db_uses: Vec<(String, String)> = Vec::new();
+    for (i, a) in db_apps.iter().enumerate() {
+        let (svc, pick) = (pages::st(&a["service"]), s(&b, &format!("db{i}")));
+        if pick.is_empty() || pick == pages::st(&a["default"]) {
+            continue;
+        }
+        if !db_options.iter().any(|o| o["value"] == pick.as_str()) {
+            return bad(format!("{pick} isn't a postgres in this workload ({svc})"));
+        }
+        db_uses.push((svc, pick));
+    }
     let mut values: Vec<(String, String, String, bool)> = Vec::new();
     for (i, n) in needs.iter().enumerate() {
         let v = s(&b, &format!("v{i}"));
@@ -3039,6 +3058,9 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
     steps.push("Create workload".into());
     steps.extend(groups.iter().map(|(g, _)| format!("Add {g} services")));
     steps.extend(named.iter().map(|(i, _)| format!("Add {}", i.name)));
+    if !db_uses.is_empty() {
+        steps.push("Databases".into());
+    }
     if open {
         steps.push("Open".into());
     }
@@ -3173,6 +3195,14 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 }
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 ctx.ikit_env(&refs, &envs).await?;
+            }
+            if !db_uses.is_empty() {
+                ctx.step("Databases");
+                for (svc, pg) in &db_uses {
+                    ctx.ikit(&["--org", &org, "--wl", &wl, "svc", "db", svc, pg])
+                        .await?;
+                    ctx.info(format!("{svc} uses {pg}"));
+                }
             }
             // Its services are all in: reuse the set elsewhere (qa, prod) as a stack.
             ctx.link(
@@ -3679,6 +3709,14 @@ async fn service_edit(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Res
         }
         commands.push(args);
     }
+    // Database: "" leaves it, else the postgres instance it uses from now on.
+    let db = s(&b, "db");
+    if !db.is_empty() && !name_ok(&db) {
+        return bad("pick a postgres of this workload");
+    }
+    if !db.is_empty() {
+        commands.push([&base[..], &["db".into(), name.clone(), db.clone()]].concat());
+    }
     if !replicas.is_empty() {
         let mut args = [&base[..], &["scale".into(), name.clone()]].concat();
         args.push(if replicas == "default" {
@@ -3689,7 +3727,7 @@ async fn service_edit(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Res
         commands.push(args);
     }
     if commands.is_empty() {
-        return bad("change the group, the version or the replicas");
+        return bad("change the group, the version, the replicas or the database");
     }
     let mut steps = vec!["Edit"];
     if deploy {

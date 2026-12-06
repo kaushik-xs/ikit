@@ -299,7 +299,11 @@ impl App {
                 })
             }
             HookRequest::Script { script, params } => {
-                let action = ScriptAction { script, params };
+                let action = ScriptAction {
+                    script,
+                    params,
+                    on: None,
+                };
                 self.script_hook_check(&action).await?;
                 HookAction::Script(action)
             }

@@ -45,6 +45,8 @@ struct SpecService<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     replicas: Option<u32>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    uses: &'a BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     resources: BTreeMap<String, SpecResource>,
 }
 
@@ -264,6 +266,7 @@ impl App {
                 env: &s.env,
                 secrets: &s.secret_env,
                 replicas: s.replicas,
+                uses: &s.uses,
                 resources: resources.remove(&s.name).unwrap_or_default(),
             });
         }

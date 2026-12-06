@@ -3,7 +3,8 @@
 # if asked. Env values have their own screen (Set a
 # secret or value); removing it goes through Delete.
 # Data: org, wl, crumbs, service { name, group, registry, constraint, version, image,
-# replicas (the count in effect, as text), replicasFrom, ownReplicas },
+# replicas (the count in effect, as text), replicasFrom, ownReplicas, db (the postgres it
+# uses, "" when there's no choice) }, dbOptions [{ value, label }] (empty: no choice),
 # groupOptions [{ value, label }] ("" keeps the group), versionOptions [{ value, label }]
 # (the first is the constraint it has).
 version: 1
@@ -11,6 +12,7 @@ state:
   group: ''
   to: '{{ service.constraint }}'
   replicas: '{{ service.replicas }}'
+  db: '{{ service.db }}'
   deploy: false
 root:
   type: stack
@@ -40,15 +42,21 @@ root:
                   props: { when: "{{ service.ownReplicas }}" }
                   children:
                     - { type: ui-button, props: { label: "Use the registry's count", variant: ghost, size: sm }, on: { click: { action: set_state, key: replicas, value: default } } }
+                - type: if
+                  props: { when: "{{ dbOptions.length > 0 }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: Database, description: "This workload runs several postgres. Its DATABASE_URL and other database values point at the one picked, its workers follow, and ikit makes its database user there on the next deploy. Its data doesn't move." }
+                      children: [ { type: ui-select, props: { options: "{{ dbOptions }}", bind: db } } ]
                 - { type: ui-switch, props: { label: Deploy now so it takes effect, bind: deploy } }
                 - type: ui-button
-                  props: { label: "{{ deploy ? 'Save and deploy' : 'Save' }}", disabled: "{{ (group == '' || group == service.group) && to == service.constraint && replicas == service.replicas }}" }
+                  props: { label: "{{ deploy ? 'Save and deploy' : 'Save' }}", disabled: "{{ (group == '' || group == service.group) && to == service.constraint && replicas == service.replicas && db == service.db }}" }
                   style: { width: 100% }
                   on:
                     click:
                       - action: submit
                         endpoint: /api/services/edit
-                        body: { org: "{{ org }}", wl: "{{ wl }}", name: "{{ service.name }}", group: "{{ group == service.group ? '' : group }}", to: "{{ to == service.constraint ? '' : to }}", replicas: "{{ replicas == service.replicas ? '' : replicas }}", deploy: "{{ deploy }}" }
+                        body: { org: "{{ org }}", wl: "{{ wl }}", name: "{{ service.name }}", group: "{{ group == service.group ? '' : group }}", to: "{{ to == service.constraint ? '' : to }}", replicas: "{{ replicas == service.replicas ? '' : replicas }}", db: "{{ db == service.db ? '' : db }}", deploy: "{{ deploy }}" }
                         into: resp
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
         - type: stack

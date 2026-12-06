@@ -398,6 +398,7 @@ mod tests {
             publish: vec![],
             hardening: Default::default(),
             replicas: None,
+            uses: Default::default(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

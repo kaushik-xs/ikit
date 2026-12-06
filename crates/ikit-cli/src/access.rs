@@ -193,6 +193,7 @@ impl Command {
                 | ServiceCmd::Publish { .. }
                 | ServiceCmd::Harden { .. }
                 | ServiceCmd::Scale { .. }
+                | ServiceCmd::Db { .. }
                 | ServiceCmd::Rm { .. } => Write,
             },
             Command::Hook(c) => match c {

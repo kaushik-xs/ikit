@@ -19,6 +19,8 @@
 # [{ host, ghcr, services }], apis, apiUsers [{ api, users }], s3Options, sqsOptions,
 # firstS3, firstSqs, mode, hasExisting, awsProfiles, awsRegionOf, awsRegionOptions,
 # awsPick, awsPickRegion }.
+# dbApps [{ service, label, default }] and dbOptions [{ value, label }]: with several postgres
+# picked, which one each app uses (db0…db15, seeded from dbDefaults; dbSig: their order).
 # Drafts (drafts.rs): drafts, the org's saved ones [{ key, env, target, name, services,
 # url, filled, asked, saved }]; in part 2 draft, the one of these picks (or null), and
 # dv / dg, its values and generators in the slots' order (64 each, "" where none).
@@ -101,6 +103,23 @@ state:
   v61: '{{ dv[61] }}'
   v62: '{{ dv[62] }}'
   v63: '{{ dv[63] }}'
+  # The postgres each app in dbApps uses, when the picks run several (slot i: dbApps[i]).
+  db0: '{{ dbDefaults[0] }}'
+  db1: '{{ dbDefaults[1] }}'
+  db2: '{{ dbDefaults[2] }}'
+  db3: '{{ dbDefaults[3] }}'
+  db4: '{{ dbDefaults[4] }}'
+  db5: '{{ dbDefaults[5] }}'
+  db6: '{{ dbDefaults[6] }}'
+  db7: '{{ dbDefaults[7] }}'
+  db8: '{{ dbDefaults[8] }}'
+  db9: '{{ dbDefaults[9] }}'
+  db10: '{{ dbDefaults[10] }}'
+  db11: '{{ dbDefaults[11] }}'
+  db12: '{{ dbDefaults[12] }}'
+  db13: '{{ dbDefaults[13] }}'
+  db14: '{{ dbDefaults[14] }}'
+  db15: '{{ dbDefaults[15] }}'
   # How each value is generated (genvalue::STRATEGIES ids), the last answer of
   # /api/values/generate ({ slot, value } or { slot, error }), the secrets shown.
   g0: '{{ dg[0] }}'
@@ -302,6 +321,14 @@ fragments:
               - { type: text, props: { tag: b, value: "{{ round(done * 100 / needs.length) + '% filled in' }}" } }
               - { type: text, props: { value: "{{ done + ' of ' + needs.length + (needs.length - done > 0 ? ' · ' + (needs.length - done) + ' left' : ' · all done') }}" }, attrs: { class: mut }, style: { font-size: 12 } }
           - { type: ui-progress, props: { value: "{{ round(done * 100 / needs.length) }}" }, attrs: { aria-label: Values filled in } }
+  # The postgres dbApps[i] uses, in state key `slot`.
+  db-slot:
+    type: if
+    props: { when: "{{ dbApps.length > i }}" }
+    children:
+      - type: ui-field
+        props: { label: "{{ dbApps[i].label }}", description: "{{ 'Its DATABASE_URL and other database values point here, and ikit makes its database user in it.' }}" }
+        children: [ { type: ui-select, props: { bind: "{{ slot }}", options: "{{ dbOptions }}" }, attrs: { aria-label: "{{ 'The postgres ' + dbApps[i].service + ' uses' }}" } } ]
   # One value a picked service needs, in state key `slot`. While keys are searched for
   # (keyQ), only the matching ones show, folded services too, under their service's header.
   need-slot:
@@ -582,7 +609,7 @@ root:
                     finish:
                       - action: submit
                         endpoint: /api/workloads
-                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", instances: "{{ instancesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", v16: "{{ v16 }}", v17: "{{ v17 }}", v18: "{{ v18 }}", v19: "{{ v19 }}", v20: "{{ v20 }}", v21: "{{ v21 }}", v22: "{{ v22 }}", v23: "{{ v23 }}", v24: "{{ v24 }}", v25: "{{ v25 }}", v26: "{{ v26 }}", v27: "{{ v27 }}", v28: "{{ v28 }}", v29: "{{ v29 }}", v30: "{{ v30 }}", v31: "{{ v31 }}", v32: "{{ v32 }}", v33: "{{ v33 }}", v34: "{{ v34 }}", v35: "{{ v35 }}", v36: "{{ v36 }}", v37: "{{ v37 }}", v38: "{{ v38 }}", v39: "{{ v39 }}", v40: "{{ v40 }}", v41: "{{ v41 }}", v42: "{{ v42 }}", v43: "{{ v43 }}", v44: "{{ v44 }}", v45: "{{ v45 }}", v46: "{{ v46 }}", v47: "{{ v47 }}", v48: "{{ v48 }}", v49: "{{ v49 }}", v50: "{{ v50 }}", v51: "{{ v51 }}", v52: "{{ v52 }}", v53: "{{ v53 }}", v54: "{{ v54 }}", v55: "{{ v55 }}", v56: "{{ v56 }}", v57: "{{ v57 }}", v58: "{{ v58 }}", v59: "{{ v59 }}", v60: "{{ v60 }}", v61: "{{ v61 }}", v62: "{{ v62 }}", v63: "{{ v63 }}", asked: "{{ asked }}", logins: [ { user: "{{ lu0 }}", token: "{{ lp0 }}" }, { user: "{{ lu1 }}", token: "{{ lp1 }}" }, { user: "{{ lu2 }}", token: "{{ lp2 }}" } ], public: "{{ lPublic }}", openMode: "{{ openMode }}", openBind: "{{ openBind }}", backends: { mode: "{{ bMode }}", s3: "{{ bS3 }}", sqs: "{{ bSqs }}", awsProfile: "{{ awsProfile }}", region: "{{ region }}", s3Endpoint: "{{ s3Endpoint }}", sqsEndpoint: "{{ sqsEndpoint }}", accessKey: "{{ accessKey }}", secretKey: "{{ secretKey }}" } }
+                        body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", instances: "{{ instancesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", v16: "{{ v16 }}", v17: "{{ v17 }}", v18: "{{ v18 }}", v19: "{{ v19 }}", v20: "{{ v20 }}", v21: "{{ v21 }}", v22: "{{ v22 }}", v23: "{{ v23 }}", v24: "{{ v24 }}", v25: "{{ v25 }}", v26: "{{ v26 }}", v27: "{{ v27 }}", v28: "{{ v28 }}", v29: "{{ v29 }}", v30: "{{ v30 }}", v31: "{{ v31 }}", v32: "{{ v32 }}", v33: "{{ v33 }}", v34: "{{ v34 }}", v35: "{{ v35 }}", v36: "{{ v36 }}", v37: "{{ v37 }}", v38: "{{ v38 }}", v39: "{{ v39 }}", v40: "{{ v40 }}", v41: "{{ v41 }}", v42: "{{ v42 }}", v43: "{{ v43 }}", v44: "{{ v44 }}", v45: "{{ v45 }}", v46: "{{ v46 }}", v47: "{{ v47 }}", v48: "{{ v48 }}", v49: "{{ v49 }}", v50: "{{ v50 }}", v51: "{{ v51 }}", v52: "{{ v52 }}", v53: "{{ v53 }}", v54: "{{ v54 }}", v55: "{{ v55 }}", v56: "{{ v56 }}", v57: "{{ v57 }}", v58: "{{ v58 }}", v59: "{{ v59 }}", v60: "{{ v60 }}", v61: "{{ v61 }}", v62: "{{ v62 }}", v63: "{{ v63 }}", asked: "{{ asked }}", db0: "{{ db0 }}", db1: "{{ db1 }}", db2: "{{ db2 }}", db3: "{{ db3 }}", db4: "{{ db4 }}", db5: "{{ db5 }}", db6: "{{ db6 }}", db7: "{{ db7 }}", db8: "{{ db8 }}", db9: "{{ db9 }}", db10: "{{ db10 }}", db11: "{{ db11 }}", db12: "{{ db12 }}", db13: "{{ db13 }}", db14: "{{ db14 }}", db15: "{{ db15 }}", dbAsked: "{{ dbSig }}", logins: [ { user: "{{ lu0 }}", token: "{{ lp0 }}" }, { user: "{{ lu1 }}", token: "{{ lp1 }}" }, { user: "{{ lu2 }}", token: "{{ lp2 }}" } ], public: "{{ lPublic }}", openMode: "{{ openMode }}", openBind: "{{ openBind }}", backends: { mode: "{{ bMode }}", s3: "{{ bS3 }}", sqs: "{{ bSqs }}", awsProfile: "{{ awsProfile }}", region: "{{ region }}", s3Endpoint: "{{ s3Endpoint }}", sqsEndpoint: "{{ sqsEndpoint }}", accessKey: "{{ accessKey }}", secretKey: "{{ secretKey }}" } }
                         into: resp
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                   children:
@@ -797,6 +824,32 @@ root:
                                   props: { when: "{{ trim(keyQ) != '' || !includes(collapsed, hs) }}" }
                                   children:
                                     - { type: include, props: { name: ikit-rows, with: { svc: "{{ hs }}" } } }
+                            # ── Several postgres: which one each app's database is in.
+                            - type: if
+                              props: { when: "{{ dbApps.length > 0 }}" }
+                              children:
+                                - type: ui-card
+                                  props: { title: Databases, description: "{{ 'These services run ' + dbOptions.length + ' postgres. Pick the one each app keeps its data in; its workers follow it.' }}" }
+                                  children:
+                                    - type: stack
+                                      props: { gap: 12 }
+                                      children:
+                                        - { type: include, props: { name: db-slot, with: { i: 0, slot: db0 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 1, slot: db1 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 2, slot: db2 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 3, slot: db3 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 4, slot: db4 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 5, slot: db5 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 6, slot: db6 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 7, slot: db7 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 8, slot: db8 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 9, slot: db9 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 10, slot: db10 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 11, slot: db11 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 12, slot: db12 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 13, slot: db13 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 14, slot: db14 } } }
+                                        - { type: include, props: { name: db-slot, with: { i: 15, slot: db15 } } }
                     - type: ui-step
                       props: { value: access, label: Access, description: "{{ !access.needed ? 'Nothing missing' : 'Logins and buckets' }}", valid: "{{ (openMode != 'network' || openBind != '') && (!access.needed || ((lPublic || ((access.registries.length < 1 || lp0 != '') && (access.registries.length < 2 || lp1 != '') && (access.registries.length < 3 || lp2 != ''))) && (access.apis.length == 0 || bMode == 'aws' || bMode == 'local' || (bMode == 'existing' && (!includes(access.apis, 's3') || bS3 != '') && (!includes(access.apis, 'sqs') || bSqs != '')) || (bMode == 'endpoint' && accessKey != '' && secretKey != '' && (!includes(access.apis, 's3') || s3Endpoint != '') && (!includes(access.apis, 'sqs') || sqsEndpoint != ''))))) }}" }
                       children:
