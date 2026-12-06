@@ -295,6 +295,24 @@ nothing runs yet. A hook cannot give `--from`, so scripts that read `from.` sour
 hooks. The run shows in both `ikit hook history` (step `script:<name>`) and `ikit script history`
 (with the hook's name).
 
+### Built into ikit
+
+Some scripts ship inside the `ikit` program (`crates/ikit-app/seeds/`), so they don't depend
+on an org: deleting an org or a script loses nothing. Every org gets them when it creates a
+workload and before each apply, and those that say `attach:` are hooked onto the workloads
+that need them.
+
+| Script | Attached to | Does |
+|---|---|---|
+| `create-service-dbs` | workloads with postgres and an app that declares `DB_NAME`, `DB_USER`, `DB_PASSWORD` (added when a service first gets its own database) | a role and database per app service |
+| `seed-app` | workloads running authrs and launchpad (`post-apply`) | registers the backends with launchpad (`/proxy/<slug>/`), seeds authrs tenants `builder` and TENANT with the first login's admin, and the core tenant (`core`, or `service-kit`) |
+| `workflow-engine-registry` | workloads running workflow-engine and authrs (`post-apply`) | workflow-engine's `service_registry` rows |
+| `seed-platform-gw` | not attached: `ikit hook add gw-seed --script seed-platform-gw` on the platform workload | platform-gw's services and the apps' API key |
+
+An org's copy that matches an earlier built-in version is replaced by the current one; a copy
+someone edited is left alone. To change one for everybody, edit it in `seeds/` and rebuild.
+`deploy/regere/scripts/` links to the same files.
+
 ### Attaching itself
 
 A script can say which workloads need it, and ikit adds the hook for you:

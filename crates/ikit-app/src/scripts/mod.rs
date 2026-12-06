@@ -1325,7 +1325,18 @@ echo "creating in $PGCONTAINER"
         .await;
         assert_eq!(edited.status, ImportStatus::Updated);
         assert_ne!(edited.script.checksum, first.script.checksum);
-        assert_eq!(app.script_list().await.unwrap().len(), 1);
+        let names: Vec<String> = app
+            .script_list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(
+            names.iter().filter(|n| *n == "create-db").count(),
+            1,
+            "{names:?}"
+        );
 
         // No header: flags supply what it needs.
         let path = dir.path().join("plain.sh");

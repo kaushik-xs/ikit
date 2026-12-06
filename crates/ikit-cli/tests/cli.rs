@@ -358,11 +358,14 @@ fn scripts_round_trip_and_run_locally() {
     assert!(!ikit.run(&["script", "rm", "ping", "-y"]).status.success());
     ikit.ok(&["hook", "rm", "greet", "-y"]);
     ikit.ok(&["script", "rm", "ping", "-y"]);
+    // Only ikit's built-in scripts are left.
     assert!(
-        ikit.json(&["script", "list"])
+        !ikit
+            .json(&["script", "list"])
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .any(|s| s["name"] == "ping")
     );
 }
 

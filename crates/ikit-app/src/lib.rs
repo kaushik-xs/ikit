@@ -11,6 +11,7 @@ mod age_store;
 mod auto_hooks;
 mod aws_shared;
 mod backup;
+mod builtin_scripts;
 mod catalog;
 mod context;
 mod creds;

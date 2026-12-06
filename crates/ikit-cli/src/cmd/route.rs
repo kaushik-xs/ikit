@@ -369,7 +369,8 @@ pub async fn expose(
         }
         return Ok(());
     }
-    let (route, check) = app.expose(&wl, service, domain, port, path, keep_prefix)
+    let (route, check) = app
+        .expose(&wl, service, domain, port, path, keep_prefix)
         .await?;
     if ctx.output == Output::Json {
         return print_json(&serde_json::json!({ "route": route, "check": check }));

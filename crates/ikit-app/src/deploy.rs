@@ -663,6 +663,9 @@ impl App {
         if self.ensure_service_dbs_script(false).await? {
             tracing::info!("updated script create-service-dbs to ikit's current version");
         }
+        for name in self.ensure_builtin_scripts().await? {
+            tracing::info!("added ikit's built-in script {name}");
+        }
         self.sync_auto_hooks(workload).await?;
         for made in self.fill_missing_generated(workload).await? {
             tracing::info!("generated {made}");

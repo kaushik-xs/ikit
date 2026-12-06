@@ -126,6 +126,7 @@ impl App {
         }
         self.write_spec(&workload.name).await?;
         self.set_current_workload(Some(&workload.name))?;
+        self.ensure_builtin_scripts().await?;
         Ok(workload)
     }
 
