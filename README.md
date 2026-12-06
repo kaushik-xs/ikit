@@ -429,6 +429,9 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   ports browsers use" on the console's service page): `ikit open` publishes it, and other
   services' `public_url` references point at it once it is.
 - `shm_size` in a version's spec sets the container's `/dev/shm`.
+- A saved stack belongs to the org (`orgs/<org>/stacks/<name>/`, synced with its remote
+  state): everyone in the org sees it in `ikit stack list` and the console's Launch a stack,
+  and launches it by name, `ikit up <name>`. `--dir` writes a folder elsewhere instead.
 - Saving a workload as a stack (`ikit wl save-stack`) turns what a person supplies into the
   stack's questions instead of copying this env's values: every var that is required without a
   default, or carries `ask:` or `ask_key:` (`from:` and generated ones excepted), and one

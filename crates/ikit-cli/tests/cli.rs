@@ -239,6 +239,53 @@ fn outdated_exits_2_and_lists_services() {
 }
 
 #[test]
+fn saved_stacks_live_in_the_org_and_launch_by_name() {
+    let ikit = Ikit::new("stk");
+    ikit.ok(&["target", "attach", "vm", "laptop", "--local"]);
+    ikit.ok(&["wl", "create", "--env", "dev", "--target", "laptop"]);
+    ikit.ok(&["sg", "add", "data", "--services", "redis@7"]);
+    let wl = ikit.wl();
+    ikit.ok(&[
+        "--wl",
+        &wl,
+        "wl",
+        "save-stack",
+        "shop-1",
+        "--description",
+        "Shop",
+    ]);
+    let stacks = ikit.json(&["stack", "list"]);
+    assert_eq!(stacks[0]["name"], "shop-1");
+    assert_eq!(stacks[0]["description"], "Shop");
+    assert!(
+        stacks[0]["services"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("redis@7")
+    );
+    assert!(
+        !ikit
+            .run(&["--wl", &wl, "wl", "save-stack", "shop-1"])
+            .status
+            .success(),
+        "no overwrite without --replace"
+    );
+    // By name, from any folder: the org's stack.
+    let plan = ikit.json(&[
+        "up",
+        "shop-1",
+        "--env",
+        "qa",
+        "--set",
+        "target.data=laptop",
+        "--dry-run",
+    ]);
+    assert!(plan["plan"].is_object(), "{plan}");
+    ikit.ok(&["stack", "rm", "shop-1", "--yes"]);
+    assert_eq!(ikit.json(&["stack", "list"]), serde_json::json!([]));
+}
+
+#[test]
 fn orgs_are_isolated() {
     let a = Ikit::new("a");
     a.ok(&["target", "attach", "vm", "laptop", "--local"]);

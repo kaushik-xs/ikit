@@ -998,7 +998,14 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
     let refuse_all = org_config(&org).await["ports"]["refuse_all_interfaces"]
         .as_array()
         .map_or(show["env"] == "prod", |envs| envs.contains(&show["env"]));
+    // The org's stack saved from this workload, if any: the header offers to update it.
+    let saved_as = arr(&json_or(&["--org", &org, "stack", "list"], json!([])).await)
+        .iter()
+        .find(|s| s["saved_from"] == name)
+        .map(|s| st(&s["name"]))
+        .unwrap_or_default();
     Ok(json!({
+        "savedAs": saved_as,
         "ports": ports,
         "exposed": exposed,
         "security": security,

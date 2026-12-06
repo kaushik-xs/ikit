@@ -26,7 +26,7 @@ finish; a second Ctrl-C stops at once.
 | `IKIT_BIN` | `ikit` | The ikit binary |
 | `IKIT_HOME` | ikit's default (`~/.ikit`) | Passed to every ikit call: point it at a throwaway home to try things |
 | `IKIT_DEPLOY_DIR` | `deploy/regere` here or in a folder above | Where Launch and Import find `registry.yaml` and `scripts/` |
-| `IKIT_STACKS_DIR` | the folder that holds `IKIT_DEPLOY_DIR` (`deploy/`) | Where Launch a stack finds its stacks: each folder with a `recipe.yaml` |
+| `IKIT_STACKS_DIR` | the folder that holds `IKIT_DEPLOY_DIR` (`deploy/`) | Where Launch a stack finds its predefined stacks: each folder with a `recipe.yaml`. Stacks saved from a workload live in the org instead |
 | `IKIT_CONSOLE_JOBS` | `~/.ikit-console/jobs.json` | Job history (the last 200; owner-only) |
 | `IKIT_CONSOLE_UI` | built in | Read the screens from this folder instead (e.g. `crates/ikit-console/ui`) and see edits on reload |
 | `IKIT_CONSOLE_TOKEN` | kept in `~/.ikit-console/token` | The sign-in token (16+ characters); made on first start |

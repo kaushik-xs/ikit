@@ -83,7 +83,8 @@ pub enum WorkloadCmd {
     SaveStack {
         /// The stack's name (a slug, e.g. orders-1-4).
         name: String,
-        /// Folder to write [default: ./<name>].
+        /// Folder to write [default: the org's stacks, so `ikit up <name>` finds it and
+        /// teammates get it with the org].
         #[arg(long)]
         dir: Option<std::path::PathBuf>,
         #[arg(long, default_value = "")]
@@ -316,7 +317,10 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
                 };
                 stack.edit_ask(scope.0, None, Some(scope.1))?;
             }
-            let dir = dir.clone().unwrap_or_else(|| (&name).into());
+            let dir = match dir {
+                Some(d) => d,
+                None => app.stack_dir(&name)?,
+            };
             let files = stack.files()?;
             if !dry_run {
                 stack.write(&dir, replace)?;
@@ -347,11 +351,16 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
                 warn(format!("not in the stack: {s}"));
             }
             let verb = if dry_run { "Would write" } else { "Wrote" };
+            // Saved in the org, `ikit up` finds it by name.
+            let launch = if dir == app.stack_dir(&name)? {
+                name.clone()
+            } else {
+                dir.display().to_string()
+            };
             println!(
-                "{verb} {} ({} files). Deploy it with `ikit up {}`.",
+                "{verb} {} ({} files). Deploy it with `ikit up {launch}`.",
                 dir.display(),
                 files.len(),
-                dir.display()
             );
         }
         WorkloadCmd::Links { name } => {

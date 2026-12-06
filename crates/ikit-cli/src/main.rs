@@ -166,6 +166,9 @@ enum Command {
     /// Manage blob storage (S3/MinIO, Azure, GCS, local) for backups.
     #[command(subcommand)]
     Storage(cmd::storage::StorageCmd),
+    /// The stacks saved in the org: workloads written down to launch again (`ikit up <name>`).
+    #[command(subcommand)]
+    Stack(cmd::stack::StackCmd),
     /// Back up and restore database services.
     #[command(subcommand)]
     Backup(cmd::backup::BackupCmd),
@@ -455,6 +458,7 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
         Command::Hook(c) => cmd::hook::run(ctx, c).await,
         Command::Script(c) => cmd::script::run(ctx, c).await,
         Command::Storage(c) => cmd::storage::run(ctx, c).await,
+        Command::Stack(c) => cmd::stack::run(ctx, c).await,
         Command::Backup(c) => cmd::backup::run(ctx, c).await,
         Command::Cred(c) => cmd::cred::run(ctx, c).await,
         Command::Mcp(c) => cmd::mcp::run(ctx, c).await,

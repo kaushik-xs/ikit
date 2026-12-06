@@ -57,6 +57,56 @@ fn is_synced_dir_file(name: &str) -> bool {
         .any(|(d, ext)| *d == dir && file.strip_suffix(ext).is_some_and(ikit_core::is_slug))
 }
 
+/// Whether `name` is a file of a saved stack: `stacks/<slug>/recipe.yaml`, `registry.yaml`
+/// or `scripts/<slug>.<sh|py|sql>`, as `ikit wl save-stack` writes them.
+fn is_stack_file(name: &str) -> bool {
+    let mut parts = name.split('/');
+    if parts.next() != Some("stacks") || !parts.next().is_some_and(ikit_core::is_slug) {
+        return false;
+    }
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some("recipe.yaml" | "registry.yaml"), None, None) => true,
+        (Some("scripts"), Some(file), None) => file
+            .rsplit_once('.')
+            .is_some_and(|(n, ext)| ikit_core::is_slug(n) && matches!(ext, "sh" | "py" | "sql")),
+        _ => false,
+    }
+}
+
+/// Whether a bundle may hold `name`.
+fn is_synced(name: &str) -> bool {
+    name == STATE_DB
+        || SYNCED_FILES.contains(&name)
+        || is_synced_dir_file(name)
+        || is_stack_file(name)
+}
+
+/// The saved stacks' files present locally, as `stacks/<slug>/...`, sorted.
+fn stack_files(org: &OrgPaths) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    let Ok(stacks) = std::fs::read_dir(org.stacks_dir()) else {
+        return Ok(names);
+    };
+    for stack in stacks {
+        let stack = stack?;
+        let id = stack.file_name().to_string_lossy().into_owned();
+        for file in ["recipe.yaml", "registry.yaml"] {
+            names.push(format!("stacks/{id}/{file}"));
+        }
+        if let Ok(scripts) = std::fs::read_dir(stack.path().join("scripts")) {
+            for f in scripts {
+                names.push(format!(
+                    "stacks/{id}/scripts/{}",
+                    f?.file_name().to_string_lossy()
+                ));
+            }
+        }
+    }
+    names.retain(|n| is_stack_file(n) && org.dir.join(n).is_file());
+    names.sort();
+    Ok(names)
+}
+
 /// The synced folders' files present locally, as `dir/file`, sorted.
 fn synced_dir_files(org: &OrgPaths) -> Result<Vec<String>> {
     let mut names = Vec::new();
@@ -591,7 +641,7 @@ async fn bundle(org: &OrgPaths, pin_cookie: bool) -> Result<Vec<u8>> {
             add(name, &std::fs::read(&path)?)?;
         }
     }
-    for name in synced_dir_files(org)? {
+    for name in synced_dir_files(org)?.into_iter().chain(stack_files(org)?) {
         add(&name, &std::fs::read(org.dir.join(&name))?)?;
     }
     Ok(tar.into_inner()?)
@@ -633,8 +683,7 @@ fn extract_bundle(org: &OrgPaths, compressed: &[u8]) -> Result<()> {
     for entry in archive.entries()? {
         let mut entry = entry?;
         let name = entry.path()?.to_string_lossy().into_owned();
-        if name != STATE_DB && !SYNCED_FILES.contains(&name.as_str()) && !is_synced_dir_file(&name)
-        {
+        if !is_synced(&name) {
             return Err(AppError::Invalid(format!(
                 "remote snapshot holds an unexpected file `{name}`; nothing was changed"
             )));
@@ -672,12 +721,35 @@ fn extract_bundle(org: &OrgPaths, compressed: &[u8]) -> Result<()> {
             std::fs::remove_file(org.dir.join(&name))?;
         }
     }
-    for name in found.iter().filter(|n| is_synced_dir_file(n)) {
+    for name in stack_files(org)? {
+        if !found.contains(&name) {
+            std::fs::remove_file(org.dir.join(&name))?;
+        }
+    }
+    for name in found
+        .iter()
+        .filter(|n| is_synced_dir_file(n) || is_stack_file(n))
+    {
         let target = org.dir.join(name);
         std::fs::create_dir_all(target.parent().expect("dir/file"))?;
         std::fs::rename(tmp.path().join(name), target)?;
     }
+    remove_empty_stacks(org);
     Ok(())
+}
+
+/// Removes the folders of stacks whose files are all gone (a stack deleted elsewhere).
+fn remove_empty_stacks(org: &OrgPaths) {
+    for stack in std::fs::read_dir(org.stacks_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        // remove_dir only removes empty folders: a stack with files, or anything else
+        // someone put there, stays.
+        let _ = std::fs::remove_dir(stack.path().join("scripts"));
+        let _ = std::fs::remove_dir(stack.path());
+    }
 }
 
 /// Applies this build's migrations to the cache. Returns whether any ran.

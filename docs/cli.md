@@ -725,7 +725,7 @@ Promote: move the selected workload's services (or --wl's) to the versions `--fr
 Save the selected workload as a stack: a folder `ikit up` deploys again, anywhere, on the same versions. Every service is pinned (`core@1.4.2`); the folder holds the recipe, those registry versions and the scripts its hooks run. Required secrets become questions; optional values stay with each environment
 
 - `<NAME>` The stack's name (a slug, e.g. orders-1-4)
-- `--dir` Folder to write [default: ./<name>]
+- `--dir` Folder to write [default: the org's stacks, so `ikit up <name>` finds it and teammates get it with the org]
 - `--description`
 - `--with-links` Also the workloads it links to (e.g. its platform workload), deployed first
 - `--replace` Replace a stack already in the folder
@@ -851,6 +851,28 @@ List objects under the storage's prefix
 ### `ikit storage rm`
 
 Remove a storage from ikit (refused while backups are catalogued in it)
+
+- `<NAME>`
+- `-y`, `--yes`
+
+## `ikit stack`
+
+The stacks saved in the org: workloads written down to launch again (`ikit up <name>`)
+
+### `ikit stack list`
+
+List the stacks saved in the org (`ikit wl save-stack`). Launch one with `ikit up <name>`
+
+### `ikit stack import`
+
+Copy a stack folder (saved with `--dir`, or before stacks lived in the org) into the org's stacks, under its recipe's name
+
+- `<DIR>`
+- `--replace` Replace a stack of that name the org already has
+
+### `ikit stack rm`
+
+Delete a stack saved in the org. Workloads launched from it are not touched
 
 - `<NAME>`
 - `-y`, `--yes`
@@ -1663,7 +1685,7 @@ Remove what `env new` made: both workloads with their data, buckets and queues. 
 
 Bring a whole env up from a recipe: asks for the domains and secrets once, works out the rest, shows what it would do, then sets up and deploys it. Run it again to repair or change the env
 
-- `<RECIPE>` A recipe file, or a folder with a recipe.yaml (default: the last one used in the org)
+- `<RECIPE>` A recipe file, a folder with a recipe.yaml, or the name of a stack saved in the org (`ikit stack list`) (default: the last one used in the org)
 - `--env` Env to bring up (default: the org's only one, else asked)
 - `--set` Answer a question up front, or change an earlier answer: ui_domain=..., tenant=..., target.<role>=<target>. Secrets come from a prompt or IKIT_SECRET_<NAME>
 - `--workload` Use this workload for a role, when ikit cannot tell which it is

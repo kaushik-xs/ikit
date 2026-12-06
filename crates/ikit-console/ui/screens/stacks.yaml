@@ -1,40 +1,120 @@
-# Launch a stack: the predefined stacks, one tile each (src/stacks.rs index).
-# A stack is a folder with a recipe.yaml in the stacks folder (`dir`); regere has its own
-# guided page (/new), the others a form built from their recipe (/stacks/<id>).
-# Data: org, dir, stacks [{ id, name, description, roles, sub, guided, href }].
+# Stacks (src/stacks.rs index): the org's saved stacks first (`ikit stack list`: launch,
+# view, update from the workload they were saved from, delete), then the predefined ones,
+# the folders with a recipe.yaml in the stacks folder (`dir`); regere has its own guided
+# page (/new), the others a form built from their recipe (/stacks/<id>).
+# Data: org, dir, saved and predefined [{ id, name, description, roles, sub, guided, saved,
+# savedFrom, href (launch), view, update (empty when it can't be) }].
 version: 1
+state:
+  delId: ""
+  resp: null
+fragments:
+  # A stack's tile; `s` is the stack.
+  tile:
+    type: element
+    attrs: { class: k-tile }
+    style: { position: relative }
+    children:
+      - type: element
+        style: { display: flex, align-items: baseline, gap: 8, padding-right: "{{ s.saved ? '32px' : '0' }}" }
+        children:
+          - type: element
+            props: { tag: a }
+            attrs: { href: "{{ s.saved ? s.view : s.href }}" }
+            style: { color: inherit, text-decoration: none }
+            children: [ { type: text, props: { value: "{{ s.name }}", tag: b } } ]
+          - { type: text, props: { value: "{{ s.guided ? 'Guided' : s.roles }}", tag: small }, style: { margin-left: "{{ s.saved ? '0' : 'auto' }}", color: $color.muted } }
+      - { type: text, props: { value: "{{ s.description }}", tag: small } }
+      - { type: text, props: { value: "{{ s.sub + (s.savedFrom != '' ? ' · saved from ' + s.savedFrom : '') }}", tag: small }, style: { color: $color.muted } }
+      - type: if
+        props: { when: "{{ s.saved }}" }
+        children:
+          - type: element
+            style: { display: flex, gap: 8, margin-top: 6 }
+            children:
+              - { type: ui-button, props: { label: Launch, size: sm, href: "{{ s.href }}" } }
+              - { type: ui-button, props: { label: View, size: sm, variant: outline, href: "{{ s.view }}" } }
+          - type: element
+            style: { position: absolute, top: 8, right: 8 }
+            children:
+              - type: ui-dropdown-menu
+                props: { trigger: "⋯", triggerSize: sm, align: end }
+                attrs: { aria-label: "{{ 'More for ' + s.name }}" }
+                children:
+                  - { type: ui-menu-item, props: { label: Launch…, href: "{{ s.href }}" } }
+                  - { type: ui-menu-item, props: { label: View, href: "{{ s.view }}" } }
+                  - type: if
+                    props: { when: "{{ s.update != '' }}" }
+                    children:
+                      - { type: ui-menu-item, props: { label: "{{ 'Update from ' + s.savedFrom }}", href: "{{ s.update }}" } }
+                  - { type: ui-menu-separator }
+                  - type: ui-menu-item
+                    props: { label: Delete…, variant: destructive }
+                    attrs: { command: show-modal, commandfor: delete-dialog }
+                    on: { click: { action: set_state, key: delId, value: "{{ s.id }}" } }
 root:
   type: stack
   props: { gap: 20 }
   children:
-    - { type: ui-breadcrumb, props: { items: [ { label: Workloads, href: /workloads }, { label: Launch a stack } ] } }
+    - { type: ui-breadcrumb, props: { items: [ { label: Stacks } ] } }
     - type: element
       style: { display: flex, gap: 12, align-items: flex-start, flex-wrap: wrap }
       children:
-        - { type: element, style: { flex: 1, min-width: 280 }, children: [ { type: include, props: { name: head-text, with: { title: Launch a stack, text: "A whole environment from a predefined stack: its workloads, services, hooks and domains, set up and deployed in one job. The same as ikit up <stack> in a terminal." } } } ] }
+        - { type: element, style: { flex: 1, min-width: 280 }, children: [ { type: include, props: { name: head-text, with: { title: Stacks, text: "{{ 'Workloads written down with every service pinned, to launch again in any environment. Saved stacks belong to the org: everyone in ' + org + ' sees them.' }}" } } } ] }
         - { type: ui-button, props: { label: Save a workload as a stack, variant: outline, href: "{{ '/stacks/save?org=' + org }}" } }
+
+    - type: stack
+      props: { gap: 4 }
+      children:
+        - type: element
+          style: { display: flex, gap: 8, align-items: center }
+          children:
+            - { type: text, props: { value: "{{ 'Saved in ' + org }}", tag: b }, style: { font-size: 15 } }
+            - { type: ui-badge, props: { text: "{{ '' + saved.length }}", variant: outline } }
+        - { type: text, props: { value: "Saved from a workload. Launch one, look inside, or delete it.", tag: small }, style: { color: $color.muted } }
     - type: if
-      props: { when: "{{ !stacks || stacks.length == 0 }}" }
+      props: { when: "{{ saved.length == 0 }}" }
       children:
         - type: ui-card
           children:
-            - { type: ui-empty, props: { illustration: no-data, title: No stacks yet, description: "{{ 'Add a folder with a recipe.yaml to ' + dir + ', or set IKIT_STACKS_DIR.' }}" } }
+            - { type: ui-empty, props: { illustration: no-data, title: No saved stacks yet, description: "Save a workload as a stack, and it shows here for everyone in the org." } }
     - type: element
       style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fill, minmax(280px, 1fr))" }
       children:
         - type: list
-          props: { items: "{{ stacks }}", as: s }
+          props: { items: "{{ saved }}", as: s }
           style: { display: contents }
+          children: [ { type: include, props: { name: tile } } ]
+
+    - type: if
+      props: { when: "{{ predefined.length > 0 }}" }
+      children:
+        - type: stack
+          props: { gap: 4 }
           children:
             - type: element
-              props: { tag: a }
-              attrs: { href: "{{ s.href }}", class: k-tile }
+              style: { display: flex, gap: 8, align-items: center }
               children:
-                - type: element
-                  style: { display: flex, align-items: baseline, gap: 8 }
-                  children:
-                    - { type: text, props: { value: "{{ s.name }}", tag: b } }
-                    - { type: text, props: { value: "{{ s.guided ? 'Guided' : s.roles }}", tag: small }, style: { margin-left: auto, color: $color.muted } }
-                - { type: text, props: { value: "{{ s.description }}", tag: small } }
-                - { type: text, props: { value: "{{ s.sub }}", tag: small }, style: { color: $color.muted } }
-    - { type: text, props: { value: "{{ 'Stacks are the folders with a recipe.yaml in ' + dir + ' (IKIT_STACKS_DIR to change it). To add one, save a workload as a stack (its versions pinned), or copy a folder there and edit its recipe.yaml; see docs/cli.md, ikit up.' }}", tag: small }, style: { color: $color.muted } }
+                - { type: text, props: { value: Predefined, tag: b }, style: { font-size: 15 } }
+                - { type: ui-badge, props: { text: "{{ '' + predefined.length }}", variant: outline } }
+            - { type: text, props: { value: "{{ 'Folders with a recipe.yaml in ' + dir + ' (IKIT_STACKS_DIR to change it). Read-only here; see docs/cli.md, ikit up.' }}", tag: small }, style: { color: $color.muted } }
+        - type: element
+          style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fill, minmax(280px, 1fr))" }
+          children:
+            - type: list
+              props: { items: "{{ predefined }}", as: s }
+              style: { display: contents }
+              children: [ { type: include, props: { name: tile } } ]
+
+    - type: ui-dialog
+      props: { id: delete-dialog, title: "{{ 'Delete the stack ' + delId + '?' }}", description: "{{ 'It is removed for everyone in ' + org + '. Workloads already launched from it keep running and keep their versions. To have it again, save a workload as a stack.' }}" }
+      children:
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-dialog-close
+              props: { label: Delete stack, variant: destructive }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/stacks/delete, body: { org: "{{ org }}", stack: "{{ delId }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

@@ -631,3 +631,65 @@ async fn a_baseline_from_before_cookie_pinning_is_converted_not_reported_as_chan
     assert!(state.pinned);
     assert!(!local_changes(&org, &state).await.unwrap());
 }
+
+#[test]
+fn only_the_files_a_saved_stack_holds_travel() {
+    for ok in [
+        "stacks/shop-1/recipe.yaml",
+        "stacks/shop-1/registry.yaml",
+        "stacks/shop-1/scripts/seed-db.sql",
+    ] {
+        assert!(is_synced(ok), "{ok}");
+    }
+    for bad in [
+        "stacks/../config.yaml",
+        "stacks/Shop/recipe.yaml",
+        "stacks/shop-1/notes.txt",
+        "stacks/shop-1/scripts/run.exe",
+        "stacks/shop-1/scripts/a/b.sh",
+        "stacks/shop-1/recipe.yaml/x",
+    ] {
+        assert!(!is_synced(bad), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn saved_stacks_reach_another_home_and_their_removal_too() {
+    let remote = test_remote();
+    let (_a, alice) = seeded(&remote).await;
+    let (_b, bob) = second_home(&remote).await;
+    let stack = alice.org("acme").stacks_dir().join("shop-1");
+
+    let s = Session::begin_with(remote.clone(), alice.org("acme"), true, &opts("save"))
+        .await
+        .unwrap();
+    std::fs::create_dir_all(stack.join("scripts")).unwrap();
+    std::fs::write(stack.join("recipe.yaml"), "name: shop-1\n").unwrap();
+    std::fs::write(stack.join("scripts/seed.sh"), "echo hi\n").unwrap();
+    assert_eq!(
+        s.finish().await.unwrap(),
+        SyncOutcome::Pushed { generation: 2 }
+    );
+
+    let bobs = bob.org("acme").stacks_dir().join("shop-1");
+    let s = Session::begin_with(remote.clone(), bob.org("acme"), false, &opts("list"))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(bobs.join("recipe.yaml")).unwrap(),
+        "name: shop-1\n"
+    );
+    assert!(bobs.join("scripts/seed.sh").is_file());
+    s.finish().await.unwrap();
+
+    let s = Session::begin_with(remote.clone(), alice.org("acme"), true, &opts("rm"))
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&stack).unwrap();
+    s.finish().await.unwrap();
+    let s = Session::begin_with(remote.clone(), bob.org("acme"), false, &opts("list"))
+        .await
+        .unwrap();
+    assert!(!bobs.exists(), "a stack removed elsewhere is removed here");
+    s.finish().await.unwrap();
+}

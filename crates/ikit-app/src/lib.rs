@@ -75,6 +75,7 @@ pub use env_compare::{CompareCell, CompareColumn, CompareRow, EnvCompare};
 pub use env_history::RestorePlan;
 pub use exec::{Exec, ExecOutput, SystemExec};
 pub use expose::{DomainCheck, RouteHealth};
+pub use hardening::{HardeningReport, ServiceHardening, from_compose as hardening_from_compose};
 pub use hooks::{HookOutcome, HookPlan, HookRequest, NewHookRequest};
 pub use init::{InitReport, OrgInit, init};
 pub use links::WorkloadLinks;
@@ -109,7 +110,6 @@ pub use resources::{
     BackendChanges, IdentityAction, IdentityPlan, IdentityPolicies, NeedBackend, NewBackendRequest,
     PENDING_VALUE, Replaced, ResourceInfo, ResourcePlan, UNBOUND_VALUE, parse_address,
 };
-pub use hardening::{HardeningReport, ServiceHardening, from_compose as hardening_from_compose};
 pub use routes::{RouteList, RouteRequest};
 pub use scripts::{
     ImportStatus, InputPreview, ResolvedParam, ScriptAddReport, ScriptAddRequest, ScriptPreview,
@@ -119,7 +119,7 @@ pub use secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
 pub use services::{
     AddServicesReport, ServiceEdit, ServiceEdited, ServiceRequest, UnmetDependency,
 };
-pub use stack_save::SavedStack;
+pub use stack_save::{OrgStack, SavedStack};
 pub use storage::{NewStorageRequest, ObjectEntry};
 pub use targets::ZtSsh;
 pub use up::{UpAnswers, UpHost, UpQuestion, UpQuestionKind, UpRun, UpSaved, load_recipe};

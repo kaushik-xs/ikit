@@ -17,6 +17,7 @@ pub mod resource;
 pub mod route;
 pub mod script;
 pub mod service;
+pub mod stack;
 pub mod storage;
 pub mod target;
 pub mod up;

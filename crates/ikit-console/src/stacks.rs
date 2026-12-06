@@ -36,6 +36,9 @@ struct RecipeHead {
     name: String,
     #[serde(default)]
     description: String,
+    /// The workload it was saved from (`ikit wl save-stack`).
+    #[serde(default)]
+    saved_from: Option<String>,
     #[serde(default)]
     asks: Vec<AskHead>,
     #[serde(default)]
@@ -76,6 +79,8 @@ pub struct Stack {
     pub id: String,
     pub dir: PathBuf,
     recipe: RecipeHead,
+    /// Saved in the org (`ikit wl save-stack`), not one of the predefined folders.
+    pub saved: bool,
 }
 
 /// One form field, in slot order.
@@ -171,36 +176,58 @@ pub fn dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("deploy"))
 }
 
+/// The stack in folder `dir`, if it has a recipe the console can read.
+fn read(dir: PathBuf) -> Option<Stack> {
+    let id = dir.file_name()?.to_str()?.to_string();
+    let text = std::fs::read_to_string(dir.join("recipe.yaml")).ok()?;
+    match serde_yaml_ng::from_str::<RecipeHead>(&text) {
+        Ok(recipe) => Some(Stack {
+            id,
+            dir,
+            recipe,
+            saved: false,
+        }),
+        Err(e) => {
+            tracing::warn!("{}/recipe.yaml: {e}", dir.display());
+            None
+        }
+    }
+}
+
 /// Every stack in `dir`, by name. A folder whose recipe can't be read is left out.
 pub fn list_in(dir: &Path) -> Vec<Stack> {
     let mut out: Vec<Stack> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| {
-            let id = e.file_name().to_str()?.to_string();
-            let dir = e.path();
-            let text = std::fs::read_to_string(dir.join("recipe.yaml")).ok()?;
-            match serde_yaml_ng::from_str::<RecipeHead>(&text) {
-                Ok(recipe) => Some(Stack { id, dir, recipe }),
-                Err(e) => {
-                    tracing::warn!("{}/recipe.yaml: {e}", dir.display());
-                    None
-                }
-            }
-        })
+        .filter_map(|e| read(e.path()))
         .collect();
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
 
-pub fn list() -> Vec<Stack> {
-    list_in(&dir())
+/// The stacks saved in `org` (`ikit stack list`), then the predefined ones, by name. A
+/// saved stack hides a predefined one of the same name.
+pub async fn list(org: &str) -> Vec<Stack> {
+    let saved = json_or(&["--org", org, "stack", "list"], json!([])).await;
+    let mut out: Vec<Stack> = saved
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| read(PathBuf::from(s["dir"].as_str()?)))
+        .map(|s| Stack { saved: true, ..s })
+        .collect();
+    for s in list_in(&dir()) {
+        if !out.iter().any(|o| o.id == s.id) {
+            out.push(s);
+        }
+    }
+    out
 }
 
-/// A stack by its folder name; only names that `list` returns, so never a path.
-pub fn get(id: &str) -> Option<Stack> {
-    list().into_iter().find(|s| s.id == id)
+/// A stack by its name; only names that `list` returns, so never a path.
+pub async fn get(id: &str, org: &str) -> Option<Stack> {
+    list(org).await.into_iter().find(|s| s.id == id)
 }
 
 impl Stack {
@@ -227,6 +254,16 @@ impl Stack {
 
     fn has_routes(&self) -> bool {
         self.recipe.workloads.iter().any(|w| !w.routes.is_empty())
+    }
+
+    /// Save it again from the workload it was saved from (replacing it), if it says which.
+    fn update_href(&self, org: &str) -> String {
+        match (&self.recipe.saved_from, self.saved) {
+            (Some(wl), true) => {
+                format!("/stacks/save?org={org}&wl={wl}&name={}&replace=1", self.id)
+            }
+            _ => String::new(),
+        }
     }
 
     fn href(&self, org: &str) -> String {
@@ -420,43 +457,50 @@ impl Answers {
     }
 }
 
-/// The stacks page: one card per stack.
+/// The stacks page: the org's saved stacks, then the predefined ones; a tile each.
 pub async fn index(wanted: Option<&str>) -> Result<Json> {
     let org = current_org(wanted).await;
-    let stacks: Vec<Json> = list()
-        .iter()
-        .map(|s| {
-            let roles = s.roles();
-            json!({
-                "id": s.id,
-                "name": s.recipe.name,
-                "description": s.recipe.description,
-                "roles": roles.join(", "),
-                "sub": format!(
-                    "{} service{} · {} workload{}",
-                    s.services(),
-                    if s.services() == 1 { "" } else { "s" },
-                    roles.len(),
-                    if roles.len() == 1 { "" } else { "s" },
-                ),
-                "guided": s.guided(),
-                "href": s.href(&org),
-            })
+    let all = list(&org).await;
+    let tile = |s: &Stack| {
+        let roles = s.roles();
+        json!({
+            "id": s.id,
+            "name": s.recipe.name,
+            "description": s.recipe.description,
+            "roles": roles.join(", "),
+            "sub": format!(
+                "{} service{} · {} workload{}",
+                s.services(),
+                if s.services() == 1 { "" } else { "s" },
+                roles.len(),
+                if roles.len() == 1 { "" } else { "s" },
+            ),
+            "guided": s.guided(),
+            "saved": s.saved,
+            "savedFrom": s.recipe.saved_from.clone().unwrap_or_default(),
+            "href": s.href(&org),
+            "view": format!("/stacks/{}/view?org={org}", s.id),
+            "update": s.update_href(&org),
         })
-        .collect();
+    };
+    let saved: Vec<Json> = all.iter().filter(|s| s.saved).map(tile).collect();
+    let predefined: Vec<Json> = all.iter().filter(|s| !s.saved).map(tile).collect();
     Ok(json!({
         "org": org,
-        "stacks": stacks,
+        "saved": saved,
+        "predefined": predefined,
         "dir": dir().display().to_string(),
     }))
 }
 
 /// One stack's form.
 pub async fn page(id: &str, wanted: Option<&str>) -> Result<Json> {
-    let stack = get(id).ok_or_else(|| anyhow!("no stack `{id}` in {}", dir().display()))?;
+    let org = current_org(wanted).await;
+    let stack = get(id, &org)
+        .await
+        .ok_or_else(|| anyhow!("no stack `{id}` in {org} or {}", dir().display()))?;
     let orgs = json_or(&["org", "list"], json!([])).await;
     let list: Vec<Json> = orgs.as_array().cloned().unwrap_or_default();
-    let org = current_org(wanted).await;
     let (mut envs, mut targets) = (serde_json::Map::new(), serde_json::Map::new());
     for o in &list {
         let name = o["name"].as_str().unwrap_or_default().to_string();
@@ -636,6 +680,9 @@ pub async fn save_page(
     wanted: Option<&str>,
     wl: Option<&str>,
     links: Option<bool>,
+    // Update: the stack's name, and replace it.
+    name: Option<&str>,
+    replace: bool,
 ) -> Result<Json> {
     let org = current_org(wanted).await;
     let wls = json_or(&["--org", &org, "wl", "list"], json!([])).await;
@@ -655,10 +702,9 @@ pub async fn save_page(
         "wl": wl,
         "wlOptions": names.iter().map(|n| json!({ "value": n, "label": n })).collect::<Vec<_>>(),
         "dir": dir().display().to_string(),
-        "existingCsv": format!(",{},", list().iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(",")),
+        "existingCsv": format!(",{},", list(&org).await.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(",")),
         "crumbs": [
-            { "label": "Workloads", "href": "/workloads" },
-            { "label": "Launch a stack", "href": format!("/stacks?org={org}") },
+            { "label": "Stacks", "href": format!("/stacks?org={org}") },
             { "label": "Save as stack" },
         ],
     });
@@ -674,10 +720,14 @@ pub async fn save_page(
         .collect();
     let with_links = links.unwrap_or(!links_to.is_empty()) && !links_to.is_empty();
     // A name the folder can take: the workload's without its env, e.g. wl-acme-00001.
-    let name = wl
-        .split_once('-')
-        .map_or(wl.as_str(), |(_, rest)| rest)
-        .to_string();
+    let name = name
+        .filter(|n| ikit_core::is_slug(n))
+        .map(String::from)
+        .unwrap_or_else(|| {
+            wl.split_once('-')
+                .map_or(wl.as_str(), |(_, rest)| rest)
+                .to_string()
+        });
     let mut args = vec![
         "--org",
         org.as_str(),
@@ -728,6 +778,7 @@ pub async fn save_page(
         }
     }
     d["name"] = json!(name);
+    d["replaceDefault"] = json!(replace);
     d["linksTo"] = json!(links_to.join(", "));
     d["hasLinks"] = json!(!links_to.is_empty());
     d["withLinks"] = json!(with_links);
@@ -851,13 +902,6 @@ pub fn save_start(jobs: &crate::jobs::Jobs, key: u64, r: SaveRequest) -> Result<
     if r.description.len() > 200 || r.description.contains(['\n', '\r']) {
         bail!("keep the description to one short line");
     }
-    let target = dir().join(&r.name);
-    if target.join("recipe.yaml").exists() && !r.replace {
-        bail!(
-            "there's already a stack called {}: pick another name, or replace it",
-            r.name
-        );
-    }
     let asks = ask_args(&r.asks)?;
     let title = format!("Save {} as the stack {}", r.wl, r.name);
     let step = format!("ikit wl save-stack {}", r.name);
@@ -868,7 +912,8 @@ pub fn save_start(jobs: &crate::jobs::Jobs, key: u64, r: SaveRequest) -> Result<
         &[step.as_str()],
         move |ctx| async move {
             ctx.step(&format!("ikit wl save-stack {}", r.name));
-            let target = target.display().to_string();
+            // Into the org's stacks: `ikit wl save-stack` refuses a name taken there unless
+            // replacing, and the stack travels with the org.
             let mut args = vec![
                 "--org",
                 r.org.as_str(),
@@ -877,8 +922,6 @@ pub fn save_start(jobs: &crate::jobs::Jobs, key: u64, r: SaveRequest) -> Result<
                 "wl",
                 "save-stack",
                 r.name.as_str(),
-                "--dir",
-                target.as_str(),
             ];
             let description = format!("--description={}", r.description);
             if !r.description.is_empty() {
@@ -896,9 +939,112 @@ pub fn save_start(jobs: &crate::jobs::Jobs, key: u64, r: SaveRequest) -> Result<
             args.extend(asks.iter().map(String::as_str));
             ctx.ikit(&args).await?;
             ctx.fact("Stack", r.name.clone());
-            ctx.fact("Folder", target);
             ctx.link("Launch it", format!("/stacks/{}?org={}", r.name, r.org));
+            ctx.link(
+                "Open the stack",
+                format!("/stacks/{}/view?org={}", r.name, r.org),
+            );
             ctx.link("All stacks", format!("/stacks?org={}", r.org));
+            Ok(())
+        },
+    ))
+}
+
+/// One stack's page: what it deploys (every service at its pinned version), what it asks
+/// and its files, with Launch, Update from workload and Delete.
+pub async fn view_page(id: &str, wanted: Option<&str>) -> Result<Json> {
+    let org = current_org(wanted).await;
+    let stack = get(id, &org)
+        .await
+        .ok_or_else(|| anyhow!("no stack `{id}` in {org} or {}", dir().display()))?;
+    let mut rows = Vec::new();
+    for w in &stack.recipe.workloads {
+        for (group, services) in &w.groups {
+            for s in services {
+                let (service, version) = s.split_once('@').unwrap_or((s, "latest"));
+                rows.push(json!({
+                    "key": format!("{}/{service}", w.role),
+                    "role": w.role,
+                    "group": group,
+                    "service": service,
+                    "version": version,
+                }));
+            }
+        }
+    }
+    let questions: Vec<Json> = stack
+        .recipe
+        .asks
+        .iter()
+        .map(|a| json!({ "name": a.name, "kind": a.kind, "prompt": a.prompt }))
+        .collect();
+    // The files a saved stack holds (`ikit_app` syncs only these); a predefined folder may
+    // hold more, which this page doesn't list.
+    let mut files = vec!["recipe.yaml".to_string(), "registry.yaml".to_string()];
+    if let Ok(scripts) = std::fs::read_dir(stack.dir.join("scripts")) {
+        let mut names: Vec<String> = scripts
+            .flatten()
+            .map(|e| format!("scripts/{}", e.file_name().to_string_lossy()))
+            .collect();
+        names.sort();
+        files.extend(names);
+    }
+    let files: Vec<Json> = files
+        .into_iter()
+        .filter_map(|f| {
+            let text = std::fs::read_to_string(stack.dir.join(&f)).ok()?;
+            Some(json!({ "file": f, "text": text }))
+        })
+        .collect();
+    let roles = stack.roles().join(", ");
+    Ok(json!({
+        "org": org,
+        "stack": {
+            "id": stack.id,
+            "name": stack.recipe.name,
+            "description": stack.recipe.description,
+            "savedFrom": stack.recipe.saved_from.clone().unwrap_or_default(),
+            "saved": stack.saved,
+            "roles": roles,
+            "services": stack.services(),
+            "launch": stack.href(&org),
+            "update": stack.update_href(&org),
+        },
+        "rows": rows,
+        "questions": questions,
+        "files": files,
+        "crumbs": [
+            { "label": "Stacks", "href": format!("/stacks?org={org}") },
+            { "label": stack.recipe.name },
+        ],
+    }))
+}
+
+/// Starts the job that deletes the org's stack `id` (`ikit stack rm`); its id. Only a
+/// saved stack: the predefined folders aren't the console's to delete.
+pub async fn delete_start(
+    jobs: &crate::jobs::Jobs,
+    key: u64,
+    org: String,
+    id: String,
+) -> Result<u64> {
+    match get(&id, &org).await {
+        Some(s) if s.saved => {}
+        Some(_) => bail!("{id} is a predefined stack: delete its folder instead"),
+        None => bail!("no stack `{id}` in {org}"),
+    }
+    let title = format!("Delete the stack {id}");
+    Ok(jobs.start(
+        key,
+        &title,
+        "stack",
+        &["ikit stack rm"],
+        move |ctx| async move {
+            ctx.step("ikit stack rm");
+            ctx.ikit(&["--org", &org, "stack", "rm", &id, "--yes"])
+                .await?;
+            ctx.fact("Stack", id.clone());
+            ctx.link("Stacks", format!("/stacks?org={org}"));
             Ok(())
         },
     ))

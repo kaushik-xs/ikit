@@ -23,6 +23,9 @@ pub struct Recipe {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// The workload it was saved from (`ikit wl save-stack`), to save it again from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_from: Option<String>,
     /// A `registry.yaml` to merge into the org's registry, relative to the recipe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<String>,

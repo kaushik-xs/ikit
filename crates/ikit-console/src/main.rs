@@ -715,7 +715,7 @@ async fn stacks_page(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let d = stacks::index(q.get("org").map(String::as_str)).await;
-    page(&app, "stacks", "workloads", "Launch a stack", d).await
+    page(&app, "stacks", "stacks", "Stacks", d).await
 }
 
 async fn stack_page(
@@ -724,12 +724,34 @@ async fn stack_page(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let d = stacks::page(&id, q.get("org").map(String::as_str)).await;
-    page(&app, "stack", "workloads", "Launch a stack", d).await
+    page(&app, "stack", "stacks", "Launch a stack", d).await
+}
+
+/// One stack: what it deploys, asks and holds; Launch, Update and Delete.
+async fn stack_view_page(
+    State(app): State<Shared>,
+    AxPath(id): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let d = stacks::view_page(&id, q.get("org").map(String::as_str)).await;
+    page(&app, "stack-view", "stacks", "Stack", d).await
+}
+
+/// Deletes a stack saved in the org (`ikit stack rm`).
+async fn stack_delete(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, id) = (s(&b, "org"), s(&b, "stack"));
+    if !name_ok(&org) || !name_ok(&id) {
+        return bad("pick a stack");
+    }
+    match stacks::delete_start(&app.jobs, request_key(&("stack-delete", &b)), org, id).await {
+        Ok(id) => started(id),
+        Err(e) => bad(e),
+    }
 }
 
 /// A dry run of `ikit up` for the form's answers: what is missing, or what it would change.
 async fn stack_check(AxJson(a): AxJson<stacks::Answers>) -> Response {
-    let Some(stack) = stacks::get(&a.stack) else {
+    let Some(stack) = stacks::get(&a.stack, &a.org).await else {
         return bad(format!("no stack `{}`", a.stack));
     };
     (
@@ -939,9 +961,11 @@ async fn stack_save_page(
         q.get("org").map(String::as_str),
         q.get("wl").map(String::as_str),
         links,
+        q.get("name").map(String::as_str),
+        q.get("replace").is_some_and(|v| v == "1"),
     )
     .await;
-    page(&app, "stack-save", "workloads", "Save as stack", d).await
+    page(&app, "stack-save", "stacks", "Save as stack", d).await
 }
 
 async fn stack_save(State(app): State<Shared>, AxJson(r): AxJson<stacks::SaveRequest>) -> Response {
@@ -955,7 +979,7 @@ async fn stack_save(State(app): State<Shared>, AxJson(r): AxJson<stacks::SaveReq
 }
 
 async fn stack_launch(State(app): State<Shared>, AxJson(a): AxJson<stacks::Answers>) -> Response {
-    let Some(stack) = stacks::get(&a.stack) else {
+    let Some(stack) = stacks::get(&a.stack, &a.org).await else {
         return bad(format!("no stack `{}`", a.stack));
     };
     if !name_ok(&a.org) || !name_ok(&a.env) {
@@ -2875,6 +2899,11 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 ctx.ikit_env(&refs, &envs).await?;
             }
+            // Its services are all in: reuse the set elsewhere (qa, prod) as a stack.
+            ctx.link(
+                "Save as a stack…",
+                format!("/stacks/save?org={org}&wl={wl}"),
+            );
             if open {
                 ctx.step("Open");
                 let bind = format!("--bind={open_bind}");
@@ -4686,6 +4715,8 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/stacks/save", get(stack_save_page))
         .route("/api/stacks/save", post(stack_save))
         .route("/stacks/{id}", get(stack_page))
+        .route("/stacks/{id}/view", get(stack_view_page))
+        .route("/api/stacks/delete", post(stack_delete))
         .route("/api/stacks/check", post(stack_check))
         .route("/api/stacks/launch", post(stack_launch))
         .route("/connect/{wl}", get(connect_page))

@@ -1,6 +1,7 @@
 # One workload: summary header, then Summary, Services, Network, Secrets, Hooks, Activity and
 # Settings tabs.
-# Data: org, crumbs, wl { name, env, target, status, created, updated }, summary [{ label,
+# Data: org, crumbs, savedAs (the org's stack saved from it, else empty), wl { name, env, target,
+#       status, created, updated }, summary [{ label,
 #       value }], services, running, serviceCount, ports [{ id, service, address, container,
 #       scope }], secrets, hooks, routes, runs, activity (console jobs about it),
 #       storages { names, options } (where "back up first" can write), databases (how many
@@ -113,13 +114,13 @@ root:
                     - { type: ui-button, props: { label: "Open ↗", size: sm, href: "{{ open.main }}" }, attrs: { target: _blank, rel: noopener, title: "{{ open.main }}" } }
                 - { type: ui-button, props: { label: Plan, icon: list, variant: outline, size: sm, href: "/workloads/{{ wl.name }}/plan?org={{ org }}" } }
                 - { type: include, props: { name: act, with: { label: Status, icon: refresh, variant: outline, action: status } } }
+                - { type: ui-button, props: { label: "{{ savedAs != '' ? 'Update stack ' + savedAs : 'Save as stack' }}", variant: outline, size: sm, href: "{{ '/stacks/save?org=' + org + '&wl=' + wl.name + (savedAs != '' ? '&name=' + savedAs + '&replace=1' : '') }}" } }
                 - { type: include, props: { name: act, with: { label: Deploy, icon: "it:deploy", variant: default, action: apply } } }
                 - type: ui-dropdown-menu
                   props: { trigger: "⋯", triggerSize: sm, align: end }
                   children:
                     - { type: include, props: { name: menu-act, with: { label: Redeploy (force), action: redeploy } } }
                     - { type: include, props: { name: menu-act, with: { label: Run post-apply hooks, action: hooks } } }
-                    - { type: ui-menu-item, props: { label: Save as stack…, href: "{{ '/stacks/save?org=' + org + '&wl=' + wl.name }}" } }
                     - { type: ui-menu-item, props: { label: Promote into this…, href: "{{ '/environments/promote?org=' + org + '&to=' + wl.name }}" } }
                     - { type: ui-menu-separator }
                     - type: ui-menu-item

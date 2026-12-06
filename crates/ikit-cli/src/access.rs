@@ -17,6 +17,7 @@ use crate::cmd::resource::{BackendCmd, KeysCmd, ResourceCmd};
 use crate::cmd::route::RouteCmd;
 use crate::cmd::script::ScriptCmd;
 use crate::cmd::service::ServiceCmd;
+use crate::cmd::stack::StackCmd;
 use crate::cmd::storage::StorageCmd;
 use crate::cmd::target::TargetCmd;
 use crate::cmd::workload::WorkloadCmd;
@@ -148,9 +149,12 @@ impl Command {
                 | WorkloadCmd::Show { .. }
                 | WorkloadCmd::Runs { .. }
                 | WorkloadCmd::Use { .. }
-                | WorkloadCmd::Links { .. }
-                // Writes a folder, not the org.
-                | WorkloadCmd::SaveStack { .. } => Read,
+                | WorkloadCmd::Links { .. } => Read,
+                // Into a folder of your choosing, or only shown: the org is not changed.
+                WorkloadCmd::SaveStack { dir: Some(_), .. }
+                | WorkloadCmd::SaveStack { dry_run: true, .. } => Read,
+                // Into the org's stacks, which travel with its state.
+                WorkloadCmd::SaveStack { .. } => Write,
                 WorkloadCmd::Create { .. }
                 | WorkloadCmd::Promote { .. }
                 | WorkloadCmd::Rm { .. }
@@ -200,6 +204,11 @@ impl Command {
                 | StorageCmd::Test { .. }
                 | StorageCmd::Objects { .. } => Read,
                 StorageCmd::Add { .. } | StorageCmd::Rm { .. } => Write,
+            },
+            // Stacks travel with the org's state.
+            Command::Stack(c) => match c {
+                StackCmd::List => Read,
+                StackCmd::Import { .. } | StackCmd::Rm { .. } => Write,
             },
             Command::Backup(c) => match c {
                 BackupCmd::List { .. } | BackupCmd::Schedule { .. } => Read,

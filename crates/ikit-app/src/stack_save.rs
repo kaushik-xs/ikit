@@ -173,7 +173,136 @@ fn script_file(s: &Script) -> String {
     format!("scripts/{}.{}", s.name, s.interpreter.extension())
 }
 
+/// A stack saved in the org (`stacks/<name>/`), as `ikit stack list` shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct OrgStack {
+    pub name: String,
+    pub description: String,
+    /// The workload it was saved from, when the recipe says.
+    pub saved_from: Option<String>,
+    /// The folder `ikit up` takes.
+    pub dir: PathBuf,
+    pub roles: Vec<String>,
+    /// `service@version`s, every workload's.
+    pub services: Vec<String>,
+}
+
 impl App {
+    /// The folder of the org's stack `name` (which may not exist yet).
+    pub fn stack_dir(&self, name: &str) -> Result<PathBuf> {
+        if !ikit_core::is_slug(name) {
+            return Err(AppError::Invalid(format!(
+                "stack name `{name}`: use {}",
+                ikit_core::SLUG_RULE
+            )));
+        }
+        Ok(self.org().stacks_dir().join(name))
+    }
+
+    /// The stacks saved in the org, by name. A folder whose recipe can't be read is left
+    /// out (and logged).
+    pub fn stacks(&self) -> Result<Vec<OrgStack>> {
+        let mut out = Vec::new();
+        let Ok(entries) = std::fs::read_dir(self.org().stacks_dir()) else {
+            return Ok(out);
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let file = e.path().join("recipe.yaml");
+            if !ikit_core::is_slug(&name) || !file.is_file() {
+                continue;
+            }
+            let recipe = match std::fs::read_to_string(&file)
+                .map_err(|e| e.to_string())
+                .and_then(|t| Recipe::parse(&t).map_err(|e| e.to_string()))
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    tracing::warn!("{}: {err}", file.display());
+                    continue;
+                }
+            };
+            out.push(OrgStack {
+                name,
+                description: recipe.description.clone(),
+                saved_from: recipe.saved_from.clone(),
+                dir: e.path(),
+                roles: recipe.workloads.iter().map(|w| w.role.clone()).collect(),
+                services: recipe
+                    .workloads
+                    .iter()
+                    .flat_map(|w| w.groups.values().flatten().cloned())
+                    .collect(),
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    /// Copies the stack folder `src` (e.g. one saved with `--dir`) into the org's stacks,
+    /// under its recipe's name. Only what a saved stack holds is taken: `recipe.yaml`,
+    /// `registry.yaml` and `scripts/<name>.<sh|py|sql>`; a recipe that points anywhere else
+    /// is refused, as is a name the org already has unless `replace`.
+    pub fn import_stack(&self, src: &Path, replace: bool) -> Result<OrgStack> {
+        let bad = |m: String| AppError::Invalid(format!("{}: {m}", src.display()));
+        let text = std::fs::read_to_string(src.join("recipe.yaml"))
+            .map_err(|e| bad(format!("recipe.yaml: {e}")))?;
+        let recipe = Recipe::parse(&text).map_err(|e| bad(e.to_string()))?;
+        let dir = self.stack_dir(&recipe.name)?;
+        if dir.join("recipe.yaml").exists() && !replace {
+            return Err(AppError::Invalid(format!(
+                "the org already has a stack called {}; pass --replace to replace it",
+                recipe.name
+            )));
+        }
+        let mut files = vec!["recipe.yaml".to_owned()];
+        match recipe.registry.as_deref() {
+            None => {}
+            Some("registry.yaml") => files.push("registry.yaml".into()),
+            Some(other) => return Err(bad(format!("registry `{other}`: use registry.yaml"))),
+        }
+        for s in &recipe.scripts {
+            let ok = s
+                .strip_prefix("scripts/")
+                .and_then(|f| f.rsplit_once('.'))
+                .is_some_and(|(n, ext)| {
+                    ikit_core::is_slug(n) && matches!(ext, "sh" | "py" | "sql")
+                });
+            if !ok {
+                return Err(bad(format!("script `{s}`: use scripts/<name>.<sh|py|sql>")));
+            }
+            files.push(s.clone());
+        }
+        // Read everything first, so a missing file leaves the org as it was.
+        let bodies = files
+            .iter()
+            .map(|f| std::fs::read(src.join(f)).map_err(|e| bad(format!("{f}: {e}"))))
+            .collect::<Result<Vec<_>>>()?;
+        let io = |e: std::io::Error| AppError::Invalid(format!("{}: {e}", dir.display()));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(io)?;
+        }
+        for (f, body) in files.iter().zip(bodies) {
+            let path = dir.join(f);
+            std::fs::create_dir_all(path.parent().expect("in the stack folder")).map_err(io)?;
+            std::fs::write(path, body).map_err(io)?;
+        }
+        self.stacks()?
+            .into_iter()
+            .find(|s| s.name == recipe.name)
+            .ok_or_else(|| AppError::NotFound(format!("stack `{}`", recipe.name)))
+    }
+
+    /// Deletes the org's stack `name`. Workloads launched from it are not touched.
+    pub fn remove_stack(&self, name: &str) -> Result<()> {
+        let dir = self.stack_dir(name)?;
+        if !dir.join("recipe.yaml").is_file() {
+            return Err(AppError::NotFound(format!("stack `{name}`")));
+        }
+        std::fs::remove_dir_all(&dir)
+            .map_err(|e| AppError::Invalid(format!("{}: {e}", dir.display())))
+    }
+
     /// The stack `name` made from `workload` and, with `with_links`, the workloads it
     /// links to (deployed first).
     pub async fn stack_from_workload(
@@ -417,6 +546,7 @@ impl App {
             } else {
                 description.to_owned()
             },
+            saved_from: Some(workload.to_owned()),
             registry: Some("registry.yaml".into()),
             scripts: files.iter().map(|(f, _)| f.clone()).collect(),
             logins,
@@ -660,5 +790,35 @@ services:
                 .await
                 .is_err()
         );
+
+        // Saved in the org: listed, then removed.
+        assert!(app.stacks().unwrap().is_empty());
+        s.write(&app.stack_dir("demo").unwrap(), false).unwrap();
+        let listed = app.stacks().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "demo");
+        assert_eq!(listed[0].saved_from.as_deref(), Some(wl));
+        assert_eq!(listed[0].services, [format!("redis@{redis}")]);
+        assert!(app.stack_dir("../x").is_err());
+        app.remove_stack("demo").unwrap();
+        // A folder saved elsewhere comes in under its recipe's name, once.
+        let imported = app.import_stack(&out, false).unwrap();
+        assert_eq!(imported.name, "demo");
+        assert!(
+            app.import_stack(&out, false).is_err(),
+            "no overwrite by default"
+        );
+        assert!(app.import_stack(&out, true).is_ok());
+        app.remove_stack("demo").unwrap();
+        assert!(app.stacks().unwrap().is_empty());
+        let odd = dir.path().join("odd");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(
+            odd.join("recipe.yaml"),
+            "name: odd\nregistry: ../../secrets.yaml\nworkloads: []\n",
+        )
+        .unwrap();
+        assert!(app.import_stack(&odd, false).is_err(), "only registry.yaml");
+        assert!(app.remove_stack("demo").is_err());
     }
 }

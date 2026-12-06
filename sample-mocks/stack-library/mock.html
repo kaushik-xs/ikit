@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>ikit mock: stack library</title>
+<!-- Mockup only ("stacks you can reuse"): not wired to anything. Base tokens and classes are
+     the stack-questions mock's (console.css, signed-off vercel-style look); show a screen
+     with #stacks, #view, #delete, #created, #workload. -->
+<link rel="stylesheet" href="base.css">
+<style>
+.side a.new{position:relative}.side a .b{float:right;font-size:12px;color:var(--fg3)}
+.pill{font-size:11px;border-radius:999px;padding:1px 8px;background:var(--info-bg);color:var(--info);font-weight:500;margin-left:6px;vertical-align:1px}
+.headrow{display:flex;gap:12px;align-items:flex-start}.headrow .grow{flex:1}
+.ob{height:36px;border:1px solid var(--line2);border-radius:6px;padding:0 14px;display:inline-flex;align-items:center;gap:8px;font-weight:500;background:var(--bg)}
+.ob.p{background:var(--strong);color:var(--on);border-color:var(--strong)}.ob.d{color:#c62828;border-color:#f3c1c1}.ob.dd{background:#d32f2f;color:#fff;border-color:#d32f2f}
+.ob.sq{width:36px;padding:0;justify-content:center}
+h2{font-size:15px;font-weight:600;margin:24px 0 4px;display:flex;gap:8px;align-items:center}
+.h2d{color:var(--fg2);font-size:13px;margin:0 0 12px}
+.tiles{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+.tile{border:1px solid var(--line);border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:6px;position:relative;background:var(--bg)}
+.tile .t{display:flex;align-items:baseline;gap:8px}.tile .t b{font-size:15px}.tile small{font-size:12.5px}.mut{color:var(--fg2)}
+.tile .dots{position:absolute;right:10px;top:10px;width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--fg2)}
+.tile .dots.on{background:var(--bg3);color:var(--fg)}
+.tile .acts{display:flex;gap:8px;margin-top:6px}.tile .acts .ob{height:30px;font-size:13px;padding:0 10px}
+.menu{position:absolute;right:10px;top:42px;width:210px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);box-shadow:0 8px 24px rgba(0,0,0,.08);padding:4px;z-index:3}
+.menu div{padding:8px 10px;border-radius:6px}.menu div.h{background:var(--bg3)}.menu .sep{height:1px;padding:0;margin:4px 0;background:var(--line)}.menu .red{color:#c62828}
+.badge{font-size:12px;border-radius:999px;padding:2px 8px;background:var(--bg3);font-weight:500}
+.code{font-family:"Geist Mono",monospace;font-size:12.5px;background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:12px 14px;white-space:pre;line-height:19px;margin:0}
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;z-index:5}
+.dlg{width:460px;background:var(--bg);border-radius:12px;border:1px solid var(--line2);padding:22px 24px;box-shadow:0 20px 50px rgba(0,0,0,.2)}
+.dlg h3{margin:0 0 6px;font-size:17px}.dlg p{color:var(--fg2);margin:0 0 10px}
+.dlg .f{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+.okbox{border:1px solid #b7e4c4;background:var(--ok-bg);border-radius:8px;padding:12px 14px;display:flex;gap:10px}
+.callout{outline:2px dashed var(--info);outline-offset:3px;border-radius:8px}
+.ann{font-size:12px;color:var(--info);margin-top:8px}
+.tabs{display:flex;gap:4px;background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:3px;width:max-content}
+.tabs span{padding:5px 12px;border-radius:6px;color:var(--fg2)}.tabs span.on{background:var(--bg);color:var(--fg);font-weight:500;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+</style></head>
+<body>
+<div class="top"><div class="logo" style="width:200px"><b>ikit</b><small>Infrastructure console</small></div>
+<div class="org"><div class="av">A</div><div><div style="font-weight:500">alpha</div><div style="font-size:12px;color:var(--fg2)">2 orgs · switch</div></div></div></div>
+<div class="shell"><nav class="side">
+<a>Home</a><div class="h">Operate</div><a>Operations</a><a>Runbooks</a><a>Timeline</a><a>Alerts</a>
+<div class="h">Build</div><a>Environments</a><a id="nav-wl">Workloads <span class="b">2</span></a><a id="nav-st" class="new">Stacks <span class="b">4</span></a><a>Services</a><a>Targets <span class="b">1</span></a>
+<div class="h">Run</div><a>Activity</a><a>Backups</a><a>Scripts</a>
+<div class="h">Settings</div><a>Orgs</a><a>Manage</a><a>Access</a><a>Credentials</a></nav>
+<main>
+
+<!-- A: Stacks (new sidebar item): the org's saved stacks first, then the predefined ones -->
+<section class="screen" id="stacks">
+<div class="crumb"><b>Stacks</b></div>
+<div class="headrow"><div class="grow"><h1>Stacks</h1><p class="sub">Workloads written down with every service pinned, to launch again in any environment. Saved stacks belong to the org: everyone in alpha sees them.</p></div>
+<span class="ob" style="margin-top:12px">Save a workload as a stack</span></div>
+
+<h2>Saved in alpha <span class="count">2</span></h2><p class="h2d">Saved from a workload. Launch one, look inside, or delete it.</p>
+<div class="tiles">
+ <div class="tile"><div class="t"><b>shop-1</b><span class="mut" style="font-size:12px">platform</span></div>
+  <small>Shop data + proxy</small><small class="mut">3 services · 1 workload · saved from dev-wl-alpha-00001</small>
+  <div class="acts"><span class="ob p">Launch</span><span class="ob">View</span></div>
+  <div class="dots on">⋯</div>
+  <div class="menu"><div class="h">Launch…</div><div>View</div><div>Update from dev-wl-alpha-00001</div><div class="sep"></div><div class="red">Delete…</div></div></div>
+ <div class="tile"><div class="t"><b>orders-1-4</b><span class="mut" style="font-size:12px">platform, app</span></div>
+  <small>Orders API with its platform</small><small class="mut">9 services · 2 workloads · saved from dev-wl-alpha-00002</small>
+  <div class="acts"><span class="ob p">Launch</span><span class="ob">View</span></div><div class="dots">⋯</div></div>
+</div>
+
+<h2>Predefined <span class="count">2</span></h2><p class="h2d">Folders with a recipe.yaml in deploy/ (IKIT_STACKS_DIR). Read-only here.</p>
+<div class="tiles">
+ <div class="tile"><div class="t"><b>regere</b><span class="mut" style="margin-left:auto;font-size:12px">Guided</span></div><small>regere app and platform</small><small class="mut">19 services · 2 workloads</small></div>
+ <div class="tile"><div class="t"><b>regere-app</b><span class="mut" style="margin-left:auto;font-size:12px">app</span></div><small>regere app only, against an existing platform</small><small class="mut">9 services · 1 workload</small></div>
+</div>
+</section>
+
+<!-- B: one saved stack: what's in it, then Launch / Update / Delete -->
+<section class="screen" id="view">
+<div class="crumb">Stacks › <b>shop-1</b></div>
+<div class="headrow"><div class="grow"><h1>shop-1 <span class="badge" style="vertical-align:5px">Saved in alpha</span></h1><p class="sub">Shop data + proxy · saved from <u>dev-wl-alpha-00001</u> · 3 services, every one pinned</p></div>
+<div style="display:flex;gap:8px;margin-top:12px"><span class="ob">Update from workload</span><span class="ob d">Delete</span><span class="ob p">Launch</span></div></div>
+<div class="grid">
+ <div style="display:flex;flex-direction:column;gap:16px">
+ <div class="card"><div class="sec" style="padding-bottom:8px"><h3>Pinned versions <span class="count">3</span></h3><p class="d">What every launch deploys, exactly.</p></div>
+  <table><tr><th>Role</th><th>Group</th><th>Service</th><th>Pinned to</th></tr>
+  <tr><td>platform</td><td>platform</td><td>nginx</td><td><code>1.27.3</code></td></tr>
+  <tr><td>platform</td><td>data</td><td>postgres</td><td><code>18.4.0</code></td></tr>
+  <tr><td>platform</td><td>data</td><td>valkey</td><td><code>9.2.1</code></td></tr></table></div>
+ <div class="card"><div class="sec"><h3>Questions <span class="count">0</span></h3><p class="d" style="margin:0">Nothing to ask: ikit generates postgres's password in each environment.</p></div></div>
+ <div class="card"><div class="sec"><h3>Files</h3><p class="d"><span class="chip">recipe.yaml</span> <span class="chip">registry.yaml</span> · kept with the org, synced to its remote state</p>
+<pre class="code">name: shop-1
+description: Shop data + proxy
+registry: registry.yaml
+workloads:
+- role: platform
+  groups:
+    platform: [nginx@1.27.3]
+    data: [postgres@18.4.0, valkey@9.2.1]</pre></div></div>
+ </div>
+ <div class="card sum"><div class="sec"><h3 style="font-size:16px;margin-bottom:12px">Summary</h3><dl style="margin:0">
+  <dt>Saved in</dt><dd>alpha</dd><dt>Saved from</dt><dd>dev-wl-alpha-00001</dd><dt>Workloads</dt><dd>platform</dd><dt>Launched</dt><dd>qa-wl-alpha-00003 (qa)</dd><dt>Launch with</dt><dd><code>ikit up shop-1</code></dd></dl></div></div>
+</div>
+</section>
+
+<!-- C: Delete asks first -->
+<section class="screen" id="delete">
+<div class="crumb">Stacks › <b>shop-1</b></div>
+<h1>shop-1 <span class="badge" style="vertical-align:5px">Saved in alpha</span></h1><p class="sub">Shop data + proxy · saved from dev-wl-alpha-00001</p>
+<div class="card" style="height:420px"></div>
+<div class="ov"><div class="dlg"><h3>Delete the stack shop-1?</h3>
+<p>It's removed for everyone in alpha. Workloads already launched from it keep running and keep their versions.</p>
+<p style="font-size:13px">To have it again, save a workload as a stack.</p>
+<div class="f"><span class="ob">Cancel</span><span class="ob dd">Delete stack</span></div></div></div>
+</section>
+
+<!-- D: the last step of Create a workload: the job is done; save it as a stack from here -->
+<section class="screen" id="created">
+<div class="crumb">Workloads › <b>Create dev-wl-alpha-00002</b></div>
+<h1>Create dev-wl-alpha-00002</h1><p class="sub">dev · on laptop · 3 services</p>
+<div class="grid"><div class="card"><div class="sec">
+ <div class="okbox"><span class="ok">✓</span><div><b>Done</b><div class="mut">Every step finished.</div></div></div>
+ <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><span class="ob">Open the workload</span><span class="ob">Deploy</span>
+ <span class="ob p callout">Save as a stack…</span></div>
+ <div class="ann">New: saves this set of services, pinned, as a stack in alpha, to launch again in qa, stg or prod.</div></div></div>
+ <div class="card sum"><div class="sec"><h3 style="font-size:16px;margin-bottom:12px">Steps</h3><dl style="margin:0">
+ <dt>✓ Create the workload</dt><dd class="mut" style="font-weight:400">dev-wl-alpha-00002</dd><dt>✓ Add data services</dt><dd class="mut" style="font-weight:400">postgres, valkey</dd><dt>✓ Add platform services</dt><dd class="mut" style="font-weight:400">nginx</dd></dl></div></div></div>
+</section>
+
+<!-- E: the workload page: Save as stack next to Deploy (today it's inside ⋯) -->
+<section class="screen" id="workload">
+<div class="crumb">Workloads › alpha › <b>dev-wl-alpha-00001</b></div>
+<div class="card" style="margin-top:12px"><div class="sec" style="display:flex;align-items:center;gap:14px">
+ <div class="av" style="width:44px;height:44px;background:var(--bg3);color:var(--fg)">⚙</div>
+ <div style="flex:1"><div style="font-size:24px;font-weight:600;letter-spacing:-.02em">dev-wl-alpha-00001 <span class="badge" style="font-size:12px;vertical-align:4px">Draft</span></div><div class="mut" style="font-size:13px">dev · on laptop · org alpha · updated 16 min ago</div></div>
+ <span class="ob">Plan</span><span class="ob">Status</span><span class="ob callout">Save as stack</span><span class="ob p">Deploy</span><span class="ob sq">⋯</span></div></div>
+<div class="ann" style="text-align:right">Moved out of ⋯. If the workload is already saved as a stack, the button reads "Update stack shop-1".</div>
+<div class="tabs" style="margin-top:22px"><span class="on">Summary</span><span>Services</span><span>Network</span><span>Security</span><span>Secrets</span><span>Hooks</span><span>Activity</span><span>Settings</span></div>
+<div class="card" style="height:300px;margin-top:12px"></div>
+</section>
+
+</main></div>
+<script>
+const id = (location.hash || '#stacks').slice(1);
+document.getElementById(id).classList.add('show');
+document.getElementById(['created', 'workload'].includes(id) ? 'nav-wl' : 'nav-st').classList.add('on');
+</script>
+</body></html>

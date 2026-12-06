@@ -983,6 +983,39 @@ root:
         props:
           tag: a
         attrs:
+          href: /stacks
+          title: Stacks
+          data-tip: '{{ noOrg ? ''Stacks needs an org: create one first (Orgs, or + Create)'' : ''Stacks: workloads saved with their versions pinned, to launch again in any environment'' }}'
+          aria-current: '{{ nav == ''stacks'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''stacks'' ? ''on'' : noOrg ? ''off'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''rocket''] }}'
+        - type: text
+          props:
+            value: Stacks
+      - type: element
+        props:
+          tag: a
+        attrs:
           href: /registry
           title: Services
           data-tip: '{{ noOrg ? ''Services needs an org: create one first (Orgs, or + Create)'' : ''Services: the registry of what can run, with versions'' }}'

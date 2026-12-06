@@ -6,13 +6,14 @@
 # (suggested), hasLinks, linksTo, withLinks, rows [{ key, role, group, service, version }],
 # asks (prompts, comma joined), files [{ file, text }], skipped [text], moving (the
 # service@versions on :latest, comma joined), movingCount, error. Rows have `moving`.
+# replaceDefault (Update from workload: the stack's name, replacing it),
 # questions [{ name, kind, prompt, scope, uses, hint }] (first 24 editable: state qp*/qs*, seeded from ip*/is*), tooManyQuestions.
 version: 1
 state:
   sWl: "{{ wl }}"
   sName: "{{ name ? name : '' }}"
   sDesc: ""
-  replace: false
+  replace: "{{ replaceDefault == true }}"
   pinDigests: true
   links: "{{ withLinks == true }}"
   resp: null
@@ -204,7 +205,7 @@ root:
                   props: { when: "{{ files }}" }
                   children:
                     - type: ui-card
-                      props: { title: What gets written, description: "{{ 'A folder in ' + dir + ': the recipe, these registry versions (so another org has them) and the scripts its hooks run.' }}" }
+                      props: { title: What gets written, description: "{{ 'Saved in the org ' + org + ', so everyone in it can launch it: the recipe, these registry versions and the scripts its hooks run.' }}" }
                       children:
                         - type: stack
                           props: { gap: 12 }
@@ -220,7 +221,7 @@ root:
                   props: { gap: 14 }
                   children:
                     - type: ui-field
-                      props: { label: Stack name, description: "Lowercase letters, digits and dashes, e.g. orders-1-4. It becomes the folder name.", error: "{{ sName != '' && replace(existingCsv, ',' + lower(trim(sName)) + ',', '') != existingCsv && !replace ? 'There is a stack with this name: pick another, or replace it.' : '' }}" }
+                      props: { label: Stack name, description: "Lowercase letters, digits and dashes, e.g. orders-1-4. You launch it by this name.", error: "{{ sName != '' && replace(existingCsv, ',' + lower(trim(sName)) + ',', '') != existingCsv && !replace ? 'There is a stack with this name: pick another, or replace it.' : '' }}" }
                       children: [ { type: ui-input, props: { bind: sName, placeholder: orders-1-4 } } ]
                     - type: ui-field
                       props: { label: Description, description: Optional }
@@ -237,7 +238,7 @@ root:
                       children:
                         - { type: ui-description-item, props: { label: Services, value: "{{ rows ? rows.length : 0 }}" } }
                         - { type: ui-description-item, props: { label: Asked when launched, value: "{{ questions && questions.length > 0 ? questions.length + ' questions (see Questions)' : 'Nothing: everything it needs is known' }}" } }
-                        - { type: ui-description-item, props: { label: Folder, value: "{{ dir + '/' + (sName != '' ? lower(trim(sName)) : '<name>') }}" } }
+                        - { type: ui-description-item, props: { label: Launch with, value: "{{ 'ikit up ' + (sName != '' ? lower(trim(sName)) : '<name>') }}" } }
                     - type: ui-button
                       props: { label: Save as stack, disabled: "{{ trim(sName) == '' || !rows || rows.length == 0 }}" }
                       style: { width: 100% }
