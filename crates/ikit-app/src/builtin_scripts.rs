@@ -23,7 +23,7 @@ const BUILTIN: &[Builtin] = &[
         name: "seed-app",
         file: "seed-app.sh",
         body: include_str!("../seeds/seed-app.sh"),
-        old: &[],
+        old: &["243ad3ed93a82b07867cb6534b9fe024131455b8e4ad8e8cbcc60e542990f128"],
     },
     Builtin {
         name: "seed-platform-gw",
@@ -32,10 +32,16 @@ const BUILTIN: &[Builtin] = &[
         old: &[],
     },
     Builtin {
+        name: "vacuum-health",
+        file: "vacuum-health.sh",
+        body: include_str!("../seeds/vacuum-health.sh"),
+        old: &[],
+    },
+    Builtin {
         name: "workflow-engine-registry",
         file: "workflow-engine-registry.sql",
         body: include_str!("../seeds/workflow-engine-registry.sql"),
-        old: &[],
+        old: &["e56bcc43dce109db207f30e96c6473f1eba03c92c1a7a77c901dc5e8239ff949"],
     },
 ];
 

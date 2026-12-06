@@ -79,9 +79,16 @@ else row common-service "Common Service" "${COMMON_SERVICES_URL:-}" platform; fi
 row socket "Sockudo" "${SOCKUDO_URL:-}" platform
 
 echo "== launchpad: service registry"
-SEED_SERVICES="[
+out=$(SEED_SERVICES="[
 $rows
-]" dc exec -T -e SEED_SERVICES launchpad /app/seed
+]" dc exec -T -e SEED_SERVICES launchpad /app/seed 2>&1) || { echo "$out"; exit 1; }
+echo "$out"
+# Launchpad reads its registry at startup; its seed reloads it, but an older image doesn't
+# (yotta-infra's init.sh recreated the stack for that), so restart launchpad when it didn't.
+case $out in
+  *"registry reloaded"*) ;;
+  *) echo "== launchpad: restarting to load the registry"; dc restart launchpad ;;
+esac
 
 if [ -z "${ADMIN_EMAIL:-}" ] || [ -z "${ADMIN_PASSWORD:-}" ]; then
   echo "== authrs, core: skipped (no first login yet: set it on the workload's Summary tab, or authrs's SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD)"

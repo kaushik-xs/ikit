@@ -305,9 +305,10 @@ that need them.
 | Script | Attached to | Does |
 |---|---|---|
 | `create-service-dbs` | workloads with postgres and an app that declares `DB_NAME`, `DB_USER`, `DB_PASSWORD` (added when a service first gets its own database) | a role and database per app service |
-| `seed-app` | workloads running authrs and launchpad (`post-apply`) | registers the backends with launchpad (`/proxy/<slug>/`), seeds authrs tenants `builder` and TENANT with the first login's admin, and the core tenant (`core`, or `service-kit`) |
-| `workflow-engine-registry` | workloads running workflow-engine and authrs (`post-apply`) | workflow-engine's `service_registry` rows |
+| `seed-app` | workloads running authrs and launchpad (`post-apply`) | registers the backends with launchpad (`/proxy/<slug>/`), seeds authrs tenants `builder` and TENANT with the first login's admin, and the core tenant (`core`, or `service-kit`); restarts launchpad when its seed couldn't reload the registry |
+| `workflow-engine-registry` | workloads running workflow-engine and authrs (`post-apply`) | workflow-engine's `service_registry`: a row per backend the workload runs (authrs, workflow, core, decision-hub, load-optimizer, simulation, yard-recom, message-flow, common-service, socket) |
 | `seed-platform-gw` | not attached: `ikit hook add gw-seed --script seed-platform-gw` on the platform workload | platform-gw's services and the apps' API key |
+| `vacuum-health` | not attached: `ikit script run vacuum-health` when you want it | read-only vacuum and transaction-ID wraparound report for the workload's postgres, with a suggested `VACUUM` plan (`-- -p` prints only the plan); exits 1 on high risk, 2 when critical |
 
 An org's copy that matches an earlier built-in version is replaced by the current one; a copy
 someone edited is left alone. To change one for everybody, edit it in `seeds/` and rebuild.
