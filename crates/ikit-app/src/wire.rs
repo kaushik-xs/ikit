@@ -104,7 +104,7 @@ impl Providers {
                             || v.spec
                                 .env
                                 .iter()
-                                .any(|x| is_bucket(&x.name) || is_queue_url(&x.name))
+                                .any(|x| is_bucket(&x.name) || is_queue(&x.name))
                     })
                 })
                 .map(|e| e.service.name.clone())
@@ -251,8 +251,38 @@ fn is_bucket(n: &str) -> bool {
             .any(|s| n.ends_with(s))
 }
 
+/// A queue another kind of broker serves (RabbitMQ, Redis, Kafka, …), not an SQS queue.
+fn other_broker(n: &str) -> bool {
+    [
+        "AMQP", "RABBIT", "REDIS", "VALKEY", "KAFKA", "NATS", "CELERY", "BROKER", "BULL",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
+}
+
+/// An SQS queue's URL: `SQS_QUEUE_URL`, `*_SQS_URL`, and `QUEUE_URL`/`*_QUEUE_URL` unless the
+/// name says another broker serves it.
 fn is_queue_url(n: &str) -> bool {
-    n.contains("SQS") && n.ends_with("_URL")
+    (n.contains("SQS") && n.ends_with("_URL"))
+        || ((n == "QUEUE_URL" || n.ends_with("_QUEUE_URL")) && !other_broker(n))
+}
+
+/// An SQS queue's name: `QUEUE_NAME`, `*_QUEUE_NAME`, `SQS_QUEUE`.
+fn is_queue_name(n: &str) -> bool {
+    (n == "QUEUE_NAME"
+        || n.ends_with("_QUEUE_NAME")
+        || n == "SQS_QUEUE"
+        || n.ends_with("_SQS_QUEUE"))
+        && !other_broker(n)
+}
+
+fn is_queue(n: &str) -> bool {
+    is_queue_url(n) || is_queue_name(n)
+}
+
+/// A name that looks like a queue setting, for the hint when ikit doesn't recognise it.
+fn looks_like_queue(n: &str) -> bool {
+    (n.contains("QUEUE") || n.contains("SQS")) && !other_broker(n)
 }
 
 /// The resource field a storage value reads: `(field, from the queue)`.
@@ -261,6 +291,8 @@ fn storage_field(n: &str) -> Option<(&'static str, bool)> {
         Some(("name", false))
     } else if is_queue_url(n) {
         Some(("url", true))
+    } else if is_queue_name(n) {
+        Some(("name", true))
     } else if n.ends_with("ACCESS_KEY_ID") {
         Some(("access_key_id", false))
     } else if n.ends_with("SECRET_ACCESS_KEY") {
@@ -431,7 +463,7 @@ pub fn plan(
     let bucket =
         asked_names.iter().any(|n| is_bucket(n)) || spec.needs.iter().any(|n| n.name == "assets");
     let queue =
-        asked_names.iter().any(|n| is_queue_url(n)) || spec.needs.iter().any(|n| n.name == "jobs");
+        asked_names.iter().any(|n| is_queue(n)) || spec.needs.iter().any(|n| n.name == "jobs");
     let storage_ref = |n: &str| -> Option<(String, bool)> {
         let (field, from_queue) = storage_field(n)?;
         let need = match (from_queue, bucket, queue) {
@@ -708,6 +740,15 @@ pub fn plan(
     }
     w.asked.retain(|n| !env.contains_key(n));
     db_hints(&mut w, service, spec, providers, keep);
+    for n in w
+        .asked
+        .iter()
+        .filter(|n| looks_like_queue(n) && !is_queue(n))
+    {
+        w.hints.push(format!(
+            "{n}: looks like a queue setting ikit doesn't recognise, so {service} gets no queue; name it `<NAME>_QUEUE_URL` or `<NAME>_QUEUE_NAME`, or set it"
+        ));
+    }
     if spec.ports.is_empty() {
         let repo = image.split(['@', ':']).next().unwrap_or("");
         let last = repo.rsplit('/').next().unwrap_or(repo);
@@ -1227,6 +1268,36 @@ mod tests {
         let w = plan("app", Category::App, "a:1", &s, &Providers::default(), &[]);
         assert!(
             w.hints[0].starts_with("DATABASE_URL: no postgres in the registry yet"),
+            "{:?}",
+            w.hints
+        );
+    }
+
+    #[test]
+    fn queue_names_beyond_sqs_get_a_queue_and_other_brokers_dont() {
+        let s = spec(
+            "env:\n  - {name: JOBS_QUEUE_URL, required: true}\n  - {name: EVENTS_QUEUE_NAME, required: true}\n  - {name: CELERY_QUEUE_URL, required: true}\n  - {name: QUEUE_TIMEOUT_QUEUES, required: true}\n",
+        );
+        let w = plan("orders", Category::App, "o:1", &s, &providers(), &[]);
+        let by = |n: &str| w.env.iter().find(|e| e.name == n).map(|e| e.from.clone());
+        assert_eq!(by("JOBS_QUEUE_URL"), Some(Some("resource:jobs.url".into())));
+        assert_eq!(
+            by("EVENTS_QUEUE_NAME"),
+            Some(Some("resource:jobs.name".into()))
+        );
+        assert!(w.needs.iter().any(|n| n.name == "jobs"), "{:?}", w.needs);
+        assert!(!w.needs.iter().any(|n| n.name == "assets"));
+        // Celery's broker queue isn't SQS: asked, and no hint (it names another broker).
+        assert!(w.asked.contains(&"CELERY_QUEUE_URL".to_owned()));
+        assert!(
+            !w.hints.iter().any(|h| h.starts_with("CELERY_QUEUE_URL")),
+            "{:?}",
+            w.hints
+        );
+        assert!(
+            w.hints
+                .iter()
+                .any(|h| h.starts_with("QUEUE_TIMEOUT_QUEUES: looks like a queue setting")),
             "{:?}",
             w.hints
         );

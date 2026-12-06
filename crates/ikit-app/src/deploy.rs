@@ -779,6 +779,7 @@ impl App {
         warnings.extend(exposed);
         warnings.extend(self.move_auto_ports(workload, false).await?);
         warnings.extend(self.link_notes(&wl).await?);
+        warnings.extend(self.shared_key_notes(&wl).await?);
         Ok(DeployPlan {
             workload: workload.to_owned(),
             target: target.name,
@@ -3088,6 +3089,17 @@ services:
         add_backends(&app).await;
         let plan = app.deploy_plan(wl).await.unwrap();
         assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+        // Shared profile keys on AWS: flagged once per backend, not blocked.
+        let shared: Vec<&String> = plan
+            .warnings
+            .iter()
+            .filter(|w| w.contains("keys: each can reach"))
+            .collect();
+        assert_eq!(shared.len(), 2, "{:?}", plan.warnings);
+        assert!(
+            shared[0].starts_with("sim share backend `aws-s3`'s keys"),
+            "{shared:?}"
+        );
         assert_eq!(plan.resources.len(), 2);
         assert_eq!(plan.resources[1].backend.as_deref(), Some("aws-sqs"));
         let compose = &plan.rendered.compose;
@@ -3204,6 +3216,14 @@ services:
         }
 
         let plan = app.deploy_plan(wl).await.unwrap();
+        assert!(
+            !plan
+                .warnings
+                .iter()
+                .any(|w| w.contains("keys: each can reach")),
+            "own keys: no shared-keys warning: {:?}",
+            plan.warnings
+        );
         let users: Vec<(&str, &[String])> = plan
             .identities
             .iter()

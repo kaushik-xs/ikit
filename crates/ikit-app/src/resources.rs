@@ -931,6 +931,41 @@ impl App {
         ))
     }
 
+    /// A warning per AWS backend whose buckets and queues `wl`'s services reach with the
+    /// profile's shared keys: any service holding them can reach every other's. A backend at
+    /// an `endpoint` (MinIO, …) is skipped: per-service keys need AWS IAM.
+    pub(crate) async fn shared_key_notes(&self, wl: &Workload) -> Result<Vec<String>> {
+        let services = self.store.workloads().services(wl.id).await?;
+        let specs = self.specs_for(&services).await?;
+        let mut by_backend: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for r in self.store.resources().list(Some(wl.id)).await? {
+            if r.orphaned || !r.is_current() {
+                continue;
+            }
+            if let Some((_, b)) = self.backend_for(wl, &r, &specs).await? {
+                by_backend.entry(b).or_default().insert(r.service.clone());
+            }
+        }
+        let mut notes = Vec::new();
+        for (name, users) in by_backend {
+            let Ok(b) = self.resource_backend_show(&name).await else {
+                continue;
+            };
+            if b.provider != ResourceProvider::Aws
+                || b.options.per_service_keys
+                || b.options.endpoint.is_some()
+            {
+                continue;
+            }
+            let users: Vec<String> = users.into_iter().collect();
+            notes.push(format!(
+                "{} share backend `{name}`'s keys: each can reach the others' buckets and queues. Give each service its own: `ikit res backend set {name} --per-service-keys --boundary <policy-arn>`",
+                users.join(", ")
+            ));
+        }
+        Ok(notes)
+    }
+
     /// Resources the next apply creates, and why it can't if a backend is missing.
     pub(crate) async fn resource_plans(
         &self,
