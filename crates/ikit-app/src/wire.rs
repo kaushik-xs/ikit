@@ -28,6 +28,9 @@ pub struct Providers {
     pub postgres: Option<String>,
     /// Redis or Valkey.
     pub kv: Option<String>,
+    /// RabbitMQ, when it declares `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS` (the URL
+    /// is built from them).
+    pub amqp: Option<String>,
     /// The one service tagged `frontend` (or `ui`), if exactly one is and it has a port.
     pub frontend: Option<String>,
     /// Why there's no `frontend`, for the hint: the services tagged so (none, several, or
@@ -65,6 +68,16 @@ impl Providers {
         Self {
             postgres: first(&["postgres", "postgresql"]),
             kv: first(&["valkey", "redis", "redis-stack-server"]),
+            amqp: registry
+                .iter()
+                .find(|e| {
+                    image_has(e, &["rabbitmq"])
+                        && e.versions.first().is_some_and(|v| {
+                            v.spec.env_var("RABBITMQ_DEFAULT_USER").is_some()
+                                && v.spec.env_var("RABBITMQ_DEFAULT_PASS").is_some()
+                        })
+                })
+                .map(|e| e.service.name.clone()),
             frontend: (fronts.len() == 1 && ported(fronts[0]))
                 .then(|| fronts[0].service.name.clone()),
             fronts: fronts.iter().map(|e| e.service.name.clone()).collect(),
@@ -152,6 +165,13 @@ fn is_db_url(n: &str) -> bool {
         "DATABASE_URL" | "POSTGRES_URL" | "POSTGRESQL_URL" | "PG_URL" | "PG_DATABASE_URL"
     ) || n.ends_with("_DATABASE_URL")
         || n.ends_with("_DATABASE__URL")
+}
+
+fn is_amqp_url(n: &str) -> bool {
+    matches!(n, "AMQP_URL" | "RABBITMQ_URL")
+        || ["_AMQP_URL", "_RABBITMQ_URL", "_RABBITMQ__URL", "_AMQP__URL"]
+            .iter()
+            .any(|s| n.ends_with(s))
 }
 
 fn is_kv_url(n: &str) -> bool {
@@ -283,6 +303,20 @@ pub fn plan(
                 format!("{pg}'s {field}"),
             );
             deps.push(pg);
+        } else if let Some(mq) = providers
+            .amqp
+            .as_deref()
+            .filter(|m| *m != service && is_amqp_url(n))
+        {
+            // 5672 is where RabbitMQ speaks AMQP; the image declares several ports.
+            let var = EnvVar {
+                secret: true,
+                ..from(format!(
+                    "template:amqp://{{{{service:{mq}.env.RABBITMQ_DEFAULT_USER}}}}:{{{{service:{mq}.env.RABBITMQ_DEFAULT_PASS}}}}@{{{{service:{mq}.host}}}}:5672/%2F"
+                ))
+            };
+            set(&mut w, &mut env, var, format!("built from {mq}"));
+            deps.push(mq);
         } else if let Some(kv) = providers.kv.as_deref().filter(|k| *k != service) {
             let built = if is_kv_url(n) {
                 Some(format!(
@@ -574,6 +608,7 @@ mod tests {
         Providers {
             postgres: Some("postgres".into()),
             kv: Some("valkey".into()),
+            amqp: Some("rabbitmq".into()),
             frontend: Some("dwigital-shell".into()),
             fronts: vec!["dwigital-shell".into()],
             services: ["authrs", "sim", "sim-worker-1", "decision-hub"]

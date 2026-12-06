@@ -65,7 +65,7 @@ fragments:
                 # First picked: start its answers from the card (kept if it's unpicked and picked again).
                 - action: set_state
                   key: "items[{{ c.image }}]"
-                  value: { repo: "{{ c.image }}", name: "{{ c.name }}", category: "{{ c.category }}", displayName: "{{ c.title }}", description: "{{ c.description }}", icon: "{{ c.logo }}", tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', env: '', secretEnv: '', dependsOn: '', envFile: '' }
+                  value: { repo: "{{ c.image }}", name: "{{ c.name }}", category: "{{ c.category }}", displayName: "{{ c.title }}", description: "{{ c.description }}", icon: "{{ c.logo }}", tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', publicPorts: '', env: '', secretEnv: '', dependsOn: '', envFile: '' }
                   when: "{{ items[c.image] == null }}"
                 - { action: set_state, key: order, value: "{{ toggle(order, c.image) }}" }
                 - { action: set_state, key: cur, value: 0 }
@@ -307,7 +307,7 @@ root:
                             click:
                               - action: set_state
                                 key: "items[{{ trim(typed) }}]"
-                                value: { repo: "{{ trim(typed) }}", name: '', category: app, displayName: '', description: '', icon: '', tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', env: '', secretEnv: '', dependsOn: '', envFile: '' }
+                                value: { repo: "{{ trim(typed) }}", name: '', category: app, displayName: '', description: '', icon: '', tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', publicPorts: '', env: '', secretEnv: '', dependsOn: '', envFile: '' }
                                 when: "{{ trim(typed) != '' && items[trim(typed)] == null }}"
                               - { action: set_state, key: order, value: "{{ toggle(order, trim(typed)) }}", when: "{{ trim(typed) != '' && !includes(order, trim(typed)) }}" }
                               - { action: set_state, key: cur, value: 0 }
@@ -433,8 +433,11 @@ root:
                       style: { display: grid, gap: 14, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)", "@media (max-width: 800px)": { grid-template-columns: "minmax(0, 1fr)" } }
                       children:
                         - type: ui-field
-                          props: { label: Ports, description: "Container ports: PORT[:NAME][/udp]. Name the web one http so routes find it." }
+                          props: { label: Ports, description: "Container ports: PORT[:NAME][/udp]. Left empty with none below, ikit reads the ones the image declares." }
                           children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].ports", placeholder: "e.g. 8080:http" } } ]
+                        - type: ui-field
+                          props: { label: Ports browsers use, description: "PORT[:NAME]: a UI or its API. Open it in a browser publishes these, and other services' public URLs point here." }
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].publicPorts", placeholder: "e.g. 3000:http" } } ]
                         - type: ui-field
                           props: { label: Env vars, description: "NAME (required) or NAME=DEFAULT (optional)." }
                           children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].env", placeholder: "e.g. LOG_LEVEL=info, DATABASE_URL" } } ]

@@ -2278,7 +2278,7 @@ fn pick_item(
         "repo": repo, "name": name, "category": category, "displayName": title,
         "description": description, "icon": icon, "tag": "", "manual": false,
         "version": "", "image": "", "owner": "", "homepage": "", "labels": "",
-        "ports": "", "env": "", "secretEnv": "", "dependsOn": "",
+        "ports": "", "publicPorts": "", "env": "", "secretEnv": "", "dependsOn": "",
     })
 }
 
