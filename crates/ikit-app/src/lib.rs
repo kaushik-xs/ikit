@@ -55,6 +55,7 @@ mod static_files;
 mod storage;
 mod targets;
 mod up;
+mod wire;
 mod workloads;
 mod zerotier;
 
@@ -122,6 +123,7 @@ pub use stack_save::SavedStack;
 pub use storage::{NewStorageRequest, ObjectEntry};
 pub use targets::ZtSsh;
 pub use up::{UpAnswers, UpHost, UpQuestion, UpQuestionKind, UpRun, UpSaved, load_recipe};
+pub use wire::{Providers, WireReport, Wired, Wiring};
 pub use workloads::{ResourcePolicy, SPEC_HEADER, WorkloadDetail};
 pub use zerotier::{ZtJoin, ZtNetworkDetail, ZtNode};
 

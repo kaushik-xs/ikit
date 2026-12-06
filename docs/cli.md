@@ -291,6 +291,8 @@ Add a service with its first version. For full specs, use `ikit registry import`
 - `--owner`
 - `--homepage`
 - `--icon` Logo shown next to the service: an image URL (see `ikit registry search`)
+- `--no-wire` Don't let ikit set the values it can supply itself (see `ikit registry wire`)
+- `--keep` Leave this var asked when wiring (repeatable)
 
 ### `ikit registry set`
 
@@ -306,6 +308,16 @@ Change a service's details: description, tags, category, owner, homepage
 - `--tag` Replace all tags (repeatable)
 - `--add-tag`
 - `--remove-tag`
+
+### `ikit registry wire`
+
+Let ikit set the values it can supply itself, so creating a workload asks only for what needs a person: a database URL gets the service its own database user (a generated password; the org gets the create-service-dbs script) and is built from the org's postgres; Redis/Valkey URLs are read from the key-value service; internal keys (`*_ENCRYPTION_KEY`, `JWT_SECRET`, ...) and data services' own passwords are generated; a frontend URL reads the public URL of the one service tagged `frontend`. Third-party passwords and keys (SMTP, API keys) stay asked. Changes every version in place
+
+- `<NAMES>` Services to wire
+- `--all` Every service in the registry
+- `--keep` Leave this var asked (repeatable)
+- `--dry-run` Only say what would change
+- `-y`, `--yes` Skip the confirmation
 
 ### `ikit registry version`
 

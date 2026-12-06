@@ -1,0 +1,734 @@
+//! Values ikit supplies itself, so the Create workload form asks a person only for what
+//! needs them (an SMTP password, a third party's API key). A registry service added from an
+//! image or a pasted `.env` declares every blank var as required; this finds the ones ikit
+//! can fill and how:
+//!
+//! - a database URL: the service gets its own role and database (`DB_NAME`, `DB_USER`, a
+//!   generated `DB_PASSWORD`, which `create-service-dbs` creates) and the URL is built from
+//!   them and the org's postgres;
+//! - a Redis/Valkey URL, host or port: read from the org's key-value service;
+//! - an internal key (`*_ENCRYPTION_KEY`, `JWT_SECRET`, …) or a data service's own password:
+//!   generated and kept in the org's secrets;
+//! - a frontend URL: the public URL of the org's one service tagged `frontend`.
+//!
+//! Anything else stays asked: when unsure, ikit asks rather than guesses.
+
+use std::collections::BTreeMap;
+
+use ikit_core::registry::{EnvVar, Generate, Port};
+use ikit_core::{Category, Dependency, RegistryEntry, ServiceSpec, VersionConstraint};
+use serde::Serialize;
+
+use crate::registry_edit::VersionChanges;
+use crate::{App, AppError, Result, ScriptAddRequest};
+
+/// The org's services an app's values can be built from, by registry name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Providers {
+    pub postgres: Option<String>,
+    /// Redis or Valkey.
+    pub kv: Option<String>,
+    /// The one service tagged `frontend` (or `ui`), if exactly one is.
+    pub frontend: Option<String>,
+    /// Services with a port, for `<SERVICE>_URL` (another service's address).
+    pub services: Vec<String>,
+    /// Services without one: an address can't be built until they declare it.
+    pub portless: Vec<String>,
+    /// Services with a database URL: a worker named `<service>-…` shares that database.
+    pub databases: Vec<String>,
+}
+
+impl Providers {
+    pub fn of(registry: &[RegistryEntry]) -> Self {
+        let image_has = |e: &RegistryEntry, words: &[&str]| {
+            e.versions.first().is_some_and(|v| {
+                let repo = v.image.split(['@', ':']).next().unwrap_or("");
+                let last = repo.rsplit('/').next().unwrap_or(repo);
+                words.contains(&last)
+            })
+        };
+        let first = |words: &[&str]| {
+            registry
+                .iter()
+                .find(|e| image_has(e, words))
+                .map(|e| e.service.name.clone())
+        };
+        let ported =
+            |e: &RegistryEntry| e.versions.first().is_some_and(|v| !v.spec.ports.is_empty());
+        let fronts: Vec<_> = registry
+            .iter()
+            .filter(|e| e.service.tags.iter().any(|t| t == "frontend" || t == "ui"))
+            .collect();
+        Self {
+            postgres: first(&["postgres", "postgresql"]),
+            kv: first(&["valkey", "redis", "redis-stack-server"]),
+            frontend: (fronts.len() == 1 && ported(fronts[0]))
+                .then(|| fronts[0].service.name.clone()),
+            services: registry
+                .iter()
+                .filter(|e| ported(e))
+                .map(|e| e.service.name.clone())
+                .collect(),
+            portless: registry
+                .iter()
+                .filter(|e| !ported(e))
+                .map(|e| e.service.name.clone())
+                .collect(),
+            databases: registry
+                .iter()
+                .filter(|e| {
+                    e.versions
+                        .first()
+                        .is_some_and(|v| v.spec.env.iter().any(|x| is_db_url(&x.name)))
+                })
+                .map(|e| e.service.name.clone())
+                .collect(),
+        }
+    }
+}
+
+/// A var ikit will set, and how, for people reading the change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Wired {
+    pub name: String,
+    pub how: String,
+}
+
+/// What wiring one service changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Wiring {
+    /// Vars added or replaced (upserted by name).
+    #[serde(skip)]
+    pub env: Vec<EnvVar>,
+    #[serde(skip)]
+    pub depends_on: Vec<Dependency>,
+    /// A well-known data image's port, when the service declares none (so
+    /// `service:<name>.port` resolves).
+    #[serde(skip)]
+    pub ports: Vec<Port>,
+    pub set: Vec<Wired>,
+    /// Vars still asked: ikit can't tell where they come from.
+    pub asked: Vec<String>,
+    /// Whether it gives the service its own database (so `create-service-dbs` is needed).
+    pub database: bool,
+    /// What would let ikit set more (e.g. a service to declare its port).
+    pub hints: Vec<String>,
+}
+
+impl Wiring {
+    pub fn is_empty(&self) -> bool {
+        self.env.is_empty() && self.depends_on.is_empty() && self.ports.is_empty()
+    }
+}
+
+/// Names of keys only this deployment uses: safe to generate.
+const INTERNAL_SECRETS: &[&str] = &[
+    "JWT_SECRET",
+    "JWT_KEY",
+    "JWT_SIGNING_KEY",
+    "SESSION_SECRET",
+    "SESSION_KEY",
+    "COOKIE_SECRET",
+    "SECRET_KEY",
+    "SECRET_KEY_BASE",
+    "APP_SECRET",
+    "APP_KEY",
+    "SIGNING_KEY",
+    "SIGNING_SECRET",
+    "HMAC_SECRET",
+    "HMAC_KEY",
+    "CSRF_SECRET",
+    "NEXTAUTH_SECRET",
+    "AUTH_SECRET",
+];
+
+fn is_db_url(n: &str) -> bool {
+    matches!(
+        n,
+        "DATABASE_URL" | "POSTGRES_URL" | "POSTGRESQL_URL" | "PG_URL" | "PG_DATABASE_URL"
+    ) || n.ends_with("_DATABASE_URL")
+        || n.ends_with("_DATABASE__URL")
+}
+
+fn is_kv_url(n: &str) -> bool {
+    matches!(n, "REDIS_URL" | "VALKEY_URL" | "REDIS_URI") || n.ends_with("_REDIS_URL")
+}
+
+fn is_frontend_url(n: &str) -> bool {
+    matches!(
+        n,
+        "FRONTEND_URL" | "UI_URL" | "WEB_URL" | "APP_URL" | "PUBLIC_URL" | "CLIENT_URL"
+    )
+}
+
+/// A generated secret for an internal key, or `None` when the name may be a third party's.
+fn internal_key(n: &str) -> Option<Generate> {
+    if n.ends_with("ENCRYPTION_KEY") {
+        return Some(Generate::Base64_32);
+    }
+    let external = [
+        "SMTP", "MAIL", "API_KEY", "TOKEN", "AWS", "STRIPE", "GITHUB", "OPENAI",
+    ];
+    if external.iter().any(|w| n.contains(w)) {
+        return None;
+    }
+    (n.ends_with("PEPPER")
+        || INTERNAL_SECRETS
+            .iter()
+            .any(|s| n == *s || n.ends_with(&format!("_{s}"))))
+    .then_some(Generate::Password)
+}
+
+/// The data images whose own passwords ikit generates (the superuser's, the broker's).
+fn is_data(category: Category, image: &str) -> bool {
+    category == Category::Data
+        || [
+            "postgres", "mysql", "mariadb", "mongo", "rabbitmq", "redis", "valkey", "minio",
+        ]
+        .iter()
+        .any(|w| image.contains(w))
+}
+
+/// What ikit can set among `spec`'s values a person would be asked for. `keep` names vars to
+/// leave asked. A var that already has a default, a source or a generator is left alone.
+pub fn plan(
+    service: &str,
+    category: Category,
+    image: &str,
+    spec: &ServiceSpec,
+    providers: &Providers,
+    keep: &[String],
+) -> Wiring {
+    let mut w = Wiring::default();
+    let mut env: BTreeMap<String, EnvVar> = BTreeMap::new();
+    let asked = |e: &&EnvVar| e.needs_value();
+    let kept = |n: &str| keep.iter().any(|k| k == n);
+    let declared = |n: &str| spec.env_var(n);
+    let ident_of = |s: &str| s.replace(['-', '.'], "_").to_lowercase();
+    // A worker (`sim-worker-1` of `sim`) shares its service's database rather than making one.
+    let parent = providers
+        .databases
+        .iter()
+        .filter(|p| service.starts_with(&format!("{p}-")))
+        .max_by_key(|p| p.len())
+        .cloned();
+    let ident = ident_of(parent.as_deref().unwrap_or(service));
+    let set = |w: &mut Wiring, env: &mut BTreeMap<String, EnvVar>, var: EnvVar, how: String| {
+        w.set.push(Wired {
+            name: var.name.clone(),
+            how,
+        });
+        env.insert(var.name.clone(), var);
+    };
+    let base = |e: &EnvVar| EnvVar {
+        name: e.name.clone(),
+        secret: e.secret,
+        allowed: e.allowed.clone(),
+        description: e.description.clone(),
+        ..Default::default()
+    };
+    let mut deps: Vec<&str> = Vec::new();
+
+    let wants_db = spec
+        .env
+        .iter()
+        .filter(asked)
+        .filter(|e| !kept(&e.name))
+        .any(|e| is_db_url(&e.name) || matches!(e.name.as_str(), "DB_HOST" | "DB_PASSWORD"));
+    let pg = providers
+        .postgres
+        .as_deref()
+        .filter(|p| *p != service && wants_db);
+
+    for e in spec.env.iter().filter(asked) {
+        let n = e.name.as_str();
+        if kept(n) {
+            w.asked.push(n.to_owned());
+            continue;
+        }
+        let from = |f: String| EnvVar {
+            from: Some(f),
+            ..base(e)
+        };
+        if let Some(pg) = pg.filter(|_| is_db_url(n)) {
+            let var = EnvVar {
+                secret: true,
+                ..from(format!(
+                    "template:postgresql://{{{{env.DB_USER}}}}:{{{{env.DB_PASSWORD}}}}@{{{{service:{pg}.host}}}}:{{{{service:{pg}.port}}}}/{{{{env.DB_NAME}}}}"
+                ))
+            };
+            set(
+                &mut w,
+                &mut env,
+                var,
+                format!("built from {pg} and the service's own database user"),
+            );
+            deps.push(pg);
+        } else if let Some(pg) = pg.filter(|_| matches!(n, "DB_HOST" | "DB_PORT")) {
+            let field = if n == "DB_HOST" { "host" } else { "port" };
+            set(
+                &mut w,
+                &mut env,
+                from(format!("service:{pg}.{field}")),
+                format!("{pg}'s {field}"),
+            );
+            deps.push(pg);
+        } else if let Some(kv) = providers.kv.as_deref().filter(|k| *k != service) {
+            let built = if is_kv_url(n) {
+                Some(format!(
+                    "template:redis://{{{{service:{kv}.host}}}}:{{{{service:{kv}.port}}}}"
+                ))
+            } else {
+                match n {
+                    "REDIS_HOST" | "VALKEY_HOST" => Some(format!("service:{kv}.host")),
+                    "REDIS_PORT" | "VALKEY_PORT" => Some(format!("service:{kv}.port")),
+                    _ => None,
+                }
+            };
+            match built {
+                Some(f) => {
+                    set(&mut w, &mut env, from(f), format!("read from {kv}"));
+                    deps.push(kv);
+                }
+                None => w.asked.push(n.to_owned()),
+            }
+        } else {
+            w.asked.push(n.to_owned());
+        }
+    }
+    // Second pass over what's still asked: keys, data passwords, the frontend's URL.
+    let still: Vec<String> = std::mem::take(&mut w.asked);
+    for n in still {
+        let e = declared(&n).expect("listed from spec");
+        let generated = |g: Generate| EnvVar {
+            secret: true,
+            generate: Some(g),
+            ..base(e)
+        };
+        if kept(&n) {
+            w.asked.push(n);
+        } else if let Some(g) = internal_key(&n) {
+            set(&mut w, &mut env, generated(g), "generated".to_owned());
+        } else if is_data(category, image) && (n.contains("PASSWORD") || n.ends_with("_PASS")) {
+            set(
+                &mut w,
+                &mut env,
+                generated(Generate::Password),
+                "generated".to_owned(),
+            );
+        } else if let Some(other) = n.strip_suffix("_URL").and_then(|stem| {
+            let want = stem.to_lowercase().replace('_', "-");
+            providers
+                .services
+                .iter()
+                .find(|s| **s == want && *s != service)
+        }) {
+            let var = EnvVar {
+                from: Some(format!("service:{other}.internal_url")),
+                ..base(e)
+            };
+            set(
+                &mut w,
+                &mut env,
+                var,
+                format!("{other}'s address in the workload"),
+            );
+        } else if let Some(ui) = providers
+            .frontend
+            .as_deref()
+            .filter(|f| *f != service && is_frontend_url(&n))
+        {
+            let var = EnvVar {
+                from: Some(format!("service:{ui}.public_url")),
+                ..base(e)
+            };
+            set(&mut w, &mut env, var, format!("{ui}'s public URL"));
+        } else {
+            let stem = n
+                .strip_suffix("_URL")
+                .map(|s| s.to_lowercase().replace('_', "-"));
+            if let Some(p) = stem.and_then(|s| providers.portless.iter().find(|p| **p == s)) {
+                w.hints.push(format!(
+                    "{n}: {p} declares no port; add one (`ikit registry version set {p} <version> --port <port>`) and wire again"
+                ));
+            }
+            w.asked.push(n);
+        }
+    }
+
+    // The service's own database user, which create-service-dbs makes.
+    if w.set
+        .iter()
+        .any(|s| is_db_url(&s.name) || s.name == "DB_HOST")
+    {
+        w.database = parent.is_none();
+        let fill = [
+            ("DB_NAME", ident.clone(), None),
+            ("DB_USER", format!("{ident}_app"), None),
+            ("DB_PASSWORD", String::new(), Some(Generate::Password)),
+        ];
+        for (name, default, generate) in fill {
+            if let (Some(p), true) = (&parent, generate.is_some()) {
+                if kept(name) || declared(name).is_some_and(|e| !e.needs_value()) {
+                    continue;
+                }
+                let var = EnvVar {
+                    name: name.to_owned(),
+                    secret: true,
+                    from: Some(format!("service:{p}.env.DB_PASSWORD")),
+                    ..Default::default()
+                };
+                set(&mut w, &mut env, var, format!("shared with {p}"));
+                continue;
+            }
+            let existing = declared(name);
+            if kept(name) || existing.is_some_and(|e| !e.needs_value()) {
+                continue;
+            }
+            let how = match generate {
+                Some(_) => "generated".to_owned(),
+                None => format!("defaults to {default}"),
+            };
+            let var = EnvVar {
+                name: name.to_owned(),
+                secret: generate.is_some(),
+                default: generate.is_none().then_some(default),
+                generate,
+                description: existing.and_then(|e| e.description.clone()),
+                ..Default::default()
+            };
+            if !env.contains_key(name) {
+                set(&mut w, &mut env, var, how);
+            }
+        }
+    }
+    w.asked.retain(|n| !env.contains_key(n));
+    if spec.ports.is_empty() {
+        let repo = image.split(['@', ':']).next().unwrap_or("");
+        let last = repo.rsplit('/').next().unwrap_or(repo);
+        let known = match last {
+            "postgres" | "postgresql" => Some((5432, "postgres")),
+            "valkey" | "redis" | "redis-stack-server" => Some((6379, last)),
+            "mysql" | "mariadb" => Some((3306, last)),
+            "mongo" => Some((27017, "mongo")),
+            "rabbitmq" => Some((5672, "amqp")),
+            _ => None,
+        };
+        if let Some((container, name)) = known {
+            w.ports.push(Port {
+                container,
+                name: Some(name.to_owned()),
+                protocol: Default::default(),
+                public: false,
+            });
+            w.set.push(Wired {
+                name: format!("port {container}"),
+                how: format!("{last}'s standard port"),
+            });
+        }
+    }
+    deps.sort_unstable();
+    deps.dedup();
+    w.depends_on = deps
+        .into_iter()
+        .filter(|d| !spec.depends_on.iter().any(|x| x.name == *d))
+        .map(|d| Dependency {
+            name: d.to_owned(),
+            constraint: VersionConstraint::Latest,
+        })
+        .collect();
+    w.env = env.into_values().collect();
+    w
+}
+
+/// The `create-service-dbs` script ikit adds to an org the first time a service gets its own
+/// database, so the role and database exist before the service starts.
+const CREATE_SERVICE_DBS: &str = include_str!("../seeds/create-service-dbs.sh");
+
+/// What `ikit registry wire` did (or would do) to one service.
+#[derive(Debug, Clone, Serialize)]
+pub struct WireReport {
+    pub service: String,
+    /// Versions changed, newest first.
+    pub versions: Vec<String>,
+    pub set: Vec<Wired>,
+    pub asked: Vec<String>,
+    pub hints: Vec<String>,
+    /// Workload services running a changed version.
+    pub affected: Vec<String>,
+    /// Set when the org got the `create-service-dbs` script.
+    pub script_added: bool,
+    pub dry_run: bool,
+}
+
+impl App {
+    /// Has ikit set the values of `service` (every version) it can supply itself. `keep`
+    /// leaves vars asked. With `dry_run`, only says what would change.
+    pub async fn registry_wire(
+        &self,
+        service: &str,
+        keep: &[String],
+        dry_run: bool,
+    ) -> Result<WireReport> {
+        let registry = self.store.registry().list().await?;
+        let entry = registry
+            .iter()
+            .find(|e| e.service.name == service)
+            .ok_or_else(|| AppError::NotFound(format!("registry service `{service}`")))?;
+        let providers = Providers::of(&registry);
+        let mut report = WireReport {
+            service: service.to_owned(),
+            versions: vec![],
+            set: vec![],
+            asked: vec![],
+            hints: vec![],
+            affected: vec![],
+            script_added: false,
+            dry_run,
+        };
+        let mut planned = Vec::new();
+        for (i, v) in entry.versions.iter().enumerate() {
+            let w = plan(
+                service,
+                entry.service.category,
+                &v.image,
+                &v.spec,
+                &providers,
+                keep,
+            );
+            if i == 0 {
+                // Report the newest version's view.
+                report.set = w.set.clone();
+                report.asked = w.asked.clone();
+                report.hints = w.hints.clone();
+            }
+            if !w.is_empty() {
+                report.versions.push(v.version.to_string());
+                planned.push((v.version.clone(), w));
+            }
+        }
+        let database = planned.iter().any(|(_, w)| w.database);
+        if dry_run {
+            return Ok(report);
+        }
+        for (version, w) in planned {
+            let changes = VersionChanges {
+                env: w.env,
+                depends_on: w.depends_on,
+                ports: w.ports,
+                ..Default::default()
+            };
+            let done = self
+                .registry_version_update(service, &version, changes)
+                .await?;
+            report.affected.extend(done.affected);
+        }
+        if database && self.script_show("create-service-dbs").await.is_err() {
+            let dir = tempfile::tempdir().map_err(|e| AppError::Invalid(e.to_string()))?;
+            let file = dir.path().join("create-service-dbs.sh");
+            std::fs::write(&file, CREATE_SERVICE_DBS)
+                .map_err(|e| AppError::Invalid(format!("writing {}: {e}", file.display())))?;
+            self.script_add(ScriptAddRequest {
+                file,
+                name: None,
+                runs_on: None,
+                interpreter: None,
+                description: None,
+                params: Default::default(),
+            })
+            .await?;
+            report.script_added = true;
+        }
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(yaml: &str) -> ServiceSpec {
+        serde_yaml_ng::from_str(yaml).unwrap()
+    }
+
+    fn providers() -> Providers {
+        Providers {
+            postgres: Some("postgres".into()),
+            kv: Some("valkey".into()),
+            frontend: Some("dwigital-shell".into()),
+            services: ["authrs", "sim", "sim-worker-1", "decision-hub"]
+                .map(String::from)
+                .to_vec(),
+            databases: ["authrs", "sim", "sim-worker-1"].map(String::from).to_vec(),
+            portless: vec!["launchpad".into()],
+        }
+    }
+
+    #[test]
+    fn a_worker_shares_its_services_database_and_siblings_are_addressed() {
+        let s = spec(
+            "env:\n  - {name: DATABASE_URL, required: true}\n  - {name: AUTHRS_URL, required: true}\n  - {name: DECISION_HUB_URL, required: true}\n",
+        );
+        let w = plan("sim-worker-1", Category::App, "w:1", &s, &providers(), &[]);
+        let by = |n: &str| w.env.iter().find(|e| e.name == n).unwrap();
+        assert_eq!(by("DB_NAME").default.as_deref(), Some("sim"));
+        assert_eq!(by("DB_USER").default.as_deref(), Some("sim_app"));
+        assert_eq!(
+            by("DB_PASSWORD").from.as_deref(),
+            Some("service:sim.env.DB_PASSWORD")
+        );
+        assert!(!w.database);
+        assert_eq!(
+            by("AUTHRS_URL").from.as_deref(),
+            Some("service:authrs.internal_url")
+        );
+        assert_eq!(
+            by("DECISION_HUB_URL").from.as_deref(),
+            Some("service:decision-hub.internal_url")
+        );
+        assert!(w.asked.is_empty(), "{:?}", w.asked);
+        let s = spec("env:\n  - {name: LAUNCHPAD_URL, required: true}\n");
+        let w = plan("x", Category::App, "x:1", &s, &providers(), &[]);
+        assert_eq!(w.asked, ["LAUNCHPAD_URL"]);
+        assert!(
+            w.hints[0].contains("launchpad declares no port"),
+            "{:?}",
+            w.hints
+        );
+        // config-style names (`DH_DATABASE__URL`) are database URLs too.
+        let s = spec(
+            "env:\n  - {name: DH_DATABASE__URL, required: true}\n  - {name: GW_SECURITY__KEY_PEPPER, required: true, secret: true}\n",
+        );
+        let w = plan("decision-hub", Category::App, "d:1", &s, &providers(), &[]);
+        let set: Vec<_> = w.set.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            set,
+            [
+                "DH_DATABASE__URL",
+                "GW_SECURITY__KEY_PEPPER",
+                "DB_NAME",
+                "DB_USER",
+                "DB_PASSWORD"
+            ]
+        );
+    }
+
+    /// authrs as a pasted `.env` declares it: every blank value required.
+    const AUTHRS: &str = "env:
+  - {name: DATABASE_URL, required: true}
+  - {name: REDIS_URL, required: true}
+  - {name: FRONTEND_URL, required: true}
+  - {name: KV_STORE_ENCRYPTION_KEY, required: true, secret: true}
+  - {name: SMTP_PASS, required: true, secret: true}
+  - {name: RUST_LOG, default: info}
+";
+
+    #[test]
+    fn an_app_gets_its_database_cache_keys_and_frontend_from_ikit() {
+        let w = plan(
+            "authrs",
+            Category::App,
+            "ghcr.io/x/authrs:1",
+            &spec(AUTHRS),
+            &providers(),
+            &[],
+        );
+        let by = |n: &str| w.env.iter().find(|e| e.name == n).unwrap();
+        assert_eq!(
+            by("DATABASE_URL").from.as_deref(),
+            Some(
+                "template:postgresql://{{env.DB_USER}}:{{env.DB_PASSWORD}}@{{service:postgres.host}}:{{service:postgres.port}}/{{env.DB_NAME}}"
+            )
+        );
+        assert!(by("DATABASE_URL").secret && !by("DATABASE_URL").required);
+        assert_eq!(by("DB_NAME").default.as_deref(), Some("authrs"));
+        assert_eq!(by("DB_USER").default.as_deref(), Some("authrs_app"));
+        assert_eq!(by("DB_PASSWORD").generate, Some(Generate::Password));
+        assert_eq!(
+            by("REDIS_URL").from.as_deref(),
+            Some("template:redis://{{service:valkey.host}}:{{service:valkey.port}}")
+        );
+        assert_eq!(
+            by("KV_STORE_ENCRYPTION_KEY").generate,
+            Some(Generate::Base64_32)
+        );
+        assert_eq!(
+            by("FRONTEND_URL").from.as_deref(),
+            Some("service:dwigital-shell.public_url")
+        );
+        assert_eq!(w.asked, ["SMTP_PASS"]);
+        assert!(w.database);
+        let deps: Vec<_> = w.depends_on.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(deps, ["postgres", "valkey"]);
+        // Every var it sets is one the form no longer asks for.
+        let mut after = spec(AUTHRS);
+        for e in &w.env {
+            match after.env.iter_mut().find(|x| x.name == e.name) {
+                Some(x) => *x = e.clone(),
+                None => after.env.push(e.clone()),
+            }
+        }
+        let asked: Vec<_> = after
+            .env
+            .iter()
+            .filter(|e| e.needs_value())
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(asked, ["SMTP_PASS"]);
+    }
+
+    #[test]
+    fn a_data_service_generates_its_own_password() {
+        let s = spec(
+            "env:\n  - {name: POSTGRES_USER, default: postgres}\n  - {name: POSTGRES_PASSWORD, required: true, secret: true}\n",
+        );
+        let w = plan(
+            "postgres",
+            Category::Data,
+            "postgres:18.4",
+            &s,
+            &providers(),
+            &[],
+        );
+        assert_eq!(w.env.len(), 1);
+        assert_eq!(w.env[0].generate, Some(Generate::Password));
+        assert_eq!(w.ports.len(), 1);
+        assert_eq!(w.ports[0].container, 5432);
+        assert!(w.depends_on.is_empty() && !w.database && w.asked.is_empty());
+    }
+
+    #[test]
+    fn unsure_or_kept_values_stay_asked() {
+        let s = spec(
+            "env:\n  - {name: STRIPE_SECRET_KEY, required: true, secret: true}\n  - {name: PLATFORM_GW_KEY, required: true, secret: true}\n  - {name: SESSION_SECRET, required: true, secret: true}\n  - {name: REDIS_URL, required: true}\n",
+        );
+        let w = plan(
+            "app",
+            Category::App,
+            "app:1",
+            &s,
+            &providers(),
+            &["REDIS_URL".into()],
+        );
+        let set: Vec<_> = w.set.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(set, ["SESSION_SECRET"]);
+        assert_eq!(
+            w.asked,
+            ["STRIPE_SECRET_KEY", "PLATFORM_GW_KEY", "REDIS_URL"]
+        );
+        // Without the org services, nothing is built from them.
+        let w = plan(
+            "authrs",
+            Category::App,
+            "a:1",
+            &spec(AUTHRS),
+            &Providers::default(),
+            &[],
+        );
+        assert_eq!(
+            w.asked,
+            ["DATABASE_URL", "REDIS_URL", "FRONTEND_URL", "SMTP_PASS"]
+        );
+        assert!(!w.database);
+    }
+}

@@ -1180,6 +1180,40 @@ fn newest(service: &Json) -> Json {
         .unwrap_or(Json::Null)
 }
 
+/// How ikit sets an env var nobody is asked for (generated, or built from other services),
+/// in words; `None` for one with a plain default or no value.
+fn set_by_ikit(var: &Json) -> Option<String> {
+    if !var["generate"].is_null() {
+        return Some("generated, kept in the org's secrets".into());
+    }
+    let from = var["from"].as_str()?;
+    let names = |text: &str| -> Vec<String> {
+        let mut out: Vec<String> = text
+            .split("service:")
+            .skip(1)
+            .filter_map(|r| r.split('.').next())
+            .map(String::from)
+            .collect();
+        out.dedup();
+        out
+    };
+    Some(match from.strip_prefix("template:") {
+        Some(body) => match names(body).as_slice() {
+            [] => "built from its other values".into(),
+            n => format!("built from {}", n.join(" and ")),
+        },
+        None => match from
+            .strip_prefix("service:")
+            .and_then(|r| r.split_once('.'))
+        {
+            Some((svc, "public_url")) => format!("{svc}'s public URL"),
+            Some((svc, "internal_url")) => format!("{svc}'s address"),
+            Some((svc, field)) => format!("{svc}'s {}", field.replace('.', " ")),
+            None => format!("from {}", from.split(':').next().unwrap_or(from)),
+        },
+    })
+}
+
 /// The services a workload can be made of: the org's registry, newest versions.
 fn catalog(registry: &Json) -> Vec<Json> {
     let order = |c: &str| match c {
@@ -1197,6 +1231,10 @@ fn catalog(registry: &Json) -> Vec<Json> {
                 .filter(|x| x["needed"] == true)
                 .map(|x| json!({ "service": s["name"], "key": x["key"], "secret": x["secret"], "description": x["description"], "id": format!("{}.{}", st(&s["name"]), st(&x["key"])) }))
                 .collect();
+            let handled: Vec<Json> = arr(&v["spec"]["env"])
+                .iter()
+                .filter_map(|e| Some(json!({ "service": s["name"], "key": e["name"], "how": set_by_ikit(e)? })))
+                .collect();
             json!({
                 "name": s["name"],
                 "label": s["display_name"].as_str().filter(|x| !x.is_empty()).unwrap_or(st(&s["name"]).as_str()),
@@ -1205,6 +1243,7 @@ fn catalog(registry: &Json) -> Vec<Json> {
                 "version": v["version"],
                 "versionOptions": instance_version_options(&arr(&s["versions"])),
                 "needs": needs,
+                "handled": handled,
                 "icon": s["icon"].as_str().unwrap_or(""),
                 "glyph": glyph(&st(&s["category"])),
             })
@@ -1809,6 +1848,7 @@ pub async fn workload_new(
         "targetOptions": targets,
         "services": services,
         "needs": needs,
+        "handled": [],
         "chosen": Json::Null,
         "firstEnv": envs.first().map(|e| e["value"].clone()).unwrap_or(Json::Null),
         "firstTarget": targets.first().map(|e| e["value"].clone()).unwrap_or(Json::Null),
@@ -1836,6 +1876,12 @@ pub async fn workload_new(
         );
         d["access"] = workload_access(&org, env, target, &targets_json, &registry, &chosen).await;
         d["depsAdded"] = json!(chosen.iter().filter(|c| c["added"] == true).count());
+        d["handled"] = json!(
+            chosen
+                .iter()
+                .flat_map(|s| arr(&s["handled"]))
+                .collect::<Vec<_>>()
+        );
         d["chosen"] = json!(chosen);
         d["needs"] = json!(needs);
         d["servicesCsv"] = json!(names.join(","));
@@ -2312,10 +2358,12 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
         ["--org", org, "registry", "show", name],
         ["--org", org, "registry", "usage", name],
     );
-    let (entry, usage, env_history) = tokio::join!(
+    let w = ["--org", org, "registry", "wire", name, "--dry-run"];
+    let (entry, usage, env_history, wire) = tokio::join!(
         ik(&a),
         json_or(&u, json!([])),
-        crate::env::registry_history(org, name)
+        crate::env::registry_history(org, name),
+        json_or(&w, json!([]))
     );
     let entry = entry?;
     let usage = arr(&usage);
@@ -2420,12 +2468,31 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
         "envByVersion": env_by_version,
         "envHistory": env_history,
         "inUse": usage.len(),
+        "wire": wire_card(&wire),
         "categoryOptions": category_options(),
         "crumbs": [
             { "label": "Services", "href": format!("/registry?org={org}") },
             { "label": st(&entry["name"]) },
         ],
     }))
+}
+
+/// The service page's "Values ikit can set" card, from `ikit registry wire --dry-run`: what
+/// ikit would set (and how), what stays asked, and hints; `show` is false with nothing to set.
+fn wire_card(report: &Json) -> Json {
+    let r = arr(report).into_iter().next().unwrap_or(Json::Null);
+    let set: Vec<Json> = arr(&r["set"])
+        .iter()
+        .map(|w| json!({ "name": w["name"], "how": w["how"] }))
+        .collect();
+    let asked: Vec<String> = arr(&r["asked"]).iter().map(st).collect();
+    json!({
+        "show": !arr(&r["versions"]).is_empty(),
+        "set": set,
+        "asked": asked.join(", "),
+        "hints": arr(&r["hints"]),
+        "versions": arr(&r["versions"]).len(),
+    })
 }
 
 // ───────────────────────────── delete
@@ -2661,6 +2728,28 @@ mod tests {
             instances_query(&inst),
             "core1%3Dservice-kit%400.1.0,core2%3Dservice-kit%40latest"
         );
+    }
+
+    #[test]
+    fn says_how_ikit_sets_what_it_does_not_ask() {
+        let how = |v: Json| set_by_ikit(&v);
+        assert_eq!(
+            how(json!({ "generate": "password" })).unwrap(),
+            "generated, kept in the org's secrets"
+        );
+        assert_eq!(
+            how(json!({ "from": "template:postgresql://{{env.DB_USER}}@{{service:postgres.host}}:{{service:postgres.port}}/x" })).unwrap(),
+            "built from postgres"
+        );
+        assert_eq!(
+            how(json!({ "from": "service:ui.public_url" })).unwrap(),
+            "ui's public URL"
+        );
+        assert_eq!(
+            how(json!({ "from": "service:authrs.internal_url" })).unwrap(),
+            "authrs's address"
+        );
+        assert!(how(json!({ "default": "x" })).is_none());
     }
 
     #[test]

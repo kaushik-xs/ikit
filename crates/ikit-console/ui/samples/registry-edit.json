@@ -280,5 +280,39 @@
       "secret": false,
       "restorable": false
     }
-  ]
+  ],
+  "wire": {
+    "show": true,
+    "versions": 2,
+    "asked": "SMTP_PASS",
+    "hints": [
+      "AUTHRS_URL: authrs declares no port; add one (`ikit registry version set authrs <version> --port <port>`) and wire again"
+    ],
+    "set": [
+      {
+        "name": "DATABASE_URL",
+        "how": "built from postgres and the service's own database user"
+      },
+      {
+        "name": "REDIS_URL",
+        "how": "read from valkey"
+      },
+      {
+        "name": "KV_STORE_ENCRYPTION_KEY",
+        "how": "generated"
+      },
+      {
+        "name": "DB_NAME",
+        "how": "defaults to authrs"
+      },
+      {
+        "name": "DB_USER",
+        "how": "defaults to authrs_app"
+      },
+      {
+        "name": "DB_PASSWORD",
+        "how": "generated"
+      }
+    ]
+  }
 }

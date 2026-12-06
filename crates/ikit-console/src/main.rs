@@ -4014,6 +4014,27 @@ async fn registry_sync_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -
     )
 }
 
+/// Lets ikit set the values of a service it can supply itself (`ikit registry wire --yes`):
+/// the service page's "Let ikit set these".
+async fn registry_wire(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, name) = (s(&b, "org"), s(&b, "name"));
+    if !name_ok(&org) || !name_ok(&name) {
+        return bad("no such service");
+    }
+    let args: Vec<String> = ["--org", &org, "registry", "wire", &name, "--yes"]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+    registry_job(
+        &app,
+        &b,
+        format!("Let ikit set {name}'s values"),
+        args,
+        org,
+        name,
+    )
+}
+
 /// Changes a version in place (`ikit registry version set --yes`): image, notes,
 /// deprecation, env vars and ports. Workloads on it get the change on their next deploy.
 async fn registry_version_set(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
@@ -4602,6 +4623,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/registry/edit", post(registry_update))
         .route("/api/registry/versions", post(registry_version_add))
         .route("/api/registry/sync", post(registry_sync_add))
+        .route("/api/registry/wire", post(registry_wire))
         .route("/api/registry/updates", get(registry_updates_api))
         .route("/api/registry/version", post(registry_version_set))
         .route("/api/registry/env", post(env::registry_env_save))

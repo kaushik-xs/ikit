@@ -403,6 +403,18 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   service is added (or upgraded to a version that declares it) and keeps it in the org's
   secret store, so passwords, keys and peppers are never pasted. `svc set <svc> --generate
   <VAR>` creates or rotates one.
+- `ikit registry wire <svc>|--all` has ikit set the values it can supply itself, so creating
+  a workload asks only for what needs a person (an SMTP password, a third party's key). A
+  database URL (`DATABASE_URL`, `*_DATABASE_URL`, `*_DATABASE__URL`) gets the service its own
+  role and database (`DB_NAME`, `DB_USER`, a generated `DB_PASSWORD`; the org gets the
+  `create-service-dbs` script, attached as a post-data hook) and is built from the org's
+  postgres; a worker named `<svc>-…` shares `<svc>`'s database. Redis/Valkey URLs, hosts and
+  ports read the key-value service; `<SERVICE>_URL` reads that service's `internal_url`; a
+  frontend URL reads the public URL of the one service tagged `frontend`; internal keys
+  (`*_ENCRYPTION_KEY`, `JWT_SECRET`, peppers, …) and data services' own passwords are
+  generated; known data images without a port get their standard one. Anything unsure stays
+  asked (`--keep VAR` keeps one asked). `registry add` does this by itself unless
+  `--no-wire`; the console's service page offers it as "Let ikit set these".
 - `shm_size` in a version's spec sets the container's `/dev/shm`.
 - Saving a workload as a stack (`ikit wl save-stack`) turns what a person supplies into the
   stack's questions instead of copying this env's values: every var that is required without a

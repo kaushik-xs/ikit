@@ -50,7 +50,7 @@
   "targetOptions": [
     {
       "value": "laptop",
-      "label": "laptop \u00b7 local"
+      "label": "laptop · local"
     }
   ],
   "firstEnv": "dev",
@@ -158,7 +158,7 @@
       "description": "",
       "id": "authrs.SMTP_PASS",
       "first": true,
-      "count": 3
+      "count": 2
     },
     {
       "service": "authrs",
@@ -167,16 +167,7 @@
       "description": "",
       "id": "authrs.TENANT",
       "first": false,
-      "count": 3
-    },
-    {
-      "service": "authrs",
-      "key": "KV_STORE_ENCRYPTION_KEY",
-      "secret": true,
-      "description": "",
-      "id": "authrs.KV_STORE_ENCRYPTION_KEY",
-      "first": false,
-      "count": 3
+      "count": 2
     },
     {
       "service": "dwigital-shell",
@@ -221,7 +212,7 @@
     {
       "name": "acme",
       "label": "Acme Corp",
-      "sub": "acme \u00b7 2 workloads \u00b7 dev, qa",
+      "sub": "acme · 2 workloads · dev, qa",
       "initial": "A",
       "color": "#22c55e",
       "logo": "",
@@ -230,7 +221,7 @@
     {
       "name": "globex",
       "label": "globex",
-      "sub": "0 workloads \u00b7 dev",
+      "sub": "0 workloads · dev",
       "initial": "G",
       "color": "",
       "logo": "https://example.com/l.png",
@@ -339,5 +330,47 @@
       "label": "postgres"
     }
   ],
-  "instancesCsv": ""
+  "instancesCsv": "",
+  "handled": [
+    {
+      "service": "postgres",
+      "key": "POSTGRES_PASSWORD",
+      "how": "generated, kept in the org's secrets"
+    },
+    {
+      "service": "authrs",
+      "key": "DB_PASSWORD",
+      "how": "generated, kept in the org's secrets"
+    },
+    {
+      "service": "authrs",
+      "key": "DATABASE_URL",
+      "how": "built from postgres"
+    },
+    {
+      "service": "authrs",
+      "key": "REDIS_URL",
+      "how": "built from valkey"
+    },
+    {
+      "service": "authrs",
+      "key": "KV_STORE_ENCRYPTION_KEY",
+      "how": "generated, kept in the org's secrets"
+    },
+    {
+      "service": "authrs",
+      "key": "FRONTEND_URL",
+      "how": "dwigital-shell's public URL"
+    },
+    {
+      "service": "workflow-engine",
+      "key": "DB_PASSWORD",
+      "how": "generated, kept in the org's secrets"
+    },
+    {
+      "service": "workflow-engine",
+      "key": "DATABASE_URL",
+      "how": "built from postgres"
+    }
+  ]
 }

@@ -33,6 +33,31 @@ pub enum RegistryCmd {
     Add(AddArgs),
     /// Change a service's details: description, tags, category, owner, homepage.
     Set(SetArgs),
+    /// Let ikit set the values it can supply itself, so creating a workload asks only for
+    /// what needs a person: a database URL gets the service its own database user (a
+    /// generated password; the org gets the create-service-dbs script) and is built from the
+    /// org's postgres; Redis/Valkey URLs are read from the key-value service; internal keys
+    /// (`*_ENCRYPTION_KEY`, `JWT_SECRET`, ...) and data services' own passwords are
+    /// generated; a frontend URL reads the public URL of the one service tagged `frontend`.
+    /// Third-party passwords and keys (SMTP, API keys) stay asked. Changes every version in
+    /// place.
+    Wire {
+        /// Services to wire.
+        #[arg(required_unless_present = "all")]
+        names: Vec<String>,
+        /// Every service in the registry.
+        #[arg(long, conflicts_with = "names")]
+        all: bool,
+        /// Leave this var asked (repeatable).
+        #[arg(long = "keep", value_name = "VAR")]
+        keep: Vec<String>,
+        /// Only say what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip the confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Manage versions of a service.
     #[command(subcommand)]
     Version(VersionCmd),
@@ -183,6 +208,12 @@ pub struct AddArgs {
     /// Logo shown next to the service: an image URL (see `ikit registry search`).
     #[arg(long, value_name = "URL")]
     icon: Option<String>,
+    /// Don't let ikit set the values it can supply itself (see `ikit registry wire`).
+    #[arg(long)]
+    no_wire: bool,
+    /// Leave this var asked when wiring (repeatable).
+    #[arg(long = "keep", value_name = "VAR")]
+    keep: Vec<String>,
 }
 
 /// Spec fields that can be given as flags. Anything richer goes through `registry import`.
@@ -508,6 +539,7 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
         RegistryCmd::Show { name } => render_entry(ctx, &app.registry_show(&name).await?)?,
         RegistryCmd::Add(args) => {
             warn_moving_tag(&args.image);
+            let (name, no_wire, keep) = (args.name.clone(), args.no_wire, args.keep.clone());
             let def = ServiceDef {
                 name: args.name,
                 display_name: args.display_name,
@@ -523,7 +555,76 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                     args.spec.into_spec()?,
                 )],
             };
-            render_entry(ctx, &app.registry_add(def).await?)?;
+            app.registry_add(def).await?;
+            if !no_wire {
+                let r = app.registry_wire(&name, &keep, false).await?;
+                if ctx.output != Output::Json && !r.set.is_empty() {
+                    eprintln!("{}", wire_text(&r));
+                }
+            }
+            render_entry(ctx, &app.registry_show(&name).await?)?;
+        }
+        RegistryCmd::Wire {
+            names,
+            all,
+            keep,
+            dry_run,
+            yes,
+        } => {
+            let names = if all {
+                app.registry_list(&RegistryFilter::default())
+                    .await?
+                    .into_iter()
+                    .map(|e| e.service.name)
+                    .collect()
+            } else {
+                names
+            };
+            let mut plans = Vec::new();
+            for n in &names {
+                plans.push(app.registry_wire(n, &keep, true).await?);
+            }
+            let changing: Vec<String> = plans
+                .iter()
+                .filter(|r| !r.versions.is_empty())
+                .map(|r| r.service.clone())
+                .collect();
+            if ctx.output != Output::Json {
+                for r in &plans {
+                    println!("{}", wire_text(r));
+                }
+                if changing.is_empty() {
+                    println!("Nothing to change.");
+                }
+            }
+            let apply = !dry_run
+                && !changing.is_empty()
+                && (ctx.output == Output::Json
+                    || ctx.confirm(&format!("Change {} in place?", changing.join(", ")), yes)?);
+            let mut reports = Vec::new();
+            for r in plans {
+                reports.push(if apply && !r.versions.is_empty() {
+                    app.registry_wire(&r.service, &keep, false).await?
+                } else {
+                    r
+                });
+            }
+            if ctx.output == Output::Json {
+                return print_json(&reports);
+            }
+            if apply {
+                for r in &reports {
+                    if !r.affected.is_empty() {
+                        println!("{}: rewrote {}", r.service, r.affected.join(", "));
+                    }
+                    if r.script_added {
+                        println!(
+                            "Added the create-service-dbs script: it creates each service's database before it starts."
+                        );
+                    }
+                }
+                println!("Done: {}.", changing.join(", "));
+            }
         }
         RegistryCmd::Version(VersionCmd::Add {
             name,
@@ -1244,6 +1345,24 @@ fn warn_moving_tag(image: &str) {
             "{image} uses a moving tag; pin a version tag or digest (prod workloads will require one)"
         ));
     }
+}
+
+/// One service's wiring, for people: what ikit sets and what is still asked.
+fn wire_text(r: &ikit_app::WireReport) -> String {
+    let mut out = format!("{}:", r.service);
+    if r.set.is_empty() {
+        out.push_str(" nothing ikit can set");
+    }
+    for w in &r.set {
+        out.push_str(&format!("\n  ikit sets {}: {}", w.name, w.how));
+    }
+    if !r.asked.is_empty() {
+        out.push_str(&format!("\n  still asked: {}", r.asked.join(", ")));
+    }
+    for h in &r.hints {
+        out.push_str(&format!("\n  hint: {h}"));
+    }
+    out
 }
 
 fn render_entry(ctx: &Ctx, e: &RegistryEntry) -> anyhow::Result<()> {

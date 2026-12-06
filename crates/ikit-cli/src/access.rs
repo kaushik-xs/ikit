@@ -100,11 +100,13 @@ impl Command {
                 | RegistryCmd::Search { .. }
                 | RegistryCmd::Tags { .. }
                 | RegistryCmd::Logins
+                | RegistryCmd::Wire { dry_run: true, .. }
                 | RegistryCmd::Builtin(BuiltinCmd::List)
                 | RegistryCmd::Ghcr {
                     cmd: None | Some(GhcrCmd::Owners),
                 } => Read,
                 RegistryCmd::Add(_)
+                | RegistryCmd::Wire { .. }
                 | RegistryCmd::Set(_)
                 | RegistryCmd::Version(_)
                 | RegistryCmd::Rm { .. }

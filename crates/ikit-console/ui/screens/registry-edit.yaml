@@ -179,6 +179,40 @@ root:
                           - { action: submit, endpoint: /api/registry/sync, body: { org: "{{ org }}", name: "{{ service.name }}" }, into: resp }
                           - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
 
+    # ── Values ikit can set (`ikit registry wire`)
+    - type: if
+      props: { when: "{{ wire.show }}" }
+      children:
+        - type: ui-card
+          props: { title: Values ikit can set, description: "Creating a workload asks for these today. ikit can generate or build them instead, so only what needs you is asked." }
+          children:
+            - type: stack
+              props: { gap: 12 }
+              children:
+                - type: ui-data-table
+                  props: { rows: "{{ wire.set }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, title: Values ikit can set }
+                  children:
+                    - { type: ui-data-table-column, props: { field: name, label: Value } }
+                    - { type: ui-data-table-column, props: { field: how, label: How ikit sets it } }
+                - type: if
+                  props: { when: "{{ wire.asked != '' }}" }
+                  children:
+                    - { type: text, props: { value: "{{ 'Still asked, because they need you: ' + wire.asked }}" }, attrs: { class: mut } }
+                - type: list
+                  props: { items: "{{ wire.hints }}", as: h }
+                  children:
+                    - { type: ui-alert, props: { variant: info, description: "{{ h }}" } }
+                - type: element
+                  style: { display: flex, gap: 12, align-items: center }
+                  children:
+                    - type: ui-button
+                      props: { label: Let ikit set these }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/registry/wire, body: { org: "{{ org }}", name: "{{ service.name }}" }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                    - { type: text, props: { value: "{{ 'Changes ' + wire.versions + (wire.versions == 1 ? ' version' : ' versions') + ' in place. A workload that already has a value keeps it.' }}" }, attrs: { class: mut }, style: { font-size: 12 } }
+
     # ── Versions
     - type: ui-card
       props: { title: Versions, description: "Newest first. A deprecated version is skipped by latest and ranges but still runs where pinned." }
