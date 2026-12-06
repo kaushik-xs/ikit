@@ -801,6 +801,7 @@ async fn expose_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
         return bad("a path starts with /, e.g. /api");
     }
     let deploy = b["deploy"] == true;
+    let keep = b["keepPrefix"] == true;
     let mut steps = vec!["Expose"];
     if deploy {
         steps.push("Deploy");
@@ -828,6 +829,9 @@ async fn expose_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
             }
             if !path.is_empty() {
                 a.extend(["--path", path.as_str()]);
+                if keep {
+                    a.push("--keep-prefix");
+                }
             }
             ctx.ikit(&a).await?;
             if deploy {

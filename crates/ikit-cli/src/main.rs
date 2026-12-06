@@ -237,6 +237,10 @@ enum Command {
         /// Path prefix, e.g. /api.
         #[arg(long)]
         path: Option<String>,
+        /// With --path: pass the prefix on instead of stripping it, for apps served under a
+        /// base path (e.g. /proxy on launchpad, or a Next.js basePath).
+        #[arg(long, requires = "path")]
+        keep_prefix: bool,
         /// Only check the proxy and DNS; change nothing.
         #[arg(long)]
         check: bool,
@@ -493,8 +497,9 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
             domain,
             port,
             path,
+            keep_prefix,
             check,
-        } => cmd::route::expose(ctx, &service, &domain, port, path, check).await,
+        } => cmd::route::expose(ctx, &service, &domain, port, path, keep_prefix, check).await,
         Command::Ask { question } => cmd::doctor::ask(ctx, &question.join(" ")).await,
         Command::Env(c) => cmd::env::run(ctx, c).await,
     }

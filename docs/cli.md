@@ -1615,6 +1615,7 @@ Expose a service on a domain through the target's reverse proxy, in one step: ch
 - `--domain` The domain, e.g. app.acme.com
 - `--port` Container port number or registry port name (default: `http`, else the first)
 - `--path` Path prefix, e.g. /api
+- `--keep-prefix` With --path: pass the prefix on instead of stripping it, for apps served under a base path (e.g. /proxy on launchpad, or a Next.js basePath)
 - `--check` Only check the proxy and DNS; change nothing
 
 ## `ikit version`

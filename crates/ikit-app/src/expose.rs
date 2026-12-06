@@ -103,6 +103,7 @@ impl App {
         domain: &str,
         port: Option<String>,
         path: Option<String>,
+        keep_prefix: bool,
     ) -> Result<(Route, DomainCheck)> {
         let check = self.expose_check(workload, domain).await?;
         if !check.proxy {
@@ -120,7 +121,7 @@ impl App {
                     static_dir: None,
                     spa: false,
                     to: None,
-                    keep_prefix: false,
+                    keep_prefix,
                 },
             )
             .await?;
@@ -192,7 +193,7 @@ mod tests {
             check.todo
         );
         let e = app
-            .expose(wl, "web", "app.example.invalid", None, None)
+            .expose(wl, "web", "app.example.invalid", None, None, false)
             .await
             .unwrap_err();
         assert!(e.to_string().contains("doesn't install it unasked"), "{e}");
