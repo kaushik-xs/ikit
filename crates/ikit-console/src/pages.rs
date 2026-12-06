@@ -1457,6 +1457,16 @@ pub fn resolve_instances(
     Ok((chosen, needs))
 }
 
+/// Which value each form slot holds (`service.KEY,…`, slot order). The form posts it back so
+/// the server refuses values whose slots moved because the registry changed meanwhile.
+pub fn asked_sig(needs: &[Json]) -> String {
+    needs
+        .iter()
+        .map(|n| format!("{}.{}", st(&n["service"]), st(&n["key"])))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// The registry services the workloads `wl` links to run: what it needn't run itself.
 pub async fn linked_services(org: &str, wl: &str) -> Vec<String> {
     let links = json_or(&["--org", org, "wl", "links", wl], json!({})).await;
@@ -1892,6 +1902,7 @@ pub async fn workload_new(
                 .collect::<Vec<_>>()
         );
         d["chosen"] = json!(chosen);
+        d["asked"] = json!(asked_sig(&needs));
         d["needs"] = json!(needs);
         d["servicesCsv"] = json!(names.join(","));
         d["firstEnv"] = json!(env);
@@ -2159,6 +2170,7 @@ pub async fn service_new(
             .collect();
         d["depsAdded"] = json!(chosen.iter().filter(|c| c["added"] == true).count());
         d["chosen"] = json!(chosen);
+        d["asked"] = json!(asked_sig(&needs));
         d["needs"] = json!(needs);
         d["servicesCsv"] = json!(names.join(","));
         d["group"] = json!(group);

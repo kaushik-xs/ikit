@@ -1,11 +1,12 @@
 # Import a registry and the hook scripts into an org: a registry.yaml on this machine, or
 # pasted (`text`: the console writes it to a temporary file for `ikit registry import`).
-# Data: org, orgOptions, registryFile, scriptsDir (defaults from deploy/regere).
+# Data: org, orgOptions, registryFile, scriptsDir (deploy/regere's, shown as examples:
+# prefilled, one click would import the team registry into whatever org is picked).
 version: 1
 state:
   iOrg: "{{ org }}"
-  file: "{{ registryFile }}"
-  scripts: "{{ scriptsDir }}"
+  file: ""
+  scripts: ""
   src: file
   text: ""
 root:
@@ -13,7 +14,7 @@ root:
   props: { gap: 20 }
   children:
     - { type: ui-breadcrumb, props: { items: [ { label: Registry, href: /registry }, { label: Import } ] } }
-    - { type: include, props: { name: head-text, with: { title: Import a registry, text: "Adds new services and versions and updates changed ones. Existing versions in use stay. The scripts are the hooks' library: create-service-dbs, seed-app, seed-platform-gw." } } }
+    - { type: include, props: { name: head-text, with: { title: Import a registry, text: "Adds new services and versions and updates changed ones in place: workloads pick a change up on their next deploy. The scripts are the hooks' library: create-service-dbs, seed-app, seed-platform-gw." } } }
     - type: element
       style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
       children:
@@ -33,7 +34,7 @@ root:
                       props: { value: file, label: A file on this machine }
                       children:
                         - type: ui-field
-                          props: { label: Registry file, description: "e.g. deploy/regere/registry.yaml in the ikit repo" }
+                          props: { label: Registry file, description: "e.g. {{ registryFile }}" }
                           children: [ { type: ui-input, props: { bind: file } } ]
                     - type: ui-tab-panel
                       props: { value: paste, label: Paste it }
@@ -46,7 +47,7 @@ root:
               children:
                 - type: ui-field
                   props: { label: Scripts folder on this machine, description: "Every *.sh is added to the org's script library; empty skips it. Scripts can also be added one by one in Scripts." }
-                  children: [ { type: ui-input, props: { bind: scripts } } ]
+                  children: [ { type: ui-input, props: { bind: scripts, placeholder: "{{ scriptsDir }}" } } ]
         - type: ui-card
           props: { title: Summary }
           children:

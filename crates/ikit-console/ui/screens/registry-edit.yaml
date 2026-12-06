@@ -29,6 +29,7 @@ state:
   setNotes: ''
   setPorts: ''
   setPublicPorts: ''
+  setCommand: ''
   detail: null
   # The Env card: the version shown, whether changes go to later versions too, the variable
   # being added or changed, and a .env being imported.
@@ -378,12 +379,15 @@ root:
                 - type: ui-field
                   props: { label: Add ports browsers use, description: "PORT[:NAME]: a UI or its API. Open it in a browser publishes these, and other services' public URLs point here." }
                   children: [ { type: ui-input, props: { bind: setPublicPorts, placeholder: "3000:http" } } ]
+                - type: ui-field
+                  props: { label: Command, description: "Replaces the image's command, split on spaces, e.g. a worker on its API's image." }
+                  children: [ { type: ui-input, props: { bind: setCommand, placeholder: "python /app/worker.py" } } ]
         - type: ui-button
-          props: { label: "Save {{ setVersion }}", disabled: "{{ setImage == '' && setNotes == '' && setPorts == '' && setPublicPorts == '' }}" }
+          props: { label: "Save {{ setVersion }}", disabled: "{{ setImage == '' && setNotes == '' && setPorts == '' && setPublicPorts == '' && setCommand == '' }}" }
           style: { margin-top: 14, width: 100% }
           on:
             click:
-              - { action: submit, endpoint: /api/registry/version, body: { org: "{{ org }}", name: "{{ service.name }}", version: "{{ setVersion }}", image: "{{ setImage }}", notes: "{{ setNotes }}", ports: "{{ setPorts }}", publicPorts: "{{ setPublicPorts }}" }, into: resp }
+              - { action: submit, endpoint: /api/registry/version, body: { org: "{{ org }}", name: "{{ service.name }}", version: "{{ setVersion }}", image: "{{ setImage }}", notes: "{{ setNotes }}", ports: "{{ setPorts }}", publicPorts: "{{ setPublicPorts }}", command: "{{ setCommand }}" }, into: resp }
               - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
 
     # ── Env dialogs: add or change a variable, remove one, import a .env

@@ -2654,6 +2654,17 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
 
 /// Creates a workload, adds the picked services group by group (data, platform, app) with
 /// the values asked for, then deploys it if asked.
+/// Refuses a form whose value slots no longer line up with what the services need: slot i
+/// holds needs[i], and a registry edit since the page loaded shifts them, which would put a
+/// value (a secret, even) under another variable.
+fn slots_match(b: &Json, needs: &[Json]) -> Result<(), String> {
+    let sent = s(b, "asked");
+    if sent.is_empty() || sent == pages::asked_sig(needs) {
+        return Ok(());
+    }
+    Err("the values these services need changed since this page loaded (the registry was edited): reload the page and fill them in again".into())
+}
+
 async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
     let (org, env, target, csv, name) = (
         s(&b, "org"),
@@ -2708,11 +2719,15 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         })
         .collect();
     // Slot i holds the value of needs[i].
+    if let Err(e) = slots_match(&b, &needs) {
+        return bad(e);
+    }
     let mut values: Vec<(String, String, String, bool)> = Vec::new();
     for (i, n) in needs.iter().enumerate() {
         let v = s(&b, &format!("v{i}"));
         let (svc, key) = (pages::st(&n["service"]), pages::st(&n["key"]));
-        if v.is_empty() {
+        // An empty plain value is a choice (`BASE_PATH=` at a domain root); a secret isn't.
+        if v.is_empty() && n["secret"] == true {
             return bad(format!("fill in {svc} · {key}"));
         }
         values.push((svc, key, v, n["secret"] == true));
@@ -3275,10 +3290,14 @@ async fn service_add(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
     }
     let mut envs: Vec<(String, String)> = Vec::new();
     let mut cmd_envs: Vec<Vec<(String, String)>> = vec![Vec::new(); cmds.len()];
+    if let Err(e) = slots_match(&b, &needs) {
+        return bad(e);
+    }
     for (i, n) in needs.iter().enumerate() {
         let v = s(&b, &format!("v{i}"));
         let (svc, key) = (pages::st(&n["service"]), pages::st(&n["key"]));
-        if v.is_empty() {
+        // An empty plain value is a choice (`BASE_PATH=` at a domain root); a secret isn't.
+        if v.is_empty() && n["secret"] == true {
             return bad(format!("fill in {svc} · {key}"));
         }
         let Some(c) = cmds.iter().position(|(_, _, own)| own.contains(&svc)) else {
@@ -4131,6 +4150,14 @@ async fn registry_version_set(State(app): State<Shared>, AxJson(b): AxJson<Json>
             return bad("the notes are too long or have line breaks");
         }
         args.push(format!("--notes={notes}"));
+    }
+    // A worker on its API's image needs its own command, e.g. `python /app/worker.py`.
+    let command = s(&b, "command");
+    if !command.is_empty() {
+        if !text_ok(&command) {
+            return bad("the command is too long or has line breaks");
+        }
+        args.push(format!("--command={command}"));
     }
     match &b["deprecated"] {
         Json::Bool(true) => args.push("--deprecate".into()),
