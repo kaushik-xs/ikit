@@ -13,8 +13,10 @@
 mod access;
 mod alerts;
 mod creds;
+mod drafts;
 mod env;
 mod environment;
+mod genvalue;
 mod host_roles;
 mod ikit;
 mod jobs;
@@ -2650,6 +2652,20 @@ async fn workload_new(
 
 /// Part one of Create workload: checks the picks and answers with the address of part two,
 /// which asks for the values they need.
+/// A value for one field of a form, made with the strategy picked next to it
+/// (`genvalue::STRATEGIES`). `slot` comes back as it was sent, so the page knows the field.
+async fn value_generate(AxJson(b): AxJson<Json>) -> Response {
+    let slot = s(&b, "slot");
+    match genvalue::generate(&s(&b, "strategy")).await {
+        Ok(v) => AxJson(json!({ "slot": slot, "value": v })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            AxJson(json!({ "slot": slot, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
     let (org, env, target, name) = (s(&b, "org"), s(&b, "env"), s(&b, "target"), s(&b, "name"));
     let names: Vec<String> = b["services"]
@@ -2695,6 +2711,179 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
         }))
         .into_response(),
         Err(e) => bad(e),
+    }
+}
+
+/// Saves part two of Create workload as a draft (drafts.rs): its values and how each is
+/// generated, by service and key. Plain values go in the drafts file; secrets in the org's
+/// encrypted secrets file (`ikit org secrets draft-put`). The body is the create form's,
+/// with the `g0`… strategies.
+async fn workload_draft_save(AxJson(b): AxJson<Json>) -> Response {
+    let (org, env, target, csv, name) = (
+        s(&b, "org"),
+        s(&b, "env"),
+        s(&b, "target"),
+        s(&b, "services"),
+        s(&b, "name"),
+    );
+    let names: Vec<String> = csv
+        .split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect();
+    let instances = match instances_of(&b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if !name_ok(&org)
+        || !name_ok(&env)
+        || !name_ok(&target)
+        || (names.is_empty() && instances.is_empty())
+        || !names.iter().all(|n| name_ok(n))
+        || !wl_name_ok(&name)
+    {
+        return bad("these picks can't be saved: start again from Create a workload");
+    }
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    let needs = match pages::resolve_instances(&registry, &names, &instances, &[], &[], &[], "") {
+        Ok((_, needs)) => needs,
+        Err(e) => return bad(e),
+    };
+    if let Err(e) = slots_match(&b, &needs) {
+        return bad(e);
+    }
+    let (mut values, mut gens) = (serde_json::Map::new(), serde_json::Map::new());
+    let mut secrets = serde_json::Map::new();
+    for (i, n) in needs.iter().enumerate().take(pages::MAX_NEEDS) {
+        let id = drafts::slot_id(&pages::st(&n["service"]), &pages::st(&n["key"]));
+        let g = s(&b, &format!("g{i}"));
+        if !g.is_empty() {
+            gens.insert(id.clone(), json!(g));
+        }
+        let v = s(&b, &format!("v{i}"));
+        if v.is_empty() {
+            continue;
+        }
+        if n["secret"] == true {
+            secrets.insert(id, json!(v));
+        } else {
+            values.insert(id, json!(v));
+        }
+    }
+    let inst = pages::instances_query(&instances);
+    let key = drafts::key(&org, &env, &target, &names, &inst, &name);
+    let draft = json!({
+        "key": key,
+        "org": org,
+        "env": env,
+        "target": target,
+        "name": name,
+        "services": names,
+        "instances": instances.iter().map(pages::Instance::token).collect::<Vec<_>>().join(","),
+        "secrets": secrets.len(),
+        "url": format!(
+            "/workloads/new?org={org}&env={env}&target={target}&services={}&instances={inst}&name={}",
+            names.join(","),
+            wl_name_query(&name)
+        ),
+        "filled": values.len(),
+        "asked": needs.len(),
+        "values": values,
+        "gens": gens,
+    });
+    // The secrets first: if they can't be kept, nothing is saved and the page says why.
+    let before = drafts::find(&key)
+        .map(|d| drafts::secret_count(&d))
+        .unwrap_or(0);
+    if !secrets.is_empty() || before > 0 {
+        let args = drafts::secrets_args(&draft, "draft-put");
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let env_vars = [(
+            "IKIT_DRAFT_SECRETS".to_string(),
+            Json::Object(secrets.clone()).to_string(),
+        )];
+        if let Err(e) = ikit::secret_call(&refs, &env_vars).await {
+            return bad(format!("couldn't keep the draft's secrets: {e}"));
+        }
+    }
+    match drafts::save(draft) {
+        Ok(d) => AxJson(json!({
+            "saved": d["saved"],
+            "key": d["key"],
+            "filled": d["filled"],
+            "secrets": secrets.len(),
+        }))
+        .into_response(),
+        Err(e) => bad(format!("couldn't save the draft: {e}")),
+    }
+}
+
+/// A draft's secrets, for the form to fill in once it has loaded: `{ slots: { v3: … } }`,
+/// by the slots of what the services ask now. A POST, so they are never in a page and a
+/// read-only viewer can't fetch them.
+async fn workload_draft_secrets(AxJson(b): AxJson<Json>) -> Response {
+    let Some(draft) = drafts::find(&s(&b, "key")) else {
+        return bad("that draft is gone");
+    };
+    if drafts::secret_count(&draft) == 0 {
+        return AxJson(json!({ "slots": {} })).into_response();
+    }
+    let args = drafts::secrets_args(&draft, "draft-get");
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let kept: Json = match ikit::secret_call(&refs, &[]).await {
+        Ok(out) => serde_json::from_str(&out).unwrap_or(json!({})),
+        Err(e) => return bad(format!("couldn't read the draft's secrets: {e}")),
+    };
+    let org = pages::st(&draft["org"]);
+    let names: Vec<String> = pages::arr(&draft["services"])
+        .iter()
+        .map(pages::st)
+        .collect();
+    let instances = instances_of(&json!({ "instances": draft["instances"] })).unwrap_or_default();
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    let needs = match pages::resolve_instances(&registry, &names, &instances, &[], &[], &[], "") {
+        Ok((_, needs)) => needs,
+        Err(e) => return bad(e),
+    };
+    let mut slots = serde_json::Map::new();
+    for (i, n) in needs.iter().enumerate().take(pages::MAX_NEEDS) {
+        let id = drafts::slot_id(&pages::st(&n["service"]), &pages::st(&n["key"]));
+        if n["secret"] == true
+            && let Some(v) = kept[&id].as_str()
+        {
+            slots.insert(format!("v{i}"), json!(v));
+        }
+    }
+    AxJson(json!({ "slots": slots })).into_response()
+}
+
+/// Forgets a draft's secrets in the org's secrets file, if it kept any.
+async fn forget_draft_secrets(draft: &Json) -> anyhow::Result<()> {
+    if drafts::secret_count(draft) > 0 {
+        let args = drafts::secrets_args(draft, "draft-rm");
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        ikit::secret_call(&refs, &[]).await?;
+    }
+    Ok(())
+}
+
+/// Forgets a draft of Create workload, and its secrets.
+async fn workload_draft_delete(AxJson(b): AxJson<Json>) -> Response {
+    if let Some(draft) = drafts::find(&s(&b, "key"))
+        && let Err(e) = forget_draft_secrets(&draft).await
+    {
+        return bad(format!("couldn't forget the draft's secrets: {e}"));
+    }
+    match drafts::remove(&s(&b, "key")) {
+        Ok(()) => AxJson(json!({ "ok": true })).into_response(),
+        Err(e) => bad(format!("couldn't remove the draft: {e}")),
     }
 }
 
@@ -2857,6 +3046,15 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         steps.extend(["Plan".into(), "Apply".into(), "Status".into()]);
     }
     let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    // Its draft is forgotten once the workload exists: sent again, it would make another.
+    let draft = drafts::key(
+        &org,
+        &env,
+        &target,
+        &names,
+        &pages::instances_query(&instances),
+        &name,
+    );
     let key = request_key(&("wl-create", &b));
     let id = app.jobs.start(
         key,
@@ -2892,6 +3090,18 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                 .map(String::from)
                 .ok_or_else(|| anyhow::anyhow!("wl create gave no name"))?;
             ctx.info(format!("created {wl}"));
+            if let Some(d) = drafts::find(&draft) {
+                if drafts::secret_count(&d) > 0 {
+                    let args = drafts::secrets_args(&d, "draft-rm");
+                    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                    if let Err(e) = ctx.ikit(&refs).await {
+                        ctx.info(format!("its draft's secrets are still kept: {e}"));
+                    }
+                }
+                if let Err(e) = drafts::remove(&draft) {
+                    ctx.info(format!("its draft is still saved: {e}"));
+                }
+            }
             ctx.meta_push("created", json!({ "org": org, "wl": wl }));
             ctx.about(&org, &wl);
             // Linked now, so a later step that fails still leads to it.
@@ -4763,6 +4973,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/identity/keypair", post(identity_keypair))
         .route("/registry/new", get(registry_new_page))
         .route("/registry/edit", get(registry_edit_page))
+        .route("/api/values/generate", post(value_generate))
         .route("/api/registry", post(registry_create))
         .route("/api/registry/many", post(registry_create_many))
         .route("/api/catalog", get(catalog_api))
@@ -4803,6 +5014,9 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/delete/services", post(delete_services_api))
         .route("/api/workloads", post(workload_create))
         .route("/api/workloads/values", post(workload_values))
+        .route("/api/workloads/draft", post(workload_draft_save))
+        .route("/api/workloads/draft/delete", post(workload_draft_delete))
+        .route("/api/workloads/draft/secrets", post(workload_draft_secrets))
         .route("/api/secrets", post(secret_set))
         .route("/new", get(new_page))
         .route("/stacks", get(stacks_page))

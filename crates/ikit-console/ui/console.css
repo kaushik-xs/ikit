@@ -1,6 +1,6 @@
 /* The console's look (signed off 2026-12-05, after vercel.com/design.md): monochrome, black / white
    for actions, green / amber / red for state only and always beside an icon or words; light and
-   dark follow the OS. The org's color tints links and focus only (src/render.rs org_theme). */
+   dark follow the OS unless the top bar's Auto / Light / Dark switch says otherwise. The org's color tints links and focus only (src/render.rs org_theme). */
 :root{color-scheme:light dark;
  --k-bg:#ffffff;--k-bg2:#fafafa;--k-bg3:#f2f2f2;--k-fg:#171717;--k-fg2:#4d4d4d;--k-fg3:#8f8f8f;
  --k-line:#eaeaea;--k-line2:#e0e0e0;--k-line3:#c9c9c9;
@@ -76,7 +76,7 @@ body,.ik{background:var(--k-bg);color:var(--k-fg);font:14px/20px "Geist",system-
 .k-empty{text-align:center;padding:48px 16px;display:grid;gap:12px;justify-items:center}
 .k-pulse{animation:kp 1.4s infinite}@keyframes kp{50%{opacity:.35}}@media (prefers-reduced-motion:reduce){.k-pulse{animation:none}.k-bar div{transition:none}}
 @media (max-width:1180px){.k-g.three,.k-g.build{grid-template-columns:1fr 1fr}.k-g.two,.k-g.top{grid-template-columns:minmax(0,1fr)}.k-logo{width:auto}}
-@media (max-width:820px){.k-wrap{grid-template-columns:58px minmax(0,1fr)}.k-side a span,.k-side i,.k-side .f,.k-logo div,.k-when,.k-org{display:none}.k-side{padding:10px 6px}.k-search{margin-right:auto}.k-g.three,.k-g.build{grid-template-columns:minmax(0,1fr)}.k-banner{flex-wrap:wrap}.k-topo{min-width:640px}.k-scroll{overflow-x:auto}}
+@media (max-width:820px){.k-wrap{grid-template-columns:58px minmax(0,1fr)}.k-side a span,.k-side i,.k-side .f,.k-logo div,.k-when,.k-org,.k-scheme{display:none}.k-side{padding:10px 6px}.k-search{margin-right:auto}.k-g.three,.k-g.build{grid-template-columns:minmax(0,1fr)}.k-banner{flex-wrap:wrap}.k-topo{min-width:640px}.k-scroll{overflow-x:auto}}
 .k-contents{display:contents}.k-cnt{margin-left:10px}
 .ik .k-in input{border:0!important;background:transparent!important;box-shadow:none!important;padding:0!important;height:100%;width:100%}
 .ik .k-box,.ik .k-node{color:var(--k-fg)}.k-g.two>aside,.k-g.two>.k-card{align-self:start}

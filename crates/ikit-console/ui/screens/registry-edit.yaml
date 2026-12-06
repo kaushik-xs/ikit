@@ -45,6 +45,8 @@ state:
   envText: ''
   envPreview: null
   envSecrets: ''
+  # Variables picked in the Env table, for removing several at once.
+  envPicked: []
   resp: null
 fragments:
   deprecate:
@@ -275,7 +277,7 @@ root:
                 - type: ui-field
                   props: { label: Version }
                   style: { min-width: 260 }
-                  children: [ { type: ui-select, props: { options: "{{ versionOptions }}", bind: envVersion } } ]
+                  children: [ { type: ui-select, props: { options: "{{ versionOptions }}", bind: envVersion }, on: { change: { action: set_state, key: envPicked, value: [] } } } ]
                 - type: ui-switch
                   props: { label: "Changes go to later versions too", bind: envOnward }
                   style: { padding-bottom: 8 }
@@ -293,7 +295,7 @@ root:
                     - { type: ui-button, props: { label: Export .env, variant: outline, href: "/api/registry/env/export?org={{ org }}&name={{ service.name }}&version={{ envVersion }}" } }
                     - { type: ui-button, props: { label: Compare environments, variant: outline, href: "/registry/env-compare?org={{ org }}&name={{ service.name }}", disabled: "{{ inUse == 0 }}" }, attrs: { title: "{{ inUse == 0 ? 'No environment runs ' + service.name + ' yet' : 'Each variable side by side in every environment running ' + service.name }}" } }
             - type: ui-data-table
-              props: { rows: "{{ envByVersion[envVersion] }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, search: Filter variables, title: Env, emptyText: "{{ service.name }} {{ envVersion }} declares no env vars." }
+              props: { rows: "{{ envByVersion[envVersion] }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, search: Filter variables, title: Env, emptyText: "{{ service.name }} {{ envVersion }} declares no env vars.", selectable: true, bindSelection: envPicked }
               children:
                 - type: ui-data-table-column
                   props: { field: name, label: Variable }
@@ -312,6 +314,13 @@ root:
                 - type: ui-data-table-column
                   props: { field: setCount, label: Environments that set it }
                   children: [ { type: text, props: { value: "{{ row.setIn }}" }, style: { font-size: 12, color: "{{ row.setCount == 0 ? 'var(--color-muted)' : 'inherit' }}", overflow-wrap: anywhere } } ]
+                # Several variables removed in one job, confirmed in env-remove-many.
+                - type: ui-data-table-bulk
+                  children:
+                    - type: ui-button
+                      props: { label: Remove selected…, size: sm, variant: destructive }
+                      attrs: { command: show-modal, commandfor: env-remove-many }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" } ] }
                 - type: ui-data-table-column
                   props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
                   children:
@@ -456,6 +465,23 @@ root:
               on:
                 click:
                   - { action: submit, endpoint: /api/registry/env/remove, body: { org: "{{ org }}", name: "{{ service.name }}", version: "{{ envVersion }}", onward: "{{ envOnward }}", var: "{{ envVar }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+
+    - type: ui-dialog
+      props: { id: env-remove-many, title: "Remove {{ envPicked.length }} variable{{ envPicked.length == 1 ? '' : 's' }}?", description: "From {{ service.name }} {{ envVersion }}{{ envOnward ? ' and every later version that has them' : ' only' }}. An environment that sets a value for one must unset it first." }
+      children:
+        - { type: text, props: { value: "{{ join(envPicked, ', ') }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12.5, overflow-wrap: anywhere } }
+        - type: if
+          props: { when: "{{ resp && resp.error }}" }
+          children: [ { type: ui-alert, props: { variant: destructive, title: Not removed, description: "{{ resp.error }}" } } ]
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: "Remove {{ envPicked.length }} variable{{ envPicked.length == 1 ? '' : 's' }}", variant: destructive, disabled: "{{ envPicked.length == 0 }}" }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/registry/env/remove, body: { org: "{{ org }}", name: "{{ service.name }}", version: "{{ envVersion }}", onward: "{{ envOnward }}", vars: "{{ join(envPicked, ',') }}" }, into: resp }
                   - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
 
     - type: ui-dialog

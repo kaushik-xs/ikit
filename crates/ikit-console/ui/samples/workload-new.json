@@ -158,7 +158,8 @@
       "description": "",
       "id": "authrs.SMTP_PASS",
       "first": true,
-      "count": 2
+      "count": 2,
+      "last": false
     },
     {
       "service": "authrs",
@@ -167,7 +168,8 @@
       "description": "",
       "id": "authrs.TENANT",
       "first": false,
-      "count": 2
+      "count": 2,
+      "last": true
     },
     {
       "service": "dwigital-shell",
@@ -176,7 +178,8 @@
       "description": "",
       "id": "dwigital-shell.BASE_URL",
       "first": true,
-      "count": 2
+      "count": 2,
+      "last": false
     },
     {
       "service": "dwigital-shell",
@@ -185,7 +188,8 @@
       "description": "",
       "id": "dwigital-shell.TENANT",
       "first": false,
-      "count": 2
+      "count": 2,
+      "last": true
     },
     {
       "service": "launchpad",
@@ -194,7 +198,8 @@
       "description": "",
       "id": "launchpad.PLATFORM_GW_URL",
       "first": true,
-      "count": 2
+      "count": 2,
+      "last": false
     },
     {
       "service": "launchpad",
@@ -203,7 +208,8 @@
       "description": "",
       "id": "launchpad.PLATFORM_GW_API_KEY",
       "first": false,
-      "count": 2
+      "count": 2,
+      "last": true
     }
   ],
   "servicesCsv": "authrs",
@@ -335,42 +341,233 @@
     {
       "service": "postgres",
       "key": "POSTGRES_PASSWORD",
-      "how": "generated, kept in the org's secrets"
+      "how": "generated, kept in the org's secrets",
+      "from": ""
     },
     {
       "service": "authrs",
       "key": "DB_PASSWORD",
-      "how": "generated, kept in the org's secrets"
+      "how": "generated, kept in the org's secrets",
+      "from": ""
     },
     {
       "service": "authrs",
       "key": "DATABASE_URL",
-      "how": "built from postgres"
+      "how": "built from postgres",
+      "from": ""
     },
     {
       "service": "authrs",
       "key": "REDIS_URL",
-      "how": "built from valkey"
+      "how": "built from valkey",
+      "from": ""
     },
     {
       "service": "authrs",
       "key": "KV_STORE_ENCRYPTION_KEY",
-      "how": "generated, kept in the org's secrets"
+      "how": "generated, kept in the org's secrets",
+      "from": ""
     },
     {
       "service": "authrs",
       "key": "FRONTEND_URL",
-      "how": "dwigital-shell's public URL"
+      "how": "dwigital-shell's public URL",
+      "from": ""
     },
     {
       "service": "workflow-engine",
       "key": "DB_PASSWORD",
-      "how": "generated, kept in the org's secrets"
+      "how": "generated, kept in the org's secrets",
+      "from": ""
     },
     {
       "service": "workflow-engine",
       "key": "DATABASE_URL",
-      "how": "built from postgres"
+      "how": "built from postgres",
+      "from": ""
     }
+  ],
+  "genOptions": [
+    {
+      "value": "pass-25",
+      "label": "pass generate: 25 letters, digits and symbols"
+    },
+    {
+      "value": "hex-32",
+      "label": "openssl rand -hex 32: 64 hex digits"
+    },
+    {
+      "value": "uuid",
+      "label": "uuidgen: a random UUID"
+    }
+  ],
+  "drafts": [
+    {
+      "key": "acme|qa|local|api,postgres||",
+      "org": "acme",
+      "env": "qa",
+      "target": "local",
+      "name": "",
+      "services": [
+        "api",
+        "postgres"
+      ],
+      "url": "/workloads/new?org=acme&env=qa&target=local&services=api,postgres&instances=&name=",
+      "filled": 3,
+      "asked": 5,
+      "saved": "2026-12-07T10:00:00Z"
+    }
+  ],
+  "draft": {
+    "key": "acme|qa|local|api,postgres||",
+    "org": "acme",
+    "env": "qa",
+    "target": "local",
+    "name": "",
+    "services": [
+      "api",
+      "postgres"
+    ],
+    "url": "/workloads/new?org=acme&env=qa&target=local&services=api,postgres&instances=&name=",
+    "filled": 3,
+    "asked": 5,
+    "saved": "2026-12-07T10:00:00Z",
+    "values": {},
+    "gens": {}
+  },
+  "dv": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "dg": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "handledOnly": [
+    "postgres"
   ]
 }

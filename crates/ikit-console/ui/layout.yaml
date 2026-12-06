@@ -9,7 +9,8 @@
 # action is in the top bar's + Create menu and in the search palette.
 version: 1
 theme:
-  # After vercel.com/design.md (signed off 2026-12-05): light and dark follow the OS.
+  # After vercel.com/design.md (signed off 2026-12-05): light and dark follow the OS, or the
+  # top bar's Auto / Light / Dark switch (ui-theme-toggle).
   tokens:
     color:
       primary: '#171717'
@@ -632,6 +633,16 @@ root:
         - type: text
           props:
             value: '{{ runningJobs }} running'
+    # Light / dark: System follows the OS; a pick is kept in the browser (localStorage) and
+    # rewrites the prefers-color-scheme rules, console.css's included.
+    - type: ui-theme-toggle
+      props:
+        size: sm
+        labels:
+          system: Auto
+          light: Light
+          dark: Dark
+      class: [k-scheme]
     - type: ui-dropdown-menu
       props:
         trigger: + Create

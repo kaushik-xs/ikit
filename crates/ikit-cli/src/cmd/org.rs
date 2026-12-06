@@ -182,6 +182,32 @@ pub enum SecretsCmd {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Keep the secrets of an ikit-console draft (Create a workload, saved partway) in the
+    /// env's secrets file, as `org/<org>/draft/<env>/<id>`. They come as a JSON object in
+    /// IKIT_DRAFT_SECRETS, never as arguments; an empty one forgets them.
+    #[command(hide = true)]
+    DraftPut {
+        #[arg(long)]
+        env: String,
+        #[arg(long)]
+        id: String,
+    },
+    /// Print a console draft's secrets as a JSON object (`{}` when there are none).
+    #[command(hide = true)]
+    DraftGet {
+        #[arg(long)]
+        env: String,
+        #[arg(long)]
+        id: String,
+    },
+    /// Forget a console draft's secrets.
+    #[command(hide = true)]
+    DraftRm {
+        #[arg(long)]
+        env: String,
+        #[arg(long)]
+        id: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -733,6 +759,39 @@ async fn secrets(ctx: &Ctx, cmd: SecretsCmd) -> anyhow::Result<()> {
                 std::process::exit(1);
             }
         }
+        SecretsCmd::DraftPut { env, id } => {
+            let key = draft_key(&org, &env, &id)?;
+            let text = std::env::var("IKIT_DRAFT_SECRETS").unwrap_or_default();
+            let values: std::collections::BTreeMap<String, String> = if text.trim().is_empty() {
+                Default::default()
+            } else {
+                serde_json::from_str(&text).map_err(|e| {
+                    anyhow::anyhow!("IKIT_DRAFT_SECRETS is not a JSON object of strings: {e}")
+                })?
+            };
+            let store = ctx.secrets(&org)?;
+            if values.is_empty() {
+                store.delete(&key)?;
+            } else {
+                store.set(&key, &serde_json::to_string(&values)?)?;
+            }
+            if ctx.output == Output::Json {
+                return print_json(&serde_json::json!({ "saved": values.len() }));
+            }
+            println!("Kept {} draft secret(s) for {env}.", values.len());
+        }
+        SecretsCmd::DraftGet { env, id } => {
+            let key = draft_key(&org, &env, &id)?;
+            let values: serde_json::Value = match ctx.secrets(&org)?.get(&key)? {
+                Some(text) => serde_json::from_str(&text)?,
+                None => serde_json::json!({}),
+            };
+            print_json(&values)?;
+        }
+        SecretsCmd::DraftRm { env, id } => {
+            let key = draft_key(&org, &env, &id)?;
+            ctx.secrets(&org)?.delete(&key)?;
+        }
         SecretsCmd::ForgetKeychain { yes } => {
             let question = format!(
                 "Delete this machine's keychain copies of org `{org}`'s secrets? The encrypted file keeps them."
@@ -752,6 +811,17 @@ async fn secrets(ctx: &Ctx, cmd: SecretsCmd) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Where a console draft's secrets are kept (see [`SecretsCmd::DraftPut`]).
+fn draft_key(org: &str, env: &str, id: &str) -> anyhow::Result<String> {
+    if !ikit_core::is_slug(env) {
+        anyhow::bail!("`{env}` is not an environment name");
+    }
+    if !(8..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        anyhow::bail!("a draft id is 8 to 64 hex digits");
+    }
+    Ok(format!("org/{org}/draft/{env}/{id}"))
 }
 
 /// "org `x`'s secrets" or "org `x`'s prod secrets".

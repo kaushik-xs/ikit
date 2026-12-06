@@ -316,17 +316,36 @@ pub async fn registry_env_save(State(app): State<Shared>, AxJson(b): AxJson<Json
     registry_env_job(&app, &b, title, flags)
 }
 
-/// Removes one var from the image (`registry version set --remove-env`).
+/// Removes vars from the image (`registry version set --remove-env`, once per var): `var`
+/// for one, or `vars` comma separated for the ones picked in the Env table.
 pub async fn registry_env_remove(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
     if let Err(e) = registry_ids(&b) {
         return bad(e);
     }
-    let var = s(&b, "var");
-    if !key_ok(&var) {
-        return bad("pick a variable");
+    let mut vars: Vec<String> = s(&b, "vars")
+        .split(',')
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .collect();
+    if vars.is_empty() {
+        vars.push(s(&b, "var"));
     }
-    let title = format!("Remove {var} from {} {}", s(&b, "name"), s(&b, "version"));
-    registry_env_job(&app, &b, title, vec![format!("--remove-env={var}")])
+    vars.sort();
+    vars.dedup();
+    if let Some(v) = vars.iter().find(|v| !key_ok(v)) {
+        return bad(if v.is_empty() {
+            "pick a variable".to_string()
+        } else {
+            format!("{v} isn't a variable name")
+        });
+    }
+    let what = match vars.as_slice() {
+        [one] => one.clone(),
+        many => format!("{} variables", many.len()),
+    };
+    let title = format!("Remove {what} from {} {}", s(&b, "name"), s(&b, "version"));
+    let flags = vars.iter().map(|v| format!("--remove-env={v}")).collect();
+    registry_env_job(&app, &b, title, flags)
 }
 
 /// What importing `pairs` into the image would do, var by var, and the flags that do it.

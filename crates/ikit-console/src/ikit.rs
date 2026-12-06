@@ -141,6 +141,17 @@ pub async fn json_or(args: &[&str], fallback: Json) -> Json {
     }
 }
 
+/// Runs a command that reads or writes secrets, uncached and unlogged, with `env` (the
+/// secrets) in its environment. Returns its stdout.
+pub async fn secret_call(args: &[&str], env: &[(String, String)]) -> Result<String> {
+    let all: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let out = stream(&all, env, |_, _| {}).await?;
+    if !out.ok {
+        bail!("{}", last_lines(&out.stderr, 3));
+    }
+    Ok(out.stdout)
+}
+
 /// The last `n` non-empty lines of `text`, for error messages.
 pub fn last_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text

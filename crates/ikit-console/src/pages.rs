@@ -1223,6 +1223,13 @@ fn set_by_ikit(var: &Json) -> Option<String> {
     })
 }
 
+/// What ikit fills a value it sets with, as the registry writes it (`template:` bodies
+/// and `service:` links), for the form to show beside it; "" for a generated one.
+fn ikit_formula(var: &Json) -> String {
+    let from = st(&var["from"]);
+    from.strip_prefix("template:").unwrap_or(&from).to_string()
+}
+
 /// The services a workload can be made of: the org's registry, newest versions.
 fn catalog(registry: &Json) -> Vec<Json> {
     let order = |c: &str| match c {
@@ -1235,14 +1242,16 @@ fn catalog(registry: &Json) -> Vec<Json> {
         .map(|s| {
             let v = newest(s);
             let vars = spec_vars(&v);
-            let needs: Vec<Json> = vars
+            let asked: Vec<&Json> = vars.iter().filter(|x| x["needed"] == true).collect();
+            // `first` and `count`: the screen heads each service's values with its name.
+            let needs: Vec<Json> = asked
                 .iter()
-                .filter(|x| x["needed"] == true)
-                .map(|x| json!({ "service": s["name"], "key": x["key"], "secret": x["secret"], "description": x["description"], "id": format!("{}.{}", st(&s["name"]), st(&x["key"])) }))
+                .enumerate()
+                .map(|(n, x)| json!({ "service": s["name"], "key": x["key"], "secret": x["secret"], "description": x["description"], "id": format!("{}.{}", st(&s["name"]), st(&x["key"])), "first": n == 0, "last": n + 1 == asked.len(), "count": asked.len() }))
                 .collect();
             let handled: Vec<Json> = arr(&v["spec"]["env"])
                 .iter()
-                .filter_map(|e| Some(json!({ "service": s["name"], "key": e["name"], "how": set_by_ikit(e)? })))
+                .filter_map(|e| Some(json!({ "service": s["name"], "key": e["name"], "how": set_by_ikit(e)?, "from": ikit_formula(e) })))
                 .collect();
             json!({
                 "name": s["name"],
@@ -1401,7 +1410,7 @@ pub fn resolve_instances(
         let needs: Vec<Json> = vars
             .iter()
             .enumerate()
-            .map(|(n, x)| json!({ "service": i.name, "key": x["key"], "secret": x["secret"], "description": x["description"], "id": format!("{}.{}", i.name, st(&x["key"])), "first": n == 0, "count": vars.len() }))
+            .map(|(n, x)| json!({ "service": i.name, "key": x["key"], "secret": x["secret"], "description": x["description"], "id": format!("{}.{}", i.name, st(&x["key"])), "first": n == 0, "last": n + 1 == vars.len(), "count": vars.len() }))
             .collect();
         let shown = e["display_name"]
             .as_str()
@@ -1418,6 +1427,10 @@ pub fn resolve_instances(
             "description": e["description"].as_str().unwrap_or(""),
             "version": v["version"],
             "needs": needs,
+            "handled": arr(&v["spec"]["env"])
+                .iter()
+                .filter_map(|x| Some(json!({ "service": i.name, "key": x["name"], "how": set_by_ikit(x)?, "from": ikit_formula(x) })))
+                .collect::<Vec<_>>(),
             "icon": e["icon"].as_str().unwrap_or(""),
             "glyph": glyph(&st(&e["category"])),
         }));
@@ -1868,6 +1881,7 @@ pub async fn workload_new(
         "services": services,
         "needs": needs,
         "handled": [],
+        "handledOnly": [],
         "chosen": Json::Null,
         "firstEnv": envs.first().map(|e| e["value"].clone()).unwrap_or(Json::Null),
         "firstTarget": targets.first().map(|e| e["value"].clone()).unwrap_or(Json::Null),
@@ -1876,7 +1890,14 @@ pub async fn workload_new(
         "nameVars": name_vars,
         "firstName": name.unwrap_or(""),
         "serviceOptions": service_options(&registry),
+        "genOptions": crate::genvalue::options(),
         "instancesCsv": "",
+        // Drafts (drafts.rs): the org's, to pick up again, and in part 2 the one of these
+        // picks, its values in the form's slots (dv, and how each is generated, dg).
+        "drafts": crate::drafts::of_org(&org),
+        "draft": Json::Null,
+        "dv": vec![""; MAX_NEEDS],
+        "dg": vec![""; MAX_NEEDS],
     });
     if let Some((env, target, csv, instances)) = picks {
         let names: Vec<String> = csv
@@ -1901,12 +1922,44 @@ pub async fn workload_new(
                 .flat_map(|s| arr(&s["handled"]))
                 .collect::<Vec<_>>()
         );
+        // Services with values ikit sets but none to ask: the form heads them on their own.
+        d["handledOnly"] = json!(
+            chosen
+                .iter()
+                .filter(|c| arr(&c["needs"]).is_empty() && !arr(&c["handled"]).is_empty())
+                .map(|c| c["name"].clone())
+                .collect::<Vec<_>>()
+        );
         d["chosen"] = json!(chosen);
         d["asked"] = json!(asked_sig(&needs));
         d["needs"] = json!(needs);
         d["servicesCsv"] = json!(names.join(","));
         d["firstEnv"] = json!(env);
         d["firstTarget"] = json!(target);
+        let key = crate::drafts::key(
+            &org,
+            env,
+            target,
+            &names,
+            &instances_query(&instances),
+            name.unwrap_or(""),
+        );
+        if let Some(draft) = crate::drafts::find(&key) {
+            let (mut dv, mut dg) = (
+                vec![String::new(); MAX_NEEDS],
+                vec![String::new(); MAX_NEEDS],
+            );
+            for (i, n) in needs.iter().enumerate().take(MAX_NEEDS) {
+                let id = crate::drafts::slot_id(&st(&n["service"]), &st(&n["key"]));
+                if n["secret"] != true {
+                    dv[i] = st(&draft["values"][&id]);
+                }
+                dg[i] = st(&draft["gens"][&id]);
+            }
+            d["dv"] = json!(dv);
+            d["dg"] = json!(dg);
+            d["draft"] = draft;
+        }
     }
     Ok(d)
 }
@@ -2131,6 +2184,7 @@ pub async fn service_new(
         "needs": [],
         "stores": [],
         "serviceOptions": service_options(&registry),
+        "genOptions": crate::genvalue::options(),
         "instancesCsv": "",
     });
     if let (Some((csv, group, instances)), Some(wl)) = (picks, &wl) {

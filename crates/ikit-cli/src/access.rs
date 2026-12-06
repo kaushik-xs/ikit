@@ -60,12 +60,15 @@ impl Command {
                 OrgCmd::Secrets(s) => match s {
                     SecretsCmd::List
                     | SecretsCmd::ForgetKeychain { .. }
-                    | SecretsCmd::Check { .. } => Read,
+                    | SecretsCmd::Check { .. }
+                    | SecretsCmd::DraftGet { .. } => Read,
                     SecretsCmd::Init { .. }
                     | SecretsCmd::Grant { .. }
                     | SecretsCmd::Revoke { .. }
                     | SecretsCmd::Split { .. }
-                    | SecretsCmd::Merge { .. } => Write,
+                    | SecretsCmd::Merge { .. }
+                    | SecretsCmd::DraftPut { .. }
+                    | SecretsCmd::DraftRm { .. } => Write,
                 },
                 // Restore rewrites the local copy, which the write session then pushes.
                 OrgCmd::Restore { .. }

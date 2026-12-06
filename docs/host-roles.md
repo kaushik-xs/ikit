@@ -35,7 +35,7 @@ How a run goes:
   from its last run; the rest are defaults.
 - Every role runs **as root** over the target's SSH connection: as root, or with
   `sudo -n` (passwordless sudo). The host must have apt (Debian, Ubuntu). It was tested on
-  Ubuntu 24.04 and 26.04.
+  Ubuntu 26.04.
 - One role at a time per host (`/etc/ikit/roles.lock`); apt waits for another apt (an edge
   install, unattended-upgrades) instead of failing.
 - **A target that is this machine** is refused unless you pass `--this-machine`. Checking it

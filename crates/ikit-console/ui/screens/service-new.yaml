@@ -89,6 +89,76 @@ state:
   v61: ''
   v62: ''
   v63: ''
+  # How each value is generated (genvalue::STRATEGIES ids), the last answer of
+  # /api/values/generate ({ slot, value } or { slot, error }), the secrets shown.
+  g0: ''
+  g1: ''
+  g2: ''
+  g3: ''
+  g4: ''
+  g5: ''
+  g6: ''
+  g7: ''
+  g8: ''
+  g9: ''
+  g10: ''
+  g11: ''
+  g12: ''
+  g13: ''
+  g14: ''
+  g15: ''
+  g16: ''
+  g17: ''
+  g18: ''
+  g19: ''
+  g20: ''
+  g21: ''
+  g22: ''
+  g23: ''
+  g24: ''
+  g25: ''
+  g26: ''
+  g27: ''
+  g28: ''
+  g29: ''
+  g30: ''
+  g31: ''
+  g32: ''
+  g33: ''
+  g34: ''
+  g35: ''
+  g36: ''
+  g37: ''
+  g38: ''
+  g39: ''
+  g40: ''
+  g41: ''
+  g42: ''
+  g43: ''
+  g44: ''
+  g45: ''
+  g46: ''
+  g47: ''
+  g48: ''
+  g49: ''
+  g50: ''
+  g51: ''
+  g52: ''
+  g53: ''
+  g54: ''
+  g55: ''
+  g56: ''
+  g57: ''
+  g58: ''
+  g59: ''
+  g60: ''
+  g61: ''
+  g62: ''
+  g63: ''
+  gen: null
+  shown: []
+  # The services whose values are folded away.
+  collapsed: []
   b0: ''
   b1: ''
   b2: ''
@@ -162,18 +232,133 @@ fragments:
       - type: if
         props: { when: "{{ needs[i].first }}" }
         children:
+          # Each service's values are a panel: its header folds and opens them.
           - type: element
-            style: { display: flex, gap: 8, align-items: baseline, border-top: "1px solid var(--k-line)", padding-top: 12, margin-top: 4 }
+            props: { tag: button }
+            attrs: { type: button, aria-expanded: "{{ !includes(collapsed, needs[i].service) }}", title: "{{ includes(collapsed, needs[i].service) ? 'Show these values' : 'Hide these values' }}" }
+            style: { display: flex, gap: 8, align-items: baseline, width: 100%, text-align: start, background: none, border: none, border-top: "1px solid var(--k-line)", padding: "12px 0 0", margin-top: 4, color: inherit, font: inherit, cursor: pointer }
+            on: { click: { action: set_state, key: collapsed, value: "{{ toggle(collapsed, needs[i].service) }}" } }
             children:
+              - { type: text, props: { tag: span, value: "{{ includes(collapsed, needs[i].service) ? '▸' : '▾' }}" }, attrs: { class: mut }, style: { width: 12 } }
               - { type: text, props: { tag: b, value: "{{ needs[i].service }}" } }
               - { type: text, props: { tag: span, value: "{{ needs[i].count + (needs[i].count == 1 ? ' value' : ' values') }}" }, attrs: { class: mut }, style: { font-size: 12 } }
-      - type: ui-field
-        props:
-          label: "{{ needs[i].key + (needs[i].secret ? ' (secret)' : '') }}"
-          description: "{{ needs[i].description == '' ? (needs[i].secret ? 'Kept in the encrypted org secrets file, never shown again.' : 'Required by the service. Leave it empty to set it to an empty value.') : needs[i].description }}"
+      - type: if
+        props: { when: "{{ !includes(collapsed, needs[i].service) }}" }
         children:
-          - type: ui-input
-            props: { bind: "{{ slot }}", type: "{{ needs[i].secret ? 'password' : 'text' }}", placeholder: "{{ needs[i].secret ? '••••••••' : needs[i].key }}" }
+          - type: ui-field
+            props:
+              label: "{{ needs[i].key + (needs[i].secret ? ' (secret)' : '') + ' · ' + needs[i].service }}"
+              description: "{{ needs[i].description == '' ? (needs[i].secret ? 'Kept in the encrypted org secrets file, never shown again.' : 'Required by the service. Leave it empty to set it to an empty value.') : needs[i].description }}"
+            children:
+              - type: element
+                style: { display: flex, gap: 8, align-items: center, flex-wrap: wrap }
+                children:
+                  - type: ui-input-group
+                    style: { flex: "1 1 240px" }
+                    children:
+                      # Two inputs on the same key: an input's type isn't changed in place.
+                      - type: if
+                        props: { when: "{{ needs[i].secret && !includes(shown, slot) }}" }
+                        children:
+                          - { type: ui-input, props: { bind: "{{ slot }}", type: password, placeholder: "••••••••" } }
+                      - type: if
+                        props: { when: "{{ !needs[i].secret || includes(shown, slot) }}" }
+                        children:
+                          - { type: ui-input, props: { bind: "{{ slot }}", type: text, placeholder: "{{ needs[i].key }}" }, attrs: { autocomplete: "off", spellcheck: "false" } }
+                      # The eye: a secret is hidden until it's asked for.
+                      - type: if
+                        props: { when: "{{ needs[i].secret && !includes(shown, slot) }}" }
+                        children:
+                          - type: ui-button
+                            props: { icon: eye, size: icon, variant: ghost }
+                            attrs: { aria-label: Show the value, title: Show the value }
+                            on: { click: { action: set_state, key: shown, value: "{{ toggle(shown, slot) }}" } }
+                      - type: if
+                        props: { when: "{{ needs[i].secret && includes(shown, slot) }}" }
+                        children:
+                          - type: ui-button
+                            props: { icon: eye-off, size: icon, variant: ghost }
+                            attrs: { aria-label: Hide the value, title: Hide the value }
+                            on: { click: { action: set_state, key: shown, value: "{{ toggle(shown, slot) }}" } }
+                  # Generate: pick how first (genvalue::STRATEGIES), then the button fills the field.
+                  - type: ui-select
+                    props: { bind: "{{ gkey }}", options: "{{ genOptions }}", placeholder: "Generate with…" }
+                    attrs: { aria-label: How to generate it }
+                    style: { flex: "0 1 280px" }
+                  - type: ui-button
+                    props: { label: Generate, icon: refresh, variant: outline, disabled: "{{ gval == '' || gval == null }}" }
+                    attrs: { title: "{{ gval == '' || gval == null ? 'Pick how to generate it first' : 'Fill it with a generated value' }}" }
+                    on:
+                      click:
+                      - { action: submit, endpoint: /api/values/generate, body: { slot: "{{ slot }}", strategy: "{{ gval }}" }, into: gen }
+                      - { action: set_state, when: "{{ gen.slot == 'v0' && gen.value != null }}", key: v0, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v1' && gen.value != null }}", key: v1, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v2' && gen.value != null }}", key: v2, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v3' && gen.value != null }}", key: v3, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v4' && gen.value != null }}", key: v4, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v5' && gen.value != null }}", key: v5, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v6' && gen.value != null }}", key: v6, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v7' && gen.value != null }}", key: v7, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v8' && gen.value != null }}", key: v8, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v9' && gen.value != null }}", key: v9, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v10' && gen.value != null }}", key: v10, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v11' && gen.value != null }}", key: v11, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v12' && gen.value != null }}", key: v12, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v13' && gen.value != null }}", key: v13, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v14' && gen.value != null }}", key: v14, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v15' && gen.value != null }}", key: v15, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v16' && gen.value != null }}", key: v16, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v17' && gen.value != null }}", key: v17, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v18' && gen.value != null }}", key: v18, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v19' && gen.value != null }}", key: v19, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v20' && gen.value != null }}", key: v20, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v21' && gen.value != null }}", key: v21, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v22' && gen.value != null }}", key: v22, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v23' && gen.value != null }}", key: v23, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v24' && gen.value != null }}", key: v24, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v25' && gen.value != null }}", key: v25, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v26' && gen.value != null }}", key: v26, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v27' && gen.value != null }}", key: v27, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v28' && gen.value != null }}", key: v28, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v29' && gen.value != null }}", key: v29, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v30' && gen.value != null }}", key: v30, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v31' && gen.value != null }}", key: v31, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v32' && gen.value != null }}", key: v32, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v33' && gen.value != null }}", key: v33, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v34' && gen.value != null }}", key: v34, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v35' && gen.value != null }}", key: v35, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v36' && gen.value != null }}", key: v36, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v37' && gen.value != null }}", key: v37, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v38' && gen.value != null }}", key: v38, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v39' && gen.value != null }}", key: v39, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v40' && gen.value != null }}", key: v40, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v41' && gen.value != null }}", key: v41, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v42' && gen.value != null }}", key: v42, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v43' && gen.value != null }}", key: v43, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v44' && gen.value != null }}", key: v44, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v45' && gen.value != null }}", key: v45, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v46' && gen.value != null }}", key: v46, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v47' && gen.value != null }}", key: v47, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v48' && gen.value != null }}", key: v48, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v49' && gen.value != null }}", key: v49, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v50' && gen.value != null }}", key: v50, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v51' && gen.value != null }}", key: v51, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v52' && gen.value != null }}", key: v52, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v53' && gen.value != null }}", key: v53, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v54' && gen.value != null }}", key: v54, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v55' && gen.value != null }}", key: v55, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v56' && gen.value != null }}", key: v56, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v57' && gen.value != null }}", key: v57, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v58' && gen.value != null }}", key: v58, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v59' && gen.value != null }}", key: v59, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v60' && gen.value != null }}", key: v60, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v61' && gen.value != null }}", key: v61, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v62' && gen.value != null }}", key: v62, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v63' && gen.value != null }}", key: v63, value: "{{ gen.value }}" }
+              - type: if
+                props: { when: "{{ gen != null && gen.slot == slot && gen.error != null }}" }
+                children:
+                  - { type: text, props: { value: "{{ gen.error }}" }, attrs: { class: bad }, style: { font-size: 12 } }
   # Which backend one of a picked service's own buckets or queues goes on, in state key `slot`.
   store-slot:
     type: if
@@ -279,70 +464,70 @@ root:
                               props: { when: "{{ needs.length > 0 }}" }
                               children:
                                 - { type: text, props: { value: "Secrets go straight to the org's encrypted secrets file; they aren't kept by the console or shown in the log." }, attrs: { class: mut } }
-                            - { type: include, props: { name: need-slot, with: { i: 0, slot: v0 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 1, slot: v1 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 2, slot: v2 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 3, slot: v3 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 4, slot: v4 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 5, slot: v5 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 6, slot: v6 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 7, slot: v7 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 8, slot: v8 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 9, slot: v9 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 10, slot: v10 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 11, slot: v11 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 12, slot: v12 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 13, slot: v13 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 14, slot: v14 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 15, slot: v15 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 16, slot: v16 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 17, slot: v17 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 18, slot: v18 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 19, slot: v19 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 20, slot: v20 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 21, slot: v21 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 22, slot: v22 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 23, slot: v23 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 24, slot: v24 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 25, slot: v25 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 26, slot: v26 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 27, slot: v27 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 28, slot: v28 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 29, slot: v29 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 30, slot: v30 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 31, slot: v31 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 32, slot: v32 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 33, slot: v33 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 34, slot: v34 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 35, slot: v35 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 36, slot: v36 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 37, slot: v37 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 38, slot: v38 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 39, slot: v39 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 40, slot: v40 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 41, slot: v41 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 42, slot: v42 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 43, slot: v43 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 44, slot: v44 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 45, slot: v45 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 46, slot: v46 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 47, slot: v47 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 48, slot: v48 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 49, slot: v49 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 50, slot: v50 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 51, slot: v51 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 52, slot: v52 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 53, slot: v53 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 54, slot: v54 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 55, slot: v55 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 56, slot: v56 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 57, slot: v57 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 58, slot: v58 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 59, slot: v59 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 60, slot: v60 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 61, slot: v61 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 62, slot: v62 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 63, slot: v63 } } }
+                            - { type: include, props: { name: need-slot, with: { i: 0, slot: v0, gkey: g0, gval: "{{ g0 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 1, slot: v1, gkey: g1, gval: "{{ g1 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 2, slot: v2, gkey: g2, gval: "{{ g2 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 3, slot: v3, gkey: g3, gval: "{{ g3 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 4, slot: v4, gkey: g4, gval: "{{ g4 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 5, slot: v5, gkey: g5, gval: "{{ g5 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 6, slot: v6, gkey: g6, gval: "{{ g6 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 7, slot: v7, gkey: g7, gval: "{{ g7 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 8, slot: v8, gkey: g8, gval: "{{ g8 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 9, slot: v9, gkey: g9, gval: "{{ g9 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 10, slot: v10, gkey: g10, gval: "{{ g10 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 11, slot: v11, gkey: g11, gval: "{{ g11 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 12, slot: v12, gkey: g12, gval: "{{ g12 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 13, slot: v13, gkey: g13, gval: "{{ g13 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 14, slot: v14, gkey: g14, gval: "{{ g14 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 15, slot: v15, gkey: g15, gval: "{{ g15 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 16, slot: v16, gkey: g16, gval: "{{ g16 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 17, slot: v17, gkey: g17, gval: "{{ g17 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 18, slot: v18, gkey: g18, gval: "{{ g18 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 19, slot: v19, gkey: g19, gval: "{{ g19 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 20, slot: v20, gkey: g20, gval: "{{ g20 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 21, slot: v21, gkey: g21, gval: "{{ g21 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 22, slot: v22, gkey: g22, gval: "{{ g22 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 23, slot: v23, gkey: g23, gval: "{{ g23 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 24, slot: v24, gkey: g24, gval: "{{ g24 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 25, slot: v25, gkey: g25, gval: "{{ g25 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 26, slot: v26, gkey: g26, gval: "{{ g26 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 27, slot: v27, gkey: g27, gval: "{{ g27 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 28, slot: v28, gkey: g28, gval: "{{ g28 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 29, slot: v29, gkey: g29, gval: "{{ g29 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 30, slot: v30, gkey: g30, gval: "{{ g30 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 31, slot: v31, gkey: g31, gval: "{{ g31 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 32, slot: v32, gkey: g32, gval: "{{ g32 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 33, slot: v33, gkey: g33, gval: "{{ g33 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 34, slot: v34, gkey: g34, gval: "{{ g34 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 35, slot: v35, gkey: g35, gval: "{{ g35 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 36, slot: v36, gkey: g36, gval: "{{ g36 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 37, slot: v37, gkey: g37, gval: "{{ g37 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 38, slot: v38, gkey: g38, gval: "{{ g38 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 39, slot: v39, gkey: g39, gval: "{{ g39 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 40, slot: v40, gkey: g40, gval: "{{ g40 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 41, slot: v41, gkey: g41, gval: "{{ g41 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 42, slot: v42, gkey: g42, gval: "{{ g42 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 43, slot: v43, gkey: g43, gval: "{{ g43 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 44, slot: v44, gkey: g44, gval: "{{ g44 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 45, slot: v45, gkey: g45, gval: "{{ g45 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 46, slot: v46, gkey: g46, gval: "{{ g46 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 47, slot: v47, gkey: g47, gval: "{{ g47 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 48, slot: v48, gkey: g48, gval: "{{ g48 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 49, slot: v49, gkey: g49, gval: "{{ g49 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 50, slot: v50, gkey: g50, gval: "{{ g50 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 51, slot: v51, gkey: g51, gval: "{{ g51 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 52, slot: v52, gkey: g52, gval: "{{ g52 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 53, slot: v53, gkey: g53, gval: "{{ g53 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 54, slot: v54, gkey: g54, gval: "{{ g54 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 55, slot: v55, gkey: g55, gval: "{{ g55 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 56, slot: v56, gkey: g56, gval: "{{ g56 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 57, slot: v57, gkey: g57, gval: "{{ g57 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 58, slot: v58, gkey: g58, gval: "{{ g58 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 59, slot: v59, gkey: g59, gval: "{{ g59 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 60, slot: v60, gkey: g60, gval: "{{ g60 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 61, slot: v61, gkey: g61, gval: "{{ g61 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 62, slot: v62, gkey: g62, gval: "{{ g62 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 63, slot: v63, gkey: g63, gval: "{{ g63 }}" } } }
                             - type: if
                               props: { when: "{{ stores.length > 0 }}" }
                               children:

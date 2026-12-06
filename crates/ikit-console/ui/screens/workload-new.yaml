@@ -19,6 +19,9 @@
 # [{ host, ghcr, services }], apis, apiUsers [{ api, users }], s3Options, sqsOptions,
 # firstS3, firstSqs, mode, hasExisting, awsProfiles, awsRegionOf, awsRegionOptions,
 # awsPick, awsPickRegion }.
+# Drafts (drafts.rs): drafts, the org's saved ones [{ key, env, target, name, services,
+# url, filled, asked, saved }]; in part 2 draft, the one of these picks (or null), and
+# dv / dg, its values and generators in the slots' order (64 each, "" where none).
 version: 1
 state:
   step: where
@@ -34,70 +37,147 @@ state:
   step2: values
   furthest2: null
   deploy: true
-  v0: ''
-  v1: ''
-  v2: ''
-  v3: ''
-  v4: ''
-  v5: ''
-  v6: ''
-  v7: ''
-  v8: ''
-  v9: ''
-  v10: ''
-  v11: ''
-  v12: ''
-  v13: ''
-  v14: ''
-  v15: ''
-  v16: ''
-  v17: ''
-  v18: ''
-  v19: ''
-  v20: ''
-  v21: ''
-  v22: ''
-  v23: ''
-  v24: ''
-  v25: ''
-  v26: ''
-  v27: ''
-  v28: ''
-  v29: ''
-  v30: ''
-  v31: ''
-  v32: ''
-  v33: ''
-  v34: ''
-  v35: ''
-  v36: ''
-  v37: ''
-  v38: ''
-  v39: ''
-  v40: ''
-  v41: ''
-  v42: ''
-  v43: ''
-  v44: ''
-  v45: ''
-  v46: ''
-  v47: ''
-  v48: ''
-  v49: ''
-  v50: ''
-  v51: ''
-  v52: ''
-  v53: ''
-  v54: ''
-  v55: ''
-  v56: ''
-  v57: ''
-  v58: ''
-  v59: ''
-  v60: ''
-  v61: ''
-  v62: ''
-  v63: ''
+  v0: '{{ dv[0] }}'
+  v1: '{{ dv[1] }}'
+  v2: '{{ dv[2] }}'
+  v3: '{{ dv[3] }}'
+  v4: '{{ dv[4] }}'
+  v5: '{{ dv[5] }}'
+  v6: '{{ dv[6] }}'
+  v7: '{{ dv[7] }}'
+  v8: '{{ dv[8] }}'
+  v9: '{{ dv[9] }}'
+  v10: '{{ dv[10] }}'
+  v11: '{{ dv[11] }}'
+  v12: '{{ dv[12] }}'
+  v13: '{{ dv[13] }}'
+  v14: '{{ dv[14] }}'
+  v15: '{{ dv[15] }}'
+  v16: '{{ dv[16] }}'
+  v17: '{{ dv[17] }}'
+  v18: '{{ dv[18] }}'
+  v19: '{{ dv[19] }}'
+  v20: '{{ dv[20] }}'
+  v21: '{{ dv[21] }}'
+  v22: '{{ dv[22] }}'
+  v23: '{{ dv[23] }}'
+  v24: '{{ dv[24] }}'
+  v25: '{{ dv[25] }}'
+  v26: '{{ dv[26] }}'
+  v27: '{{ dv[27] }}'
+  v28: '{{ dv[28] }}'
+  v29: '{{ dv[29] }}'
+  v30: '{{ dv[30] }}'
+  v31: '{{ dv[31] }}'
+  v32: '{{ dv[32] }}'
+  v33: '{{ dv[33] }}'
+  v34: '{{ dv[34] }}'
+  v35: '{{ dv[35] }}'
+  v36: '{{ dv[36] }}'
+  v37: '{{ dv[37] }}'
+  v38: '{{ dv[38] }}'
+  v39: '{{ dv[39] }}'
+  v40: '{{ dv[40] }}'
+  v41: '{{ dv[41] }}'
+  v42: '{{ dv[42] }}'
+  v43: '{{ dv[43] }}'
+  v44: '{{ dv[44] }}'
+  v45: '{{ dv[45] }}'
+  v46: '{{ dv[46] }}'
+  v47: '{{ dv[47] }}'
+  v48: '{{ dv[48] }}'
+  v49: '{{ dv[49] }}'
+  v50: '{{ dv[50] }}'
+  v51: '{{ dv[51] }}'
+  v52: '{{ dv[52] }}'
+  v53: '{{ dv[53] }}'
+  v54: '{{ dv[54] }}'
+  v55: '{{ dv[55] }}'
+  v56: '{{ dv[56] }}'
+  v57: '{{ dv[57] }}'
+  v58: '{{ dv[58] }}'
+  v59: '{{ dv[59] }}'
+  v60: '{{ dv[60] }}'
+  v61: '{{ dv[61] }}'
+  v62: '{{ dv[62] }}'
+  v63: '{{ dv[63] }}'
+  # How each value is generated (genvalue::STRATEGIES ids), the last answer of
+  # /api/values/generate ({ slot, value } or { slot, error }), the secrets shown.
+  g0: '{{ dg[0] }}'
+  g1: '{{ dg[1] }}'
+  g2: '{{ dg[2] }}'
+  g3: '{{ dg[3] }}'
+  g4: '{{ dg[4] }}'
+  g5: '{{ dg[5] }}'
+  g6: '{{ dg[6] }}'
+  g7: '{{ dg[7] }}'
+  g8: '{{ dg[8] }}'
+  g9: '{{ dg[9] }}'
+  g10: '{{ dg[10] }}'
+  g11: '{{ dg[11] }}'
+  g12: '{{ dg[12] }}'
+  g13: '{{ dg[13] }}'
+  g14: '{{ dg[14] }}'
+  g15: '{{ dg[15] }}'
+  g16: '{{ dg[16] }}'
+  g17: '{{ dg[17] }}'
+  g18: '{{ dg[18] }}'
+  g19: '{{ dg[19] }}'
+  g20: '{{ dg[20] }}'
+  g21: '{{ dg[21] }}'
+  g22: '{{ dg[22] }}'
+  g23: '{{ dg[23] }}'
+  g24: '{{ dg[24] }}'
+  g25: '{{ dg[25] }}'
+  g26: '{{ dg[26] }}'
+  g27: '{{ dg[27] }}'
+  g28: '{{ dg[28] }}'
+  g29: '{{ dg[29] }}'
+  g30: '{{ dg[30] }}'
+  g31: '{{ dg[31] }}'
+  g32: '{{ dg[32] }}'
+  g33: '{{ dg[33] }}'
+  g34: '{{ dg[34] }}'
+  g35: '{{ dg[35] }}'
+  g36: '{{ dg[36] }}'
+  g37: '{{ dg[37] }}'
+  g38: '{{ dg[38] }}'
+  g39: '{{ dg[39] }}'
+  g40: '{{ dg[40] }}'
+  g41: '{{ dg[41] }}'
+  g42: '{{ dg[42] }}'
+  g43: '{{ dg[43] }}'
+  g44: '{{ dg[44] }}'
+  g45: '{{ dg[45] }}'
+  g46: '{{ dg[46] }}'
+  g47: '{{ dg[47] }}'
+  g48: '{{ dg[48] }}'
+  g49: '{{ dg[49] }}'
+  g50: '{{ dg[50] }}'
+  g51: '{{ dg[51] }}'
+  g52: '{{ dg[52] }}'
+  g53: '{{ dg[53] }}'
+  g54: '{{ dg[54] }}'
+  g55: '{{ dg[55] }}'
+  g56: '{{ dg[56] }}'
+  g57: '{{ dg[57] }}'
+  g58: '{{ dg[58] }}'
+  g59: '{{ dg[59] }}'
+  g60: '{{ dg[60] }}'
+  g61: '{{ dg[61] }}'
+  g62: '{{ dg[62] }}'
+  g63: '{{ dg[63] }}'
+  gen: null
+  shown: []
+  # Values step: the key search, and the answer of saving a draft (drafts.rs) or
+  # forgetting it; draftGone hides the restored notice once it's discarded.
+  keyQ: ''
+  draftResp: null
+  draftGone: false
+  # A draft's secrets, fetched once the page is up: { slots: { v3: … } } or { error }.
+  draftSec: null
+  # The services whose values are folded away.
+  collapsed: []
   # The Access step (part 2): logins for up to three private registries, and where the
   # env's buckets and queues go (setup.rs). Asked only for what's missing.
   lu0: ''
@@ -179,26 +259,181 @@ fragments:
               - type: if
                 props: { when: "{{ s.category == cat }}" }
                 children: [ { type: include, props: { name: pick-card } } ]
-  # One value a picked service needs, in state key `slot`.
+  # The values ikit sets for service `svc` (generated, or built from other services), in
+  # its panel under what's asked: shown, not typed. Searched like the asked keys.
+  ikit-rows:
+    type: list
+    props: { items: "{{ filter(handled, 'service', svc) }}", as: h }
+    style: { display: contents }
+    children:
+      - type: if
+        props: { when: "{{ trim(keyQ) == '' || replace(lower(h.key), lower(trim(keyQ)), '') != lower(h.key) }}" }
+        children:
+          - type: ui-field
+            props: { label: "{{ h.key + ' · ' + h.service }}", description: "{{ 'Set by ikit: ' + h.how + '. Change it later with Set a secret or value.' }}" }
+            children:
+              - type: element
+                style: { display: flex, gap: 8, align-items: center, flex-wrap: wrap }
+                children:
+                  - { type: ui-input, props: { value: "{{ h.from == '' ? 'Generated when the workload is created' : h.from }}", disabled: true }, attrs: { aria-label: "{{ h.key + ' is set by ikit' }}" }, style: { flex: "1 1 240px", font-family: var(--k-mono), font-size: 12 } }
+                  - { type: ui-badge, props: { text: Set by ikit, variant: secondary } }
+  # A panel's header: the service, what it asks and what ikit sets; folds the panel.
+  svc-head:
+    type: element
+    props: { tag: button }
+    attrs: { type: button, aria-expanded: "{{ trim(keyQ) != '' || !includes(collapsed, svc) }}", title: "{{ includes(collapsed, svc) ? 'Show these values' : 'Hide these values' }}" }
+    style: { display: flex, gap: 8, align-items: baseline, width: 100%, text-align: start, background: none, border: none, border-top: "1px solid var(--k-line)", padding: "12px 0 0", margin-top: 4, color: inherit, font: inherit, cursor: pointer }
+    on: { click: { action: set_state, key: collapsed, value: "{{ toggle(collapsed, svc) }}" } }
+    children:
+      - { type: text, props: { tag: span, value: "{{ trim(keyQ) == '' && includes(collapsed, svc) ? '▸' : '▾' }}" }, attrs: { class: mut }, style: { width: 12 } }
+      - { type: text, props: { tag: b, value: "{{ svc }}" } }
+      - { type: text, props: { tag: span, value: "{{ (asked > 0 ? asked + (asked == 1 ? ' to fill in' : ' to fill in') : 'nothing to fill in') + (count(handled, 'service', svc) > 0 ? ' · ' + count(handled, 'service', svc) + ' set by ikit' : '') }}" }, attrs: { class: mut }, style: { font-size: 12 } }
+  # How much of the Values step is filled in: `done` of the asked values (secrets count).
+  values-progress:
+    type: if
+    props: { when: "{{ needs.length > 0 }}" }
+    children:
+      - type: stack
+        props: { gap: 6 }
+        children:
+          - type: element
+            style: { display: flex, gap: 8, align-items: baseline, justify-content: space-between }
+            children:
+              - { type: text, props: { tag: b, value: "{{ round(done * 100 / needs.length) + '% filled in' }}" } }
+              - { type: text, props: { value: "{{ done + ' of ' + needs.length + (needs.length - done > 0 ? ' · ' + (needs.length - done) + ' left' : ' · all done') }}" }, attrs: { class: mut }, style: { font-size: 12 } }
+          - { type: ui-progress, props: { value: "{{ round(done * 100 / needs.length) }}" }, attrs: { aria-label: Values filled in } }
+  # One value a picked service needs, in state key `slot`. While keys are searched for
+  # (keyQ), only the matching ones show, folded services too, under their service's header.
   need-slot:
     type: if
     props: { when: "{{ needs.length > i }}" }
     children:
       - type: if
-        props: { when: "{{ needs[i].first }}" }
+        props: { when: "{{ needs[i].first && (trim(keyQ) == '' || count(filter(needs, 'service', needs[i].service), 'key', trim(keyQ), 'contains') + count(filter(handled, 'service', needs[i].service), 'key', trim(keyQ), 'contains') > 0) }}" }
         children:
-          - type: element
-            style: { display: flex, gap: 8, align-items: baseline, border-top: "1px solid var(--k-line)", padding-top: 12, margin-top: 4 }
+          # Each service's values are a panel: its header folds and opens them.
+          - { type: include, props: { name: svc-head, with: { svc: "{{ needs[i].service }}", asked: "{{ needs[i].count }}" } } }
+      - type: if
+        props: { when: "{{ trim(keyQ) == '' ? !includes(collapsed, needs[i].service) : replace(lower(needs[i].key), lower(trim(keyQ)), '') != lower(needs[i].key) }}" }
+        children:
+          - type: ui-field
+            props:
+              label: "{{ needs[i].key + (needs[i].secret ? ' (secret)' : '') + ' · ' + needs[i].service }}"
+              description: "{{ needs[i].description == '' ? (needs[i].secret ? 'Kept in the encrypted org secrets file, never shown again.' : 'Required by the service. Leave it empty to set it to an empty value.') : needs[i].description }}"
             children:
-              - { type: text, props: { tag: b, value: "{{ needs[i].service }}" } }
-              - { type: text, props: { tag: span, value: "{{ needs[i].count + (needs[i].count == 1 ? ' value' : ' values') }}" }, attrs: { class: mut }, style: { font-size: 12 } }
-      - type: ui-field
-        props:
-          label: "{{ needs[i].key + (needs[i].secret ? ' (secret)' : '') }}"
-          description: "{{ needs[i].description == '' ? (needs[i].secret ? 'Kept in the encrypted org secrets file, never shown again.' : 'Required by the service. Leave it empty to set it to an empty value.') : needs[i].description }}"
+              - type: element
+                style: { display: flex, gap: 8, align-items: center, flex-wrap: wrap }
+                children:
+                  - type: ui-input-group
+                    style: { flex: "1 1 240px" }
+                    children:
+                      # Two inputs on the same key: an input's type isn't changed in place.
+                      - type: if
+                        props: { when: "{{ needs[i].secret && !includes(shown, slot) }}" }
+                        children:
+                          - { type: ui-input, props: { bind: "{{ slot }}", type: password, placeholder: "••••••••" } }
+                      - type: if
+                        props: { when: "{{ !needs[i].secret || includes(shown, slot) }}" }
+                        children:
+                          - { type: ui-input, props: { bind: "{{ slot }}", type: text, placeholder: "{{ needs[i].key }}" }, attrs: { autocomplete: "off", spellcheck: "false" } }
+                      # The eye: a secret is hidden until it's asked for.
+                      - type: if
+                        props: { when: "{{ needs[i].secret && !includes(shown, slot) }}" }
+                        children:
+                          - type: ui-button
+                            props: { icon: eye, size: icon, variant: ghost }
+                            attrs: { aria-label: Show the value, title: Show the value }
+                            on: { click: { action: set_state, key: shown, value: "{{ toggle(shown, slot) }}" } }
+                      - type: if
+                        props: { when: "{{ needs[i].secret && includes(shown, slot) }}" }
+                        children:
+                          - type: ui-button
+                            props: { icon: eye-off, size: icon, variant: ghost }
+                            attrs: { aria-label: Hide the value, title: Hide the value }
+                            on: { click: { action: set_state, key: shown, value: "{{ toggle(shown, slot) }}" } }
+                  # Generate: pick how first (genvalue::STRATEGIES), then the button fills the field.
+                  - type: ui-select
+                    props: { bind: "{{ gkey }}", options: "{{ genOptions }}", placeholder: "Generate with…" }
+                    attrs: { aria-label: How to generate it }
+                    style: { flex: "0 1 280px" }
+                  - type: ui-button
+                    props: { label: Generate, icon: refresh, variant: outline, disabled: "{{ gval == '' || gval == null }}" }
+                    attrs: { title: "{{ gval == '' || gval == null ? 'Pick how to generate it first' : 'Fill it with a generated value' }}" }
+                    on:
+                      click:
+                      - { action: submit, endpoint: /api/values/generate, body: { slot: "{{ slot }}", strategy: "{{ gval }}" }, into: gen }
+                      - { action: set_state, when: "{{ gen.slot == 'v0' && gen.value != null }}", key: v0, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v1' && gen.value != null }}", key: v1, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v2' && gen.value != null }}", key: v2, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v3' && gen.value != null }}", key: v3, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v4' && gen.value != null }}", key: v4, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v5' && gen.value != null }}", key: v5, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v6' && gen.value != null }}", key: v6, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v7' && gen.value != null }}", key: v7, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v8' && gen.value != null }}", key: v8, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v9' && gen.value != null }}", key: v9, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v10' && gen.value != null }}", key: v10, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v11' && gen.value != null }}", key: v11, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v12' && gen.value != null }}", key: v12, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v13' && gen.value != null }}", key: v13, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v14' && gen.value != null }}", key: v14, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v15' && gen.value != null }}", key: v15, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v16' && gen.value != null }}", key: v16, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v17' && gen.value != null }}", key: v17, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v18' && gen.value != null }}", key: v18, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v19' && gen.value != null }}", key: v19, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v20' && gen.value != null }}", key: v20, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v21' && gen.value != null }}", key: v21, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v22' && gen.value != null }}", key: v22, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v23' && gen.value != null }}", key: v23, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v24' && gen.value != null }}", key: v24, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v25' && gen.value != null }}", key: v25, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v26' && gen.value != null }}", key: v26, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v27' && gen.value != null }}", key: v27, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v28' && gen.value != null }}", key: v28, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v29' && gen.value != null }}", key: v29, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v30' && gen.value != null }}", key: v30, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v31' && gen.value != null }}", key: v31, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v32' && gen.value != null }}", key: v32, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v33' && gen.value != null }}", key: v33, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v34' && gen.value != null }}", key: v34, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v35' && gen.value != null }}", key: v35, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v36' && gen.value != null }}", key: v36, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v37' && gen.value != null }}", key: v37, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v38' && gen.value != null }}", key: v38, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v39' && gen.value != null }}", key: v39, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v40' && gen.value != null }}", key: v40, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v41' && gen.value != null }}", key: v41, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v42' && gen.value != null }}", key: v42, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v43' && gen.value != null }}", key: v43, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v44' && gen.value != null }}", key: v44, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v45' && gen.value != null }}", key: v45, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v46' && gen.value != null }}", key: v46, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v47' && gen.value != null }}", key: v47, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v48' && gen.value != null }}", key: v48, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v49' && gen.value != null }}", key: v49, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v50' && gen.value != null }}", key: v50, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v51' && gen.value != null }}", key: v51, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v52' && gen.value != null }}", key: v52, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v53' && gen.value != null }}", key: v53, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v54' && gen.value != null }}", key: v54, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v55' && gen.value != null }}", key: v55, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v56' && gen.value != null }}", key: v56, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v57' && gen.value != null }}", key: v57, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v58' && gen.value != null }}", key: v58, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v59' && gen.value != null }}", key: v59, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v60' && gen.value != null }}", key: v60, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v61' && gen.value != null }}", key: v61, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v62' && gen.value != null }}", key: v62, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v63' && gen.value != null }}", key: v63, value: "{{ gen.value }}" }
+              - type: if
+                props: { when: "{{ gen != null && gen.slot == slot && gen.error != null }}" }
+                children:
+                  - { type: text, props: { value: "{{ gen.error }}" }, attrs: { class: bad }, style: { font-size: 12 } }
+      - type: if
+        props: { when: "{{ needs[i].last && (trim(keyQ) != '' || !includes(collapsed, needs[i].service)) }}" }
         children:
-          - type: ui-input
-            props: { bind: "{{ slot }}", type: "{{ needs[i].secret ? 'password' : 'text' }}", placeholder: "{{ needs[i].secret ? '••••••••' : needs[i].key }}" }
+          - { type: include, props: { name: ikit-rows, with: { svc: "{{ needs[i].service }}" } } }
 root:
   type: stack
   props: { gap: 20 }
@@ -224,6 +459,38 @@ root:
     - type: if
       props: { when: "{{ targetOptions.length > 0 && !chosen }}" }
       children:
+        # Drafts saved from part 2 (drafts.rs), newest first: each opens its values again.
+        - type: if
+          props: { when: "{{ drafts.length > 0 }}" }
+          children:
+            - type: ui-card
+              props: { title: "{{ drafts.length == 1 ? 'A draft to finish' : drafts.length + ' drafts to finish' }}", description: "Workloads whose values were saved partway. Their secrets are in the org's encrypted secrets file until the workload is created or the draft discarded." }
+              children:
+                - type: element
+                  attrs: { class: k-list }
+                  children:
+                    - type: list
+                      props: { items: "{{ drafts }}", as: d }
+                      style: { display: contents }
+                      children:
+                        - type: element
+                          attrs: { class: k-row }
+                          style: { gap: 12, align-items: center, flex-wrap: wrap }
+                          children:
+                            - type: stack
+                              props: { gap: 2 }
+                              style: { flex: "1 1 260px", min-width: 0 }
+                              children:
+                                - { type: text, props: { tag: b, value: "{{ (d.name == '' ? 'Generated name' : d.name) + ' · ' + d.env + ' on ' + d.target }}" } }
+                                - { type: text, props: { value: "{{ join(d.services, ', ') + ' · ' + d.filled + ' of ' + d.asked + ' values · saved ' + relative(d.saved) }}" }, attrs: { class: mut }, style: { font-size: 12 } }
+                            - { type: ui-button, props: { label: Continue, size: sm, href: "{{ d.url }}" } }
+                            - type: ui-button
+                              props: { label: Discard, icon: delete, size: sm, variant: ghost }
+                              attrs: { title: Forget this draft }
+                              on:
+                                click:
+                                  - { action: submit, endpoint: /api/workloads/draft/delete, body: { key: "{{ d.key }}" }, into: resp }
+                                  - { action: navigate, url: "{{ resp.ok ? '/workloads/new?org=' + org : '#notice' }}" }
         - type: ui-card
           children:
             - type: ui-stepper
@@ -335,97 +602,201 @@ root:
                               props: { when: "{{ needs.length > 0 }}" }
                               children:
                                 - { type: text, props: { tag: h4, value: What ikit needs from you }, style: { margin: 0 } }
-                                - { type: text, props: { value: "Only values ikit can't generate or build. Secrets go straight to the org's encrypted secrets file; they aren't kept by the console or shown in the log." }, attrs: { class: mut } }
-                            - { type: include, props: { name: need-slot, with: { i: 0, slot: v0 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 1, slot: v1 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 2, slot: v2 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 3, slot: v3 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 4, slot: v4 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 5, slot: v5 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 6, slot: v6 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 7, slot: v7 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 8, slot: v8 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 9, slot: v9 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 10, slot: v10 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 11, slot: v11 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 12, slot: v12 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 13, slot: v13 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 14, slot: v14 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 15, slot: v15 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 16, slot: v16 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 17, slot: v17 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 18, slot: v18 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 19, slot: v19 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 20, slot: v20 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 21, slot: v21 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 22, slot: v22 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 23, slot: v23 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 24, slot: v24 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 25, slot: v25 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 26, slot: v26 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 27, slot: v27 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 28, slot: v28 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 29, slot: v29 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 30, slot: v30 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 31, slot: v31 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 32, slot: v32 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 33, slot: v33 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 34, slot: v34 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 35, slot: v35 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 36, slot: v36 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 37, slot: v37 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 38, slot: v38 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 39, slot: v39 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 40, slot: v40 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 41, slot: v41 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 42, slot: v42 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 43, slot: v43 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 44, slot: v44 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 45, slot: v45 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 46, slot: v46 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 47, slot: v47 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 48, slot: v48 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 49, slot: v49 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 50, slot: v50 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 51, slot: v51 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 52, slot: v52 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 53, slot: v53 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 54, slot: v54 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 55, slot: v55 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 56, slot: v56 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 57, slot: v57 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 58, slot: v58 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 59, slot: v59 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 60, slot: v60 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 61, slot: v61 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 62, slot: v62 } } }
-                            - { type: include, props: { name: need-slot, with: { i: 63, slot: v63 } } }
-                            # ── What ikit sets itself: generated secrets, URLs built from other services.
-                            - type: if
-                              props: { when: "{{ handled.length > 0 }}" }
-                              children:
-                                - type: element
-                                  props: { tag: details }
-                                  attrs: { class: k-card k-adv }
+                                - { type: text, props: { value: "Fill in what ikit can't generate or build; under each service are the values ikit sets itself. Secrets go straight to the org's encrypted secrets file; they aren't kept by the console or shown in the log." }, attrs: { class: mut } }
+                                - { type: include, props: { name: values-progress, with: { done: "{{ ((needs.length > 0 && v0 != '' ? 1 : 0) + (needs.length > 1 && v1 != '' ? 1 : 0) + (needs.length > 2 && v2 != '' ? 1 : 0) + (needs.length > 3 && v3 != '' ? 1 : 0) + (needs.length > 4 && v4 != '' ? 1 : 0) + (needs.length > 5 && v5 != '' ? 1 : 0) + (needs.length > 6 && v6 != '' ? 1 : 0) + (needs.length > 7 && v7 != '' ? 1 : 0) + (needs.length > 8 && v8 != '' ? 1 : 0) + (needs.length > 9 && v9 != '' ? 1 : 0) + (needs.length > 10 && v10 != '' ? 1 : 0) + (needs.length > 11 && v11 != '' ? 1 : 0) + (needs.length > 12 && v12 != '' ? 1 : 0) + (needs.length > 13 && v13 != '' ? 1 : 0) + (needs.length > 14 && v14 != '' ? 1 : 0) + (needs.length > 15 && v15 != '' ? 1 : 0) + (needs.length > 16 && v16 != '' ? 1 : 0) + (needs.length > 17 && v17 != '' ? 1 : 0) + (needs.length > 18 && v18 != '' ? 1 : 0) + (needs.length > 19 && v19 != '' ? 1 : 0) + (needs.length > 20 && v20 != '' ? 1 : 0) + (needs.length > 21 && v21 != '' ? 1 : 0) + (needs.length > 22 && v22 != '' ? 1 : 0) + (needs.length > 23 && v23 != '' ? 1 : 0) + (needs.length > 24 && v24 != '' ? 1 : 0) + (needs.length > 25 && v25 != '' ? 1 : 0) + (needs.length > 26 && v26 != '' ? 1 : 0) + (needs.length > 27 && v27 != '' ? 1 : 0) + (needs.length > 28 && v28 != '' ? 1 : 0) + (needs.length > 29 && v29 != '' ? 1 : 0) + (needs.length > 30 && v30 != '' ? 1 : 0) + (needs.length > 31 && v31 != '' ? 1 : 0) + (needs.length > 32 && v32 != '' ? 1 : 0) + (needs.length > 33 && v33 != '' ? 1 : 0) + (needs.length > 34 && v34 != '' ? 1 : 0) + (needs.length > 35 && v35 != '' ? 1 : 0) + (needs.length > 36 && v36 != '' ? 1 : 0) + (needs.length > 37 && v37 != '' ? 1 : 0) + (needs.length > 38 && v38 != '' ? 1 : 0) + (needs.length > 39 && v39 != '' ? 1 : 0) + (needs.length > 40 && v40 != '' ? 1 : 0) + (needs.length > 41 && v41 != '' ? 1 : 0) + (needs.length > 42 && v42 != '' ? 1 : 0) + (needs.length > 43 && v43 != '' ? 1 : 0) + (needs.length > 44 && v44 != '' ? 1 : 0) + (needs.length > 45 && v45 != '' ? 1 : 0) + (needs.length > 46 && v46 != '' ? 1 : 0) + (needs.length > 47 && v47 != '' ? 1 : 0) + (needs.length > 48 && v48 != '' ? 1 : 0) + (needs.length > 49 && v49 != '' ? 1 : 0) + (needs.length > 50 && v50 != '' ? 1 : 0) + (needs.length > 51 && v51 != '' ? 1 : 0) + (needs.length > 52 && v52 != '' ? 1 : 0) + (needs.length > 53 && v53 != '' ? 1 : 0) + (needs.length > 54 && v54 != '' ? 1 : 0) + (needs.length > 55 && v55 != '' ? 1 : 0) + (needs.length > 56 && v56 != '' ? 1 : 0) + (needs.length > 57 && v57 != '' ? 1 : 0) + (needs.length > 58 && v58 != '' ? 1 : 0) + (needs.length > 59 && v59 != '' ? 1 : 0) + (needs.length > 60 && v60 != '' ? 1 : 0) + (needs.length > 61 && v61 != '' ? 1 : 0) + (needs.length > 62 && v62 != '' ? 1 : 0) + (needs.length > 63 && v63 != '' ? 1 : 0)) }}" } } }
+                                # Picked up from a draft of these picks (drafts.rs).
+                                - type: if
+                                  props: { when: "{{ draft != null && !draftGone }}" }
                                   children:
-                                    - { type: text, props: { tag: summary, value: "{{ 'Set by ikit (' + handled.length + ')' }}" } }
-                                    - type: stack
-                                      props: { gap: 6 }
-                                      style: { padding-top: 8 }
+                                    # Its secrets come from the org's secrets file once the page is up
+                                    # (a POST: never in the page), into their slots.
+                                    - type: element
+                                      attrs: { class: k-card }
+                                      style: { display: flex, gap: 10, align-items: center, flex-wrap: wrap, padding: "10px 14px" }
+                                      on:
+                                        mount:
+                                          - { action: submit, when: "{{ draft.secrets > 0 }}", endpoint: /api/workloads/draft/secrets, body: { key: "{{ draft.key }}" }, into: draftSec }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v0 != null }}", key: v0, value: "{{ draftSec.slots.v0 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v1 != null }}", key: v1, value: "{{ draftSec.slots.v1 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v2 != null }}", key: v2, value: "{{ draftSec.slots.v2 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v3 != null }}", key: v3, value: "{{ draftSec.slots.v3 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v4 != null }}", key: v4, value: "{{ draftSec.slots.v4 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v5 != null }}", key: v5, value: "{{ draftSec.slots.v5 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v6 != null }}", key: v6, value: "{{ draftSec.slots.v6 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v7 != null }}", key: v7, value: "{{ draftSec.slots.v7 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v8 != null }}", key: v8, value: "{{ draftSec.slots.v8 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v9 != null }}", key: v9, value: "{{ draftSec.slots.v9 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v10 != null }}", key: v10, value: "{{ draftSec.slots.v10 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v11 != null }}", key: v11, value: "{{ draftSec.slots.v11 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v12 != null }}", key: v12, value: "{{ draftSec.slots.v12 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v13 != null }}", key: v13, value: "{{ draftSec.slots.v13 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v14 != null }}", key: v14, value: "{{ draftSec.slots.v14 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v15 != null }}", key: v15, value: "{{ draftSec.slots.v15 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v16 != null }}", key: v16, value: "{{ draftSec.slots.v16 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v17 != null }}", key: v17, value: "{{ draftSec.slots.v17 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v18 != null }}", key: v18, value: "{{ draftSec.slots.v18 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v19 != null }}", key: v19, value: "{{ draftSec.slots.v19 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v20 != null }}", key: v20, value: "{{ draftSec.slots.v20 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v21 != null }}", key: v21, value: "{{ draftSec.slots.v21 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v22 != null }}", key: v22, value: "{{ draftSec.slots.v22 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v23 != null }}", key: v23, value: "{{ draftSec.slots.v23 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v24 != null }}", key: v24, value: "{{ draftSec.slots.v24 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v25 != null }}", key: v25, value: "{{ draftSec.slots.v25 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v26 != null }}", key: v26, value: "{{ draftSec.slots.v26 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v27 != null }}", key: v27, value: "{{ draftSec.slots.v27 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v28 != null }}", key: v28, value: "{{ draftSec.slots.v28 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v29 != null }}", key: v29, value: "{{ draftSec.slots.v29 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v30 != null }}", key: v30, value: "{{ draftSec.slots.v30 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v31 != null }}", key: v31, value: "{{ draftSec.slots.v31 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v32 != null }}", key: v32, value: "{{ draftSec.slots.v32 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v33 != null }}", key: v33, value: "{{ draftSec.slots.v33 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v34 != null }}", key: v34, value: "{{ draftSec.slots.v34 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v35 != null }}", key: v35, value: "{{ draftSec.slots.v35 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v36 != null }}", key: v36, value: "{{ draftSec.slots.v36 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v37 != null }}", key: v37, value: "{{ draftSec.slots.v37 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v38 != null }}", key: v38, value: "{{ draftSec.slots.v38 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v39 != null }}", key: v39, value: "{{ draftSec.slots.v39 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v40 != null }}", key: v40, value: "{{ draftSec.slots.v40 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v41 != null }}", key: v41, value: "{{ draftSec.slots.v41 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v42 != null }}", key: v42, value: "{{ draftSec.slots.v42 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v43 != null }}", key: v43, value: "{{ draftSec.slots.v43 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v44 != null }}", key: v44, value: "{{ draftSec.slots.v44 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v45 != null }}", key: v45, value: "{{ draftSec.slots.v45 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v46 != null }}", key: v46, value: "{{ draftSec.slots.v46 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v47 != null }}", key: v47, value: "{{ draftSec.slots.v47 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v48 != null }}", key: v48, value: "{{ draftSec.slots.v48 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v49 != null }}", key: v49, value: "{{ draftSec.slots.v49 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v50 != null }}", key: v50, value: "{{ draftSec.slots.v50 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v51 != null }}", key: v51, value: "{{ draftSec.slots.v51 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v52 != null }}", key: v52, value: "{{ draftSec.slots.v52 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v53 != null }}", key: v53, value: "{{ draftSec.slots.v53 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v54 != null }}", key: v54, value: "{{ draftSec.slots.v54 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v55 != null }}", key: v55, value: "{{ draftSec.slots.v55 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v56 != null }}", key: v56, value: "{{ draftSec.slots.v56 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v57 != null }}", key: v57, value: "{{ draftSec.slots.v57 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v58 != null }}", key: v58, value: "{{ draftSec.slots.v58 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v59 != null }}", key: v59, value: "{{ draftSec.slots.v59 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v60 != null }}", key: v60, value: "{{ draftSec.slots.v60 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v61 != null }}", key: v61, value: "{{ draftSec.slots.v61 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v62 != null }}", key: v62, value: "{{ draftSec.slots.v62 }}" }
+                                          - { action: set_state, when: "{{ draftSec.slots != null && draftSec.slots.v63 != null }}", key: v63, value: "{{ draftSec.slots.v63 }}" }
                                       children:
-                                        - { type: text, props: { value: "Generated or built from the workload's other services, so nobody types them. Change any later with Set a secret or value." }, attrs: { class: mut }, style: { font-size: 12 } }
-                                        - type: list
-                                          props: { items: "{{ handled }}", as: h }
-                                          children:
-                                            - type: element
-                                              style: { display: flex, gap: 8, align-items: baseline, justify-content: space-between, border-top: "1px solid var(--k-line)", padding-top: 6 }
-                                              children:
-                                                - type: element
-                                                  style: { display: flex, gap: 8, align-items: baseline }
-                                                  children:
-                                                    - { type: text, props: { tag: code, value: "{{ h.key }}" } }
-                                                    - { type: text, props: { value: "{{ h.service }}" }, attrs: { class: mut }, style: { font-size: 12 } }
-                                                - { type: text, props: { value: "{{ h.how }}" }, attrs: { class: mut }, style: { font-size: 12 } }
+                                        - { type: ui-icon, props: { name: history } }
+                                        - { type: text, props: { value: "{{ 'Picked up the draft saved ' + relative(draft.saved) + ': ' + draft.filled + (draft.filled == 1 ? ' value' : ' values') + (draft.secrets > 0 ? ' and ' + draft.secrets + (draft.secrets == 1 ? ' secret' : ' secrets') + (draftSec == null ? ' (fetching…)' : (draftSec.error != null ? ' (not read: ' + draftSec.error + ')' : '')) : '') + '.' }}" }, style: { flex: "1 1 240px" } }
+                                        - type: ui-button
+                                          props: { label: Discard draft, icon: delete, variant: ghost, size: sm }
+                                          attrs: { title: "Forget the saved draft (the values typed here stay)" }
+                                          on:
+                                            click:
+                                              - { action: submit, endpoint: /api/workloads/draft/delete, body: { key: "{{ draft.key }}" }, into: draftResp }
+                                              - { action: set_state, when: "{{ draftResp.ok }}", key: draftGone, value: true }
+                                # Search the keys; save what's typed so far as a draft.
+                                - type: element
+                                  style: { display: flex, gap: 8, align-items: center, flex-wrap: wrap }
+                                  children:
+                                    - type: ui-input-group
+                                      style: { flex: "1 1 260px" }
+                                      children:
+                                        - { type: ui-input, props: { bind: keyQ, type: search, placeholder: "Search keys, e.g. DATABASE_URL" }, attrs: { aria-label: Search the keys, autocomplete: "off", spellcheck: "false" } }
+                                    - type: ui-button
+                                      props: { label: Save draft, icon: save, variant: outline }
+                                      attrs: { title: "Keep the values typed so far, to finish later. Secrets go in the org's encrypted secrets file." }
+                                      on:
+                                        click:
+                                          - action: submit
+                                            endpoint: /api/workloads/draft
+                                            body: { org: "{{ org }}", env: "{{ env }}", target: "{{ target }}", name: "{{ trim(name) }}", services: "{{ servicesCsv }}", instances: "{{ instancesCsv }}", asked: "{{ asked }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", v16: "{{ v16 }}", v17: "{{ v17 }}", v18: "{{ v18 }}", v19: "{{ v19 }}", v20: "{{ v20 }}", v21: "{{ v21 }}", v22: "{{ v22 }}", v23: "{{ v23 }}", v24: "{{ v24 }}", v25: "{{ v25 }}", v26: "{{ v26 }}", v27: "{{ v27 }}", v28: "{{ v28 }}", v29: "{{ v29 }}", v30: "{{ v30 }}", v31: "{{ v31 }}", v32: "{{ v32 }}", v33: "{{ v33 }}", v34: "{{ v34 }}", v35: "{{ v35 }}", v36: "{{ v36 }}", v37: "{{ v37 }}", v38: "{{ v38 }}", v39: "{{ v39 }}", v40: "{{ v40 }}", v41: "{{ v41 }}", v42: "{{ v42 }}", v43: "{{ v43 }}", v44: "{{ v44 }}", v45: "{{ v45 }}", v46: "{{ v46 }}", v47: "{{ v47 }}", v48: "{{ v48 }}", v49: "{{ v49 }}", v50: "{{ v50 }}", v51: "{{ v51 }}", v52: "{{ v52 }}", v53: "{{ v53 }}", v54: "{{ v54 }}", v55: "{{ v55 }}", v56: "{{ v56 }}", v57: "{{ v57 }}", v58: "{{ v58 }}", v59: "{{ v59 }}", v60: "{{ v60 }}", v61: "{{ v61 }}", v62: "{{ v62 }}", v63: "{{ v63 }}", g0: "{{ g0 }}", g1: "{{ g1 }}", g2: "{{ g2 }}", g3: "{{ g3 }}", g4: "{{ g4 }}", g5: "{{ g5 }}", g6: "{{ g6 }}", g7: "{{ g7 }}", g8: "{{ g8 }}", g9: "{{ g9 }}", g10: "{{ g10 }}", g11: "{{ g11 }}", g12: "{{ g12 }}", g13: "{{ g13 }}", g14: "{{ g14 }}", g15: "{{ g15 }}", g16: "{{ g16 }}", g17: "{{ g17 }}", g18: "{{ g18 }}", g19: "{{ g19 }}", g20: "{{ g20 }}", g21: "{{ g21 }}", g22: "{{ g22 }}", g23: "{{ g23 }}", g24: "{{ g24 }}", g25: "{{ g25 }}", g26: "{{ g26 }}", g27: "{{ g27 }}", g28: "{{ g28 }}", g29: "{{ g29 }}", g30: "{{ g30 }}", g31: "{{ g31 }}", g32: "{{ g32 }}", g33: "{{ g33 }}", g34: "{{ g34 }}", g35: "{{ g35 }}", g36: "{{ g36 }}", g37: "{{ g37 }}", g38: "{{ g38 }}", g39: "{{ g39 }}", g40: "{{ g40 }}", g41: "{{ g41 }}", g42: "{{ g42 }}", g43: "{{ g43 }}", g44: "{{ g44 }}", g45: "{{ g45 }}", g46: "{{ g46 }}", g47: "{{ g47 }}", g48: "{{ g48 }}", g49: "{{ g49 }}", g50: "{{ g50 }}", g51: "{{ g51 }}", g52: "{{ g52 }}", g53: "{{ g53 }}", g54: "{{ g54 }}", g55: "{{ g55 }}", g56: "{{ g56 }}", g57: "{{ g57 }}", g58: "{{ g58 }}", g59: "{{ g59 }}", g60: "{{ g60 }}", g61: "{{ g61 }}", g62: "{{ g62 }}", g63: "{{ g63 }}" }
+                                            into: draftResp
+                                          - { action: set_state, when: "{{ draftResp.key != null }}", key: draftGone, value: true }
+                                - type: if
+                                  props: { when: "{{ trim(keyQ) != '' }}" }
+                                  children:
+                                    - { type: text, props: { value: "{{ (count(needs, 'key', trim(keyQ), 'contains') + count(handled, 'key', trim(keyQ), 'contains')) == 0 ? 'No key has “' + trim(keyQ) + '” in it.' : (count(needs, 'key', trim(keyQ), 'contains') + count(handled, 'key', trim(keyQ), 'contains')) + ' of ' + (needs.length + handled.length) + ' keys match. Values typed in the others are kept.' }}" }, attrs: { class: mut }, style: { font-size: 12 } }
+                                - type: if
+                                  props: { when: "{{ draftResp != null && draftResp.error != null }}" }
+                                  children:
+                                    - { type: text, props: { value: "{{ draftResp.error }}" }, attrs: { class: bad }, style: { font-size: 12 } }
+                                - type: if
+                                  props: { when: "{{ draftResp != null && draftResp.saved != null }}" }
+                                  children:
+                                    - { type: text, props: { value: "{{ 'Draft saved ' + relative(draftResp.saved) + ' with ' + draftResp.filled + (draftResp.filled == 1 ? ' value' : ' values') + (draftResp.secrets > 0 ? ' and ' + draftResp.secrets + (draftResp.secrets == 1 ? ' secret' : ' secrets') + ' (in the org\\'s encrypted secrets file)' : '') + '. Pick it up from Create a workload.' }}" }, attrs: { class: mut }, style: { font-size: 12 } }
+                            - { type: include, props: { name: need-slot, with: { i: 0, slot: v0, gkey: g0, gval: "{{ g0 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 1, slot: v1, gkey: g1, gval: "{{ g1 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 2, slot: v2, gkey: g2, gval: "{{ g2 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 3, slot: v3, gkey: g3, gval: "{{ g3 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 4, slot: v4, gkey: g4, gval: "{{ g4 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 5, slot: v5, gkey: g5, gval: "{{ g5 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 6, slot: v6, gkey: g6, gval: "{{ g6 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 7, slot: v7, gkey: g7, gval: "{{ g7 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 8, slot: v8, gkey: g8, gval: "{{ g8 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 9, slot: v9, gkey: g9, gval: "{{ g9 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 10, slot: v10, gkey: g10, gval: "{{ g10 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 11, slot: v11, gkey: g11, gval: "{{ g11 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 12, slot: v12, gkey: g12, gval: "{{ g12 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 13, slot: v13, gkey: g13, gval: "{{ g13 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 14, slot: v14, gkey: g14, gval: "{{ g14 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 15, slot: v15, gkey: g15, gval: "{{ g15 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 16, slot: v16, gkey: g16, gval: "{{ g16 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 17, slot: v17, gkey: g17, gval: "{{ g17 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 18, slot: v18, gkey: g18, gval: "{{ g18 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 19, slot: v19, gkey: g19, gval: "{{ g19 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 20, slot: v20, gkey: g20, gval: "{{ g20 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 21, slot: v21, gkey: g21, gval: "{{ g21 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 22, slot: v22, gkey: g22, gval: "{{ g22 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 23, slot: v23, gkey: g23, gval: "{{ g23 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 24, slot: v24, gkey: g24, gval: "{{ g24 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 25, slot: v25, gkey: g25, gval: "{{ g25 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 26, slot: v26, gkey: g26, gval: "{{ g26 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 27, slot: v27, gkey: g27, gval: "{{ g27 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 28, slot: v28, gkey: g28, gval: "{{ g28 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 29, slot: v29, gkey: g29, gval: "{{ g29 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 30, slot: v30, gkey: g30, gval: "{{ g30 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 31, slot: v31, gkey: g31, gval: "{{ g31 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 32, slot: v32, gkey: g32, gval: "{{ g32 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 33, slot: v33, gkey: g33, gval: "{{ g33 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 34, slot: v34, gkey: g34, gval: "{{ g34 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 35, slot: v35, gkey: g35, gval: "{{ g35 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 36, slot: v36, gkey: g36, gval: "{{ g36 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 37, slot: v37, gkey: g37, gval: "{{ g37 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 38, slot: v38, gkey: g38, gval: "{{ g38 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 39, slot: v39, gkey: g39, gval: "{{ g39 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 40, slot: v40, gkey: g40, gval: "{{ g40 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 41, slot: v41, gkey: g41, gval: "{{ g41 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 42, slot: v42, gkey: g42, gval: "{{ g42 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 43, slot: v43, gkey: g43, gval: "{{ g43 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 44, slot: v44, gkey: g44, gval: "{{ g44 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 45, slot: v45, gkey: g45, gval: "{{ g45 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 46, slot: v46, gkey: g46, gval: "{{ g46 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 47, slot: v47, gkey: g47, gval: "{{ g47 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 48, slot: v48, gkey: g48, gval: "{{ g48 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 49, slot: v49, gkey: g49, gval: "{{ g49 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 50, slot: v50, gkey: g50, gval: "{{ g50 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 51, slot: v51, gkey: g51, gval: "{{ g51 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 52, slot: v52, gkey: g52, gval: "{{ g52 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 53, slot: v53, gkey: g53, gval: "{{ g53 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 54, slot: v54, gkey: g54, gval: "{{ g54 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 55, slot: v55, gkey: g55, gval: "{{ g55 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 56, slot: v56, gkey: g56, gval: "{{ g56 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 57, slot: v57, gkey: g57, gval: "{{ g57 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 58, slot: v58, gkey: g58, gval: "{{ g58 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 59, slot: v59, gkey: g59, gval: "{{ g59 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 60, slot: v60, gkey: g60, gval: "{{ g60 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 61, slot: v61, gkey: g61, gval: "{{ g61 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 62, slot: v62, gkey: g62, gval: "{{ g62 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 63, slot: v63, gkey: g63, gval: "{{ g63 }}" } } }
+                            # ── Services ikit fills in entirely: their panels, after the ones that ask.
+                            - type: list
+                              props: { items: "{{ handledOnly }}", as: hs }
+                              style: { display: contents }
+                              children:
+                                - type: if
+                                  props: { when: "{{ trim(keyQ) == '' || count(filter(handled, 'service', hs), 'key', trim(keyQ), 'contains') > 0 }}" }
+                                  children:
+                                    - { type: include, props: { name: svc-head, with: { svc: "{{ hs }}", asked: 0 } } }
+                                - type: if
+                                  props: { when: "{{ trim(keyQ) != '' || !includes(collapsed, hs) }}" }
+                                  children:
+                                    - { type: include, props: { name: ikit-rows, with: { svc: "{{ hs }}" } } }
                     - type: ui-step
                       props: { value: access, label: Access, description: "{{ !access.needed ? 'Nothing missing' : 'Logins and buckets' }}", valid: "{{ (openMode != 'network' || openBind != '') && (!access.needed || ((lPublic || ((access.registries.length < 1 || lp0 != '') && (access.registries.length < 2 || lp1 != '') && (access.registries.length < 3 || lp2 != ''))) && (access.apis.length == 0 || bMode == 'aws' || bMode == 'local' || (bMode == 'existing' && (!includes(access.apis, 's3') || bS3 != '') && (!includes(access.apis, 'sqs') || bSqs != '')) || (bMode == 'endpoint' && accessKey != '' && secretKey != '' && (!includes(access.apis, 's3') || s3Endpoint != '') && (!includes(access.apis, 'sqs') || sqsEndpoint != ''))))) }}" }
                       children:
@@ -599,6 +970,7 @@ root:
             - type: ui-card
               props: { title: What runs in it }
               children:
+                - { type: include, props: { name: values-progress, with: { done: "{{ ((needs.length > 0 && v0 != '' ? 1 : 0) + (needs.length > 1 && v1 != '' ? 1 : 0) + (needs.length > 2 && v2 != '' ? 1 : 0) + (needs.length > 3 && v3 != '' ? 1 : 0) + (needs.length > 4 && v4 != '' ? 1 : 0) + (needs.length > 5 && v5 != '' ? 1 : 0) + (needs.length > 6 && v6 != '' ? 1 : 0) + (needs.length > 7 && v7 != '' ? 1 : 0) + (needs.length > 8 && v8 != '' ? 1 : 0) + (needs.length > 9 && v9 != '' ? 1 : 0) + (needs.length > 10 && v10 != '' ? 1 : 0) + (needs.length > 11 && v11 != '' ? 1 : 0) + (needs.length > 12 && v12 != '' ? 1 : 0) + (needs.length > 13 && v13 != '' ? 1 : 0) + (needs.length > 14 && v14 != '' ? 1 : 0) + (needs.length > 15 && v15 != '' ? 1 : 0) + (needs.length > 16 && v16 != '' ? 1 : 0) + (needs.length > 17 && v17 != '' ? 1 : 0) + (needs.length > 18 && v18 != '' ? 1 : 0) + (needs.length > 19 && v19 != '' ? 1 : 0) + (needs.length > 20 && v20 != '' ? 1 : 0) + (needs.length > 21 && v21 != '' ? 1 : 0) + (needs.length > 22 && v22 != '' ? 1 : 0) + (needs.length > 23 && v23 != '' ? 1 : 0) + (needs.length > 24 && v24 != '' ? 1 : 0) + (needs.length > 25 && v25 != '' ? 1 : 0) + (needs.length > 26 && v26 != '' ? 1 : 0) + (needs.length > 27 && v27 != '' ? 1 : 0) + (needs.length > 28 && v28 != '' ? 1 : 0) + (needs.length > 29 && v29 != '' ? 1 : 0) + (needs.length > 30 && v30 != '' ? 1 : 0) + (needs.length > 31 && v31 != '' ? 1 : 0) + (needs.length > 32 && v32 != '' ? 1 : 0) + (needs.length > 33 && v33 != '' ? 1 : 0) + (needs.length > 34 && v34 != '' ? 1 : 0) + (needs.length > 35 && v35 != '' ? 1 : 0) + (needs.length > 36 && v36 != '' ? 1 : 0) + (needs.length > 37 && v37 != '' ? 1 : 0) + (needs.length > 38 && v38 != '' ? 1 : 0) + (needs.length > 39 && v39 != '' ? 1 : 0) + (needs.length > 40 && v40 != '' ? 1 : 0) + (needs.length > 41 && v41 != '' ? 1 : 0) + (needs.length > 42 && v42 != '' ? 1 : 0) + (needs.length > 43 && v43 != '' ? 1 : 0) + (needs.length > 44 && v44 != '' ? 1 : 0) + (needs.length > 45 && v45 != '' ? 1 : 0) + (needs.length > 46 && v46 != '' ? 1 : 0) + (needs.length > 47 && v47 != '' ? 1 : 0) + (needs.length > 48 && v48 != '' ? 1 : 0) + (needs.length > 49 && v49 != '' ? 1 : 0) + (needs.length > 50 && v50 != '' ? 1 : 0) + (needs.length > 51 && v51 != '' ? 1 : 0) + (needs.length > 52 && v52 != '' ? 1 : 0) + (needs.length > 53 && v53 != '' ? 1 : 0) + (needs.length > 54 && v54 != '' ? 1 : 0) + (needs.length > 55 && v55 != '' ? 1 : 0) + (needs.length > 56 && v56 != '' ? 1 : 0) + (needs.length > 57 && v57 != '' ? 1 : 0) + (needs.length > 58 && v58 != '' ? 1 : 0) + (needs.length > 59 && v59 != '' ? 1 : 0) + (needs.length > 60 && v60 != '' ? 1 : 0) + (needs.length > 61 && v61 != '' ? 1 : 0) + (needs.length > 62 && v62 != '' ? 1 : 0) + (needs.length > 63 && v63 != '' ? 1 : 0)) }}" } } }
                 - type: element
                   attrs: { class: k-list }
                   children:

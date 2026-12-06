@@ -434,3 +434,32 @@ async fn check_wants_a_recovery_key_and_two_people() {
     crate::secrets_grant(&paths, "acme", &identity, &bob.key, bob.label, None).unwrap();
     assert!(crate::secrets_check(&paths, "acme", 2).unwrap().is_empty());
 }
+
+#[test]
+fn a_drafts_secrets_go_to_its_envs_file() {
+    assert_eq!(key_draft_env("org/acme/draft/prod/0123abcd"), Some("prod"));
+    assert_eq!(key_draft_env("org/acme/draft/prod"), None);
+    assert_eq!(key_draft_env("org/acme/draft/prod/x/y"), None);
+    assert_eq!(key_draft_env("org/acme/workload/prod/x"), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (alice, a) = person("alice");
+    let (bob, b) = person("bob");
+    let as_alice = AgeFileStore::new(org(&dir), Some(alice));
+    as_alice
+        .init(&[a.clone(), b], secrets(&[(PROFILE, "z")]))
+        .unwrap();
+    as_alice.split("prod", std::slice::from_ref(&a)).unwrap();
+    as_alice.set("org/acme/draft/prod/0123abcd", "{}").unwrap();
+    as_alice.set("org/acme/draft/dev/0123abcd", "{}").unwrap();
+    // Bob reads the org file but not prod's: a prod draft's secrets are out of his reach.
+    let as_bob = AgeFileStore::new(org(&dir), Some(bob));
+    assert!(as_bob.get("org/acme/draft/prod/0123abcd").is_err());
+    assert_eq!(
+        as_bob
+            .get("org/acme/draft/dev/0123abcd")
+            .unwrap()
+            .as_deref(),
+        Some("{}")
+    );
+}

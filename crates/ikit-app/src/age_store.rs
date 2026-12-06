@@ -59,13 +59,33 @@ pub fn secrets_path(org: &OrgPaths, scope: &str) -> PathBuf {
 /// The environment whose workload a secret key belongs to: `org/<org>/workload/<wl>/…` and
 /// `org/<org>/hook/<wl>/…`. Named workloads say it in their spec (`workloads/<wl>.yaml`,
 /// written when they are created); generated names carry it.
+/// A console draft's secrets, `org/<org>/draft/<env>/<id>`, belong to the env it names.
 fn key_env(org: &OrgPaths, key: &str) -> Option<String> {
+    if let Some(env) = key_draft_env(key) {
+        return Some(env.to_owned());
+    }
     let wl = key_workload(key)?;
     spec_env(org, wl).or_else(|| {
         wl.parse::<ikit_core::workload::WorkloadName>()
             .ok()
             .map(|n| n.env)
     })
+}
+
+/// The environment of a draft's secrets key: `org/<org>/draft/<env>/<id>`.
+fn key_draft_env(key: &str) -> Option<&str> {
+    let mut parts = key.split('/');
+    let (Some("org"), Some(_), Some("draft"), Some(env), Some(_), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return None;
+    };
+    ikit_core::is_slug(env).then_some(env)
 }
 
 /// The workload a secret key belongs to: `org/<org>/workload/<wl>/…`, `org/<org>/hook/<wl>/…`.

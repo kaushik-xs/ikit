@@ -99,8 +99,12 @@ fn parse(files: &Files, path: &str) -> Result<Document> {
 /// keeps state values as written otherwise).
 fn seed_state(ir: &mut irender_core::Ir, data: &Json) {
     let lookup = |path: &[String]| {
+        // `dv[3]`: a list's item by its index.
         path.iter()
-            .try_fold(data, |v, k| v.get(k))
+            .try_fold(data, |v, k| match v {
+                Json::Array(a) => k.parse::<usize>().ok().and_then(|i| a.get(i)),
+                _ => v.get(k),
+            })
             .cloned()
             .unwrap_or(Json::Null)
     };
@@ -320,5 +324,27 @@ mod tests {
         for var in ["{org}", "{prefix}", "{env}", "{target}", "{nnnnn}"] {
             assert!(html.contains(var), "{var} not listed");
         }
+        assert!(html.contains("A draft to finish"), "drafts not listed");
+    }
+
+    #[test]
+    fn create_workload_values_can_be_searched_and_saved_as_a_draft() {
+        let ui = Ui::load().unwrap();
+        let mut data: Json =
+            serde_json::from_str(&ui.files.read("samples/workload-new.json").unwrap()).unwrap();
+        data["dv"][1] = json!("from-the-draft");
+        let html = ui.html("workload-new", "workloads", "x", data).unwrap();
+        assert!(html.contains("Search keys"), "no key search");
+        assert!(html.contains("Save draft"), "no Save draft");
+        assert!(
+            html.contains("Picked up the draft saved"),
+            "no restored notice"
+        );
+        assert!(html.contains("from-the-draft"), "draft value not filled in");
+        assert!(html.contains("% filled in"), "no progress");
+        assert!(
+            html.contains("POSTGRES_PASSWORD"),
+            "values ikit sets not shown"
+        );
     }
 }
