@@ -15,9 +15,10 @@ use ikit_core::{
     Backend, BackendOptions, Backup, Binding, Category, Connection, DockerNetwork, Hook,
     HookAction, HookPhase, HookRunRecord, Identity, Network, NetworkOrigin, Profile, ProfileKind,
     PublishedPort, RegistryEntry, RegistryVersion, Resource, ResourceApi, ResourceOrigin,
-    ResourceProvider, ResourceStatus, Run, RunAction, RunResult, Script, ScriptRunRecord,
-    ScriptVersion, ServiceInstance, SqlEngine, Storage, StorageOptions, StorageProvider, Target,
-    TargetStatus, VersionConstraint, Workload, WorkloadStatus,
+    ResourceProvider, ResourceStatus, RoleAction, RoleRun, RoleSelection, Run, RunAction,
+    RunResult, Script, ScriptRunRecord, ScriptVersion, ServiceInstance, SqlEngine, Storage,
+    StorageOptions, StorageProvider, Target, TargetStatus, VersionConstraint, Workload,
+    WorkloadStatus,
 };
 use ikit_core::{Interpreter, RunsOn, ScriptSpec};
 use semver::Version;
@@ -39,6 +40,7 @@ pub trait StateStore: Send + Sync {
     fn edge(&self) -> &dyn EdgeRepo;
     fn resources(&self) -> &dyn ResourceRepo;
     fn scripts(&self) -> &dyn ScriptRepo;
+    fn roles(&self) -> &dyn RoleRepo;
 }
 
 #[async_trait]
@@ -509,6 +511,45 @@ pub trait ScriptRepo: Send + Sync {
         workload: Option<&str>,
         limit: i64,
     ) -> Result<Vec<ScriptRunRecord>>;
+}
+
+/// Host roles an org picked for its targets, and their runs. The roles themselves are built
+/// into ikit; only their names are kept here.
+#[async_trait]
+pub trait RoleRepo: Send + Sync {
+    /// The roles picked for a target, by name.
+    async fn selection(&self, target_id: i64) -> Result<Vec<RoleSelection>>;
+    /// Picks a role for a target, or replaces the values it runs with.
+    async fn select(
+        &self,
+        target_id: i64,
+        role: &str,
+        params: &BTreeMap<String, String>,
+    ) -> Result<()>;
+    /// Returns whether it was picked.
+    async fn unselect(&self, target_id: i64, role: &str) -> Result<bool>;
+    /// Returns the run's id.
+    async fn record(&self, target_id: i64, run: NewRoleRun<'_>) -> Result<i64>;
+    /// Newest first.
+    async fn history(
+        &self,
+        target: Option<&str>,
+        role: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<RoleRun>>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct NewRoleRun<'a> {
+    pub role: &'a str,
+    pub action: RoleAction,
+    pub checksum: &'a str,
+    pub params: &'a BTreeMap<String, String>,
+    pub result: RunResult,
+    pub exit_code: Option<i32>,
+    pub error: Option<&'a str>,
+    pub output_tail: Option<&'a str>,
+    pub ran_by: &'a str,
 }
 
 #[derive(Debug, Clone, Copy)]

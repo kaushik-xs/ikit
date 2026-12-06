@@ -14,6 +14,7 @@ pub mod org;
 pub mod profile;
 pub mod registry;
 pub mod resource;
+pub mod roles;
 pub mod route;
 pub mod script;
 pub mod service;

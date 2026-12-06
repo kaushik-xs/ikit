@@ -15,6 +15,7 @@ mod alerts;
 mod creds;
 mod env;
 mod environment;
+mod host_roles;
 mod ikit;
 mod jobs;
 mod launch;
@@ -1870,6 +1871,31 @@ async fn runbook_page(
     page(&app, "runbook", "runbooks", &name, d).await
 }
 
+/// A target's host roles: pick, check, set up (`ikit target roles` / `prepare`).
+async fn host_roles_page(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = stacks::current_org(q.get("org").map(String::as_str)).await;
+    let name = q.get("name").cloned().unwrap_or_default();
+    if !name_ok(&name) {
+        return lost(&app, "There's no such target.").await;
+    }
+    let d = host_roles::page(&org, &name).await;
+    page(&app, "host-roles", "targets", "Host roles", Ok(d)).await
+}
+
+async fn host_roles_api(
+    State(app): State<Shared>,
+    AxJson(b): AxJson<host_roles::Prepare>,
+) -> Response {
+    let key = request_key(&("host-roles", &b));
+    match host_roles::start(&app.jobs, key, b).await {
+        Ok(id) => started(id),
+        Err(e) => bad(format!("{e:#}")),
+    }
+}
+
 async fn runbook_api(State(app): State<Shared>, AxJson(b): AxJson<runbooks::Run>) -> Response {
     let key = request_key(&("runbook", &b));
     match runbooks::start(&app.jobs, key, b).await {
@@ -2040,6 +2066,26 @@ async fn target_test(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Resp
     let (org, name) = (s(&b, "org"), s(&b, "name"));
     if !name_ok(&name) || !name_ok(&org) {
         return bad("no such target");
+    }
+    // `host`: only what setting the host up needs (no Docker yet); records nothing.
+    if b["host"] == true {
+        let id = app.jobs.start(
+            request_key(&("test-host", &b)),
+            &format!("Check host {name}"),
+            "target",
+            &["Check"],
+            move |ctx| async move {
+                ctx.step("Check");
+                ctx.ikit(&["--org", &org, "target", "test", &name, "--host"])
+                    .await?;
+                ctx.link(
+                    "Host roles",
+                    format!("/targets/roles?org={org}&name={name}"),
+                );
+                Ok(())
+            },
+        );
+        return started(id);
     }
     let id = app.jobs.start(
         request_key(&("test", &b)),
@@ -4766,6 +4812,8 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/credentials", get(credentials_page))
         .route("/api/credentials/rotate", post(credentials_rotate))
         .route("/targets/ports", get(ports_page))
+        .route("/targets/roles", get(host_roles_page))
+        .route("/api/targets/roles", post(host_roles_api))
         .route("/api/targets/ports/reserve", post(ports_reserve))
         .route("/environments/promote", get(promote_page))
         .route("/api/promote", post(promote_api))

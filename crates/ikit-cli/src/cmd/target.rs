@@ -19,7 +19,13 @@ pub enum TargetCmd {
     /// Show a target and its last test results.
     Show { name: String },
     /// Check a target is reachable and ready for workloads.
-    Test { name: String },
+    Test {
+        name: String,
+        /// Check only what setting the host up needs (SSH, the OS, apt, root or passwordless
+        /// sudo), with nothing installed on it; the target's status is left as it was.
+        #[arg(long)]
+        host: bool,
+    },
     /// Show the host ports in use or claimed on a VM target, who holds each, and what is
     /// still free in `ports.range`.
     Ports {
@@ -44,6 +50,51 @@ pub enum TargetCmd {
     /// Manage the reverse proxy (Caddy or Ferron) on a VM target's host.
     #[command(subcommand)]
     Edge(crate::cmd::edge::EdgeCmd),
+    /// The host roles built into ikit (Docker, ufw, fail2ban, tools); with a target, which
+    /// ones the org picked for it, the values they ran with and what the host has now.
+    Roles {
+        /// Without one, lists the roles.
+        name: Option<String>,
+        /// Don't ask the host; show only what the org's state says.
+        #[arg(long)]
+        no_check: bool,
+    },
+    /// Set up a VM target's host with the roles you pick: each runs as root over SSH, in the
+    /// catalog's order (ufw last), skipping the ones the host already has. Asks which roles
+    /// when --roles is left out.
+    Prepare {
+        name: String,
+        /// Comma-separated, e.g. docker,fail2ban,ufw (see `ikit target roles`).
+        #[arg(long, value_name = "ROLE,...")]
+        roles: Vec<String>,
+        /// A role's value: `<role>.<PARAM>=<value>`, e.g. docker.LOG_MAX_SIZE=100m
+        /// (repeatable). A role given none runs with the ones saved from its last run.
+        #[arg(long = "param", value_name = "ROLE.PARAM=VALUE")]
+        params: Vec<String>,
+        /// Run roles the host already has again (e.g. to apply new values).
+        #[arg(long)]
+        force: bool,
+        /// Take the roles off the host instead (only those that can come off).
+        #[arg(long)]
+        remove: bool,
+        /// Check the host and show what would run; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Allow a target that is this machine.
+        #[arg(long)]
+        this_machine: bool,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Runs of host roles, newest first.
+    RoleHistory {
+        /// Only this target.
+        name: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
     /// Remove an attached target from ikit (the host or cluster is not touched).
     Detach {
         name: String,
@@ -257,7 +308,33 @@ pub async fn run(ctx: &Ctx, cmd: TargetCmd) -> anyhow::Result<()> {
                 warn(note.clone());
             }
         }
-        TargetCmd::Test { name } => {
+        TargetCmd::Test { name, host: true } => {
+            let checks = app.target_test_host(&name).await?;
+            let ok = checks.iter().all(|c| c.ok);
+            if ctx.output == Output::Json {
+                print_json(&serde_json::json!({ "target": name, "ok": ok, "checks": checks }))?;
+            } else {
+                let mut t = table(&["CHECK", "RESULT", "DETAIL"]);
+                for c in &checks {
+                    t.add_row(vec![
+                        c.name.clone(),
+                        if c.ok { "ok" } else { "FAIL" }.into(),
+                        c.detail.clone(),
+                    ]);
+                }
+                println!("{t}");
+                if ok {
+                    println!(
+                        "Ready to set up: ikit target prepare {name} --roles docker (then `ikit \
+                         target test {name}`)"
+                    );
+                }
+            }
+            if !ok {
+                std::process::exit(1);
+            }
+        }
+        TargetCmd::Test { name, .. } => {
             let target = app.target_test(&name).await?;
             render(ctx, &target)?;
             if target.status == TargetStatus::Failed {
@@ -286,6 +363,34 @@ pub async fn run(ctx: &Ctx, cmd: TargetCmd) -> anyhow::Result<()> {
             }
         }
         TargetCmd::Edge(cmd) => crate::cmd::edge::run(ctx, &app, cmd).await?,
+        TargetCmd::Roles { name, no_check } => {
+            crate::cmd::roles::list(ctx, &app, name.as_deref(), !no_check).await?
+        }
+        TargetCmd::Prepare {
+            name,
+            roles,
+            params,
+            force,
+            remove,
+            dry_run,
+            this_machine,
+            yes,
+        } => {
+            let args = crate::cmd::roles::PrepareArgs {
+                target: name,
+                roles,
+                params,
+                force,
+                remove,
+                dry_run,
+                yes,
+                this_machine,
+            };
+            crate::cmd::roles::prepare(ctx, &app, args).await?
+        }
+        TargetCmd::RoleHistory { name, role, limit } => {
+            crate::cmd::roles::history(ctx, &app, name.as_deref(), role.as_deref(), limit).await?
+        }
         TargetCmd::Detach { name, yes } => {
             if ctx.confirm(&format!("Detach target {name} from ikit?"), yes)? {
                 app.target_detach(&name).await?;

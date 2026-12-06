@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO role_runs (target_id, role, action, checksum, params_json, result,\n                                      exit_code, error, output_tail, ran_by, ran_at)\n               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n               RETURNING id AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6c850229756fe82d830d9a856e7b5f2f6d53d2600b36d0c40465f25489792e01"
+}

@@ -56,6 +56,8 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 | `target test` / `show` / `list` | Reachability and readiness | After attach, or when debugging |
 | `target ports <t>` | Host ports used and free | Before `svc publish` |
 | `target edge install\|status\|reload\|upgrade\|uninstall` | Caddy/Ferron reverse proxy | Before any `route` |
+| `target roles [t]` / `target prepare <t> --roles docker,ufw` | Host roles (Docker, ufw, fail2ban, tools): pick, check, set up | New server, before the first apply |
+| `target role-history [t]` | Runs of host roles | After a prepare |
 | `target use-zt <t> <net>` | Move SSH onto the ZeroTier address | Locking a box down to the private network |
 | `target detach` | Forget a target (host untouched) | Decommissioning |
 

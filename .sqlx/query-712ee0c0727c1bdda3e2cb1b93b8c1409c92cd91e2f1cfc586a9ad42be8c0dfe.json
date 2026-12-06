@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.id AS \"id!\", t.name AS \"target!\", r.role, r.action, r.checksum,\n                      r.params_json, r.result, r.exit_code, r.error, r.output_tail, r.ran_by,\n                      r.ran_at AS \"ran_at: DateTime<Utc>\"\n               FROM role_runs r JOIN targets t ON t.id = r.target_id\n               WHERE (?1 IS NULL OR t.name = ?1) AND (?2 IS NULL OR r.role = ?2)\n               ORDER BY r.id DESC LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "target!",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "role",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "action",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "checksum",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "params_json",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "result",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "exit_code",
+        "ordinal": 7,
+        "type_info": "Integer"
+      },
+      {
+        "name": "error",
+        "ordinal": 8,
+        "type_info": "Text"
+      },
+      {
+        "name": "output_tail",
+        "ordinal": 9,
+        "type_info": "Text"
+      },
+      {
+        "name": "ran_by",
+        "ordinal": 10,
+        "type_info": "Text"
+      },
+      {
+        "name": "ran_at: DateTime<Utc>",
+        "ordinal": 11,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "712ee0c0727c1bdda3e2cb1b93b8c1409c92cd91e2f1cfc586a9ad42be8c0dfe"
+}

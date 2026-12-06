@@ -130,6 +130,13 @@ impl Command {
                 } => Read,
                 TargetCmd::Ports { .. } => Write,
                 TargetCmd::List | TargetCmd::Show { .. } => Read,
+                // Records nothing.
+                TargetCmd::Test { host: true, .. } => Read,
+                TargetCmd::Roles { .. } | TargetCmd::RoleHistory { .. } => Read,
+                // A dry run checks the host and records nothing.
+                TargetCmd::Prepare { dry_run: true, .. } => Read,
+                // Runs and picks are recorded in the org's state.
+                TargetCmd::Prepare { .. } => Write,
                 TargetCmd::Edge(EdgeCmd::Status { .. }) => Read,
                 TargetCmd::Edge(
                     EdgeCmd::Install { .. }

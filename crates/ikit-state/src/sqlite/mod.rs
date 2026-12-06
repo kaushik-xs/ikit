@@ -7,8 +7,8 @@ use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 
 use crate::{
-    EdgeRepo, HookRepo, NetworkRepo, ProfileRepo, RegistryRepo, ResourceRepo, Result, ScriptRepo,
-    StateStore, StorageRepo, TargetRepo, WorkloadRepo,
+    EdgeRepo, HookRepo, NetworkRepo, ProfileRepo, RegistryRepo, ResourceRepo, Result, RoleRepo,
+    ScriptRepo, StateStore, StorageRepo, TargetRepo, WorkloadRepo,
 };
 
 mod edge;
@@ -18,6 +18,7 @@ mod networks;
 mod profiles;
 mod registry;
 mod resources;
+mod roles;
 mod scripts;
 mod storage;
 mod targets;
@@ -36,6 +37,7 @@ pub struct SqliteStore {
     edge: edge::SqliteEdge,
     resources: resources::SqliteResources,
     scripts: scripts::SqliteScripts,
+    roles: roles::SqliteRoles,
 }
 
 /// What [`SqliteStore::open`] did to the database file.
@@ -98,7 +100,8 @@ impl SqliteStore {
             networks: networks::SqliteNetworks::new(pool.clone()),
             edge: edge::SqliteEdge::new(pool.clone()),
             resources: resources::SqliteResources::new(pool.clone()),
-            scripts: scripts::SqliteScripts::new(pool),
+            scripts: scripts::SqliteScripts::new(pool.clone()),
+            roles: roles::SqliteRoles::new(pool),
         };
         Ok((
             store,
@@ -146,6 +149,10 @@ impl StateStore for SqliteStore {
 
     fn scripts(&self) -> &dyn ScriptRepo {
         &self.scripts
+    }
+
+    fn roles(&self) -> &dyn RoleRepo {
+        &self.roles
     }
 
     fn resources(&self) -> &dyn ResourceRepo {

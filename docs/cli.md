@@ -581,6 +581,7 @@ Show a target and its last test results
 Check a target is reachable and ready for workloads
 
 - `<NAME>`
+- `--host` Check only what setting the host up needs (SSH, the OS, apt, root or passwordless sudo), with nothing installed on it; the target's status is left as it was
 
 ### `ikit target ports`
 
@@ -640,6 +641,34 @@ Take this org off the proxy. The last org removes ikit from it: a proxy ikit ins
 - `<TARGET>`
 - `--purge` Also remove the package (not for adopted proxies)
 - `-y`, `--yes`
+
+### `ikit target roles`
+
+The host roles built into ikit (Docker, ufw, fail2ban, tools); with a target, which ones the org picked for it, the values they ran with and what the host has now
+
+- `<NAME>` Without one, lists the roles
+- `--no-check` Don't ask the host; show only what the org's state says
+
+### `ikit target prepare`
+
+Set up a VM target's host with the roles you pick: each runs as root over SSH, in the catalog's order (ufw last), skipping the ones the host already has. Asks which roles when --roles is left out
+
+- `<NAME>`
+- `--roles` Comma-separated, e.g. docker,fail2ban,ufw (see `ikit target roles`)
+- `--param` A role's value: `<role>.<PARAM>=<value>`, e.g. docker.LOG_MAX_SIZE=100m (repeatable). A role given none runs with the ones saved from its last run
+- `--force` Run roles the host already has again (e.g. to apply new values)
+- `--remove` Take the roles off the host instead (only those that can come off)
+- `--dry-run` Check the host and show what would run; change nothing
+- `--this-machine` Allow a target that is this machine
+- `-y`, `--yes`
+
+### `ikit target role-history`
+
+Runs of host roles, newest first
+
+- `<NAME>` Only this target
+- `--role`
+- `--limit`
 
 ### `ikit target detach`
 

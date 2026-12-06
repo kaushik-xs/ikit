@@ -44,6 +44,11 @@ from a trusted proxy.
 
 ## Step 1: Prepare the VM (once)
 
+> **Shortcut:** ikit can do the Docker, log-cap and firewall parts of this step itself. Do
+> only the SSH key and passwordless sudo here, then after Step 5 run
+> `ikit target prepare <target> --roles docker,fail2ban,ufw` (add `utilities`, `shell`, ...
+> as you like; `ikit target roles` lists them). See [docs/host-roles.md](docs/host-roles.md).
+
 Size it for about 21 containers: 2 postgres, rabbitmq, 3 simulation workers, and
 common-services with a 2 GB `/dev/shm`. Plan on **at least 8 vCPU, 16 GB RAM, 100 GB disk**.
 That figure is an estimate, not a measurement.

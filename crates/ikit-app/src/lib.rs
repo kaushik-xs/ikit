@@ -47,6 +47,7 @@ mod registry_ops;
 mod release;
 mod remote;
 mod resources;
+mod roles;
 mod routes;
 mod scripts;
 pub mod secrets;
@@ -110,6 +111,10 @@ pub use remote::{
 pub use resources::{
     BackendChanges, IdentityAction, IdentityPlan, IdentityPolicies, NeedBackend, NewBackendRequest,
     PENDING_VALUE, Replaced, ResourceInfo, ResourcePlan, UNBOUND_VALUE, parse_address,
+};
+pub use roles::{
+    HostFacts, HostRole, HostRoleParam, PreparePlan, PrepareReport, PrepareRequest, PrepareStep,
+    StepAction, TargetRoles,
 };
 pub use routes::{RouteList, RouteRequest};
 pub use scripts::{

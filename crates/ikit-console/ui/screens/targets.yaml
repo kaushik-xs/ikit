@@ -58,11 +58,19 @@ root:
                       props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
                       children:
                         - { type: ui-menu-item, props: { label: Ports, href: "{{ '/targets/ports?org=' + org + '&name=' + row.name }}" } }
+                        - { type: ui-menu-item, props: { label: Host roles, href: "{{ '/targets/roles?org=' + org + '&name=' + row.name }}" } }
                         - type: ui-menu-item
                           props: { label: Test connection }
                           on:
                             click:
                               - { action: submit, endpoint: /api/targets/test, body: { org: "{{ org }}", name: "{{ row.name }}" }, into: resp }
+                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                        - type: ui-menu-item
+                          props: { label: Check host (no Docker) }
+                          attrs: { title: "SSH, OS, apt and passwordless sudo: what setting the host up needs. Changes nothing." }
+                          on:
+                            click:
+                              - { action: submit, endpoint: /api/targets/test, body: { org: "{{ org }}", name: "{{ row.name }}", host: true }, into: resp }
                               - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                         - type: ui-menu-item
                           props: { label: Install Caddy… }
