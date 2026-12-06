@@ -416,6 +416,11 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   asked (`--keep VAR` keeps one asked), and `wire` says what would let it set more: a service
   to declare its port, or one service to carry the `frontend` tag. `registry add` does this
   by itself unless `--no-wire`; the console's service page offers it as "Let ikit set these".
+- `registry add` without `--port` reads the ports the image declares (`EXPOSE`, via `docker
+  buildx imagetools`, with docker's logins); when the image exposes one and the service sets
+  `PORT`/`SERVER_PORT`/`HTTP_PORT`/`APP_PORT`, that number is used, since the app listens
+  there. `--no-image-ports` skips it; if the image can't be read, the service is still added
+  and a warning says which `--port` to set.
 - A port browsers use (a UI, its API) is declared with `--public-port PORT[:NAME]` ("Add
   ports browsers use" on the console's service page): `ikit open` publishes it, and other
   services' `public_url` references point at it once it is.

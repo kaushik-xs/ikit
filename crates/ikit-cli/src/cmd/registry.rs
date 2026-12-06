@@ -211,6 +211,9 @@ pub struct AddArgs {
     /// Don't let ikit set the values it can supply itself (see `ikit registry wire`).
     #[arg(long)]
     no_wire: bool,
+    /// Don't read the ports the image declares when no --port is given.
+    #[arg(long)]
+    no_image_ports: bool,
     /// Leave this var asked when wiring (repeatable).
     #[arg(long = "keep", value_name = "VAR")]
     keep: Vec<String>,
@@ -545,6 +548,25 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
         RegistryCmd::Add(args) => {
             warn_moving_tag(&args.image);
             let (name, no_wire, keep) = (args.name.clone(), args.no_wire, args.keep.clone());
+            let mut spec = args.spec.into_spec()?;
+            // The ports the image declares, unless given: without one nothing can reach it.
+            if spec.ports.is_empty() && !args.no_image_ports {
+                match app.registry_image_ports(&args.image, &spec.env).await {
+                    Ok(ports) if !ports.is_empty() => {
+                        let list: Vec<String> =
+                            ports.iter().map(|p| p.container.to_string()).collect();
+                        if ctx.output != Output::Json {
+                            eprintln!("Ports from the image: {}", list.join(", "));
+                        }
+                        spec.ports = ports;
+                    }
+                    Ok(_) => {}
+                    Err(e) => warn(format!(
+                        "couldn't read the image's ports ({e}); add them with `ikit registry version set {} {} --port <port>`",
+                        args.name, args.version
+                    )),
+                }
+            }
             let def = ServiceDef {
                 name: args.name,
                 display_name: args.display_name,
@@ -554,11 +576,7 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 owner: args.owner,
                 homepage: args.homepage,
                 icon: args.icon.filter(|i| !i.is_empty()),
-                versions: vec![VersionDef::new(
-                    args.version,
-                    args.image,
-                    args.spec.into_spec()?,
-                )],
+                versions: vec![VersionDef::new(args.version, args.image, spec)],
             };
             app.registry_add(def).await?;
             if !no_wire {
