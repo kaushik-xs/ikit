@@ -114,7 +114,7 @@ impl Providers {
                 .filter(|e| {
                     e.versions
                         .first()
-                        .is_some_and(|v| v.spec.env.iter().any(|x| is_db_url(&x.name)))
+                        .is_some_and(|v| v.spec.env.iter().any(|x| is_db_var(&x.name)))
                 })
                 .map(|e| e.service.name.clone())
                 .collect(),
@@ -184,12 +184,64 @@ const INTERNAL_SECRETS: &[&str] = &[
     "AUTH_SECRET",
 ];
 
+/// A postgres connection URL (`postgresql://user:pass@host:port/db`).
 fn is_db_url(n: &str) -> bool {
-    matches!(
-        n,
-        "DATABASE_URL" | "POSTGRES_URL" | "POSTGRESQL_URL" | "PG_URL" | "PG_DATABASE_URL"
-    ) || n.ends_with("_DATABASE_URL")
-        || n.ends_with("_DATABASE__URL")
+    !is_jdbc_url(n)
+        && (matches!(
+            n,
+            "DATABASE_URL"
+                | "DATABASE_URI"
+                | "DB_URL"
+                | "DB_URI"
+                | "POSTGRES_URL"
+                | "POSTGRES_URI"
+                | "POSTGRESQL_URL"
+                | "PG_URL"
+                | "PG_DATABASE_URL"
+        ) || ["_DATABASE_URL", "_DATABASE__URL", "_DATABASE_URI"]
+            .iter()
+            .any(|s| n.ends_with(s)))
+}
+
+/// A JDBC URL (`jdbc:postgresql://host:port/db`): Spring, Quarkus, Heroku's JDBC_DATABASE_URL.
+/// The user and password go in their own vars.
+fn is_jdbc_url(n: &str) -> bool {
+    matches!(n, "JDBC_URL" | "JDBC_DATABASE_URL")
+        || ["_JDBC_URL", "_DATASOURCE_URL", "_DATASOURCE__URL"]
+            .iter()
+            .any(|s| n.ends_with(s))
+}
+
+/// Other names apps give one part of their database connection, and that part. `DB_NAME`,
+/// `DB_USER` and `DB_PASSWORD` are not here: they are the service's own values, which the
+/// rest are read from. `POSTGRES_*` is left asked: it is also the image's superuser.
+fn db_part(n: &str) -> Option<&'static str> {
+    Some(match n {
+        "DB_HOST" | "PGHOST" | "DATABASE_HOST" => "host",
+        "DB_PORT" | "PGPORT" | "DATABASE_PORT" => "port",
+        "PGUSER" | "DB_USERNAME" | "DATABASE_USER" | "DATABASE_USERNAME" => "user",
+        "PGPASSWORD" | "DB_PASS" | "DATABASE_PASSWORD" => "password",
+        "PGDATABASE" | "DB_DATABASE" | "DATABASE_NAME" => "name",
+        _ if n.ends_with("_DATASOURCE_USERNAME") => "user",
+        _ if n.ends_with("_DATASOURCE_PASSWORD") => "password",
+        _ => return None,
+    })
+}
+
+/// A var ikit wires to the org's postgres.
+fn is_db_var(n: &str) -> bool {
+    is_db_url(n) || is_jdbc_url(n) || db_part(n).is_some()
+}
+
+/// A name that looks like a database setting, for the hint when ikit doesn't recognise it.
+fn looks_like_db(n: &str) -> bool {
+    ["DATABASE", "DATASOURCE", "POSTGRES", "JDBC"]
+        .iter()
+        .any(|w| n.contains(w))
+        || n.starts_with("PG")
+        || n.starts_with("DB_")
+        || n.contains("_DB_")
+        || n.ends_with("_DB")
 }
 
 fn is_bucket(n: &str) -> bool {
@@ -277,6 +329,54 @@ fn no_port(var: &str, service: &str) -> String {
     format!(
         "{var}: {service} declares no port; add one (`ikit registry version set {service} <version> --port <port>`) and wire again"
     )
+}
+
+/// Why a database setting stays as it is, so a service never silently goes without its own
+/// database user.
+fn db_hints(
+    w: &mut Wiring,
+    service: &str,
+    spec: &ServiceSpec,
+    providers: &Providers,
+    keep: &[String],
+) {
+    let has_pg = providers.postgres.as_deref().is_some_and(|p| p != service);
+    let own = |n: &str| matches!(n, "DB_NAME" | "DB_USER" | "DB_PASSWORD");
+    for n in &w.asked {
+        let hint = if keep.contains(n) {
+            is_db_var(n).then(|| format!("{n}: kept, so ikit makes {service} no database user"))
+        } else if (is_db_var(n) || own(n)) && !has_pg {
+            Some(format!(
+                "{n}: no postgres in the registry yet; adding one wires it and gives {service} its own database user"
+            ))
+        } else if own(n) {
+            Some(format!(
+                "{n}: ikit fills it once {service} also reads a database URL or host"
+            ))
+        } else if looks_like_db(n) && !is_db_var(n) {
+            Some(format!(
+                "{n}: looks like a database setting ikit doesn't recognise; set it, or read the service's own user (`from: template:{{{{env.DB_USER}}}}`, `{{{{env.DB_PASSWORD}}}}`, `{{{{env.DB_NAME}}}}`)"
+            ))
+        } else {
+            None
+        };
+        w.hints.extend(hint);
+    }
+    if !has_pg {
+        return;
+    }
+    for e in spec.env.iter().filter(|e| {
+        is_db_var(&e.name)
+            && db_part(&e.name) != Some("port")
+            && e.default.is_some()
+            && e.from.is_none()
+            && e.generate.is_none()
+    }) {
+        w.hints.push(format!(
+            "{}: has a fixed default, so ikit leaves it and makes {service} no database user; make it asked (`ikit registry version set {service} <version> --env {}`) and wire again",
+            e.name, e.name
+        ));
+    }
 }
 
 /// What ikit can set among `spec`'s values a person would be asked for. `keep` names vars to
@@ -375,7 +475,7 @@ pub fn plan(
         .iter()
         .filter(asked)
         .filter(|e| !kept(&e.name))
-        .any(|e| is_db_url(&e.name) || matches!(e.name.as_str(), "DB_HOST" | "DB_PASSWORD"));
+        .any(|e| is_db_var(&e.name) || e.name == "DB_PASSWORD");
     let pg = providers
         .postgres
         .as_deref()
@@ -405,14 +505,37 @@ pub fn plan(
                 format!("built from {pg} and the service's own database user"),
             );
             deps.push(pg);
-        } else if let Some(pg) = pg.filter(|_| matches!(n, "DB_HOST" | "DB_PORT")) {
-            let field = if n == "DB_HOST" { "host" } else { "port" };
+        } else if let Some(pg) = pg.filter(|_| is_jdbc_url(n)) {
             set(
                 &mut w,
                 &mut env,
-                from(format!("service:{pg}.{field}")),
-                format!("{pg}'s {field}"),
+                from(format!(
+                    "template:jdbc:postgresql://{{{{service:{pg}.host}}}}:{{{{service:{pg}.port}}}}/{{{{env.DB_NAME}}}}"
+                )),
+                format!("JDBC URL of {pg} and the service's own database"),
             );
+            deps.push(pg);
+        } else if let Some((pg, part)) = pg.zip(db_part(n)) {
+            let (source, how) = match part {
+                "host" | "port" => (format!("service:{pg}.{part}"), format!("{pg}'s {part}")),
+                "user" => (
+                    "template:{{env.DB_USER}}".to_owned(),
+                    "the service's own database user".to_owned(),
+                ),
+                "password" => (
+                    "template:{{env.DB_PASSWORD}}".to_owned(),
+                    "the service's own database user's password".to_owned(),
+                ),
+                _ => (
+                    "template:{{env.DB_NAME}}".to_owned(),
+                    "the service's own database".to_owned(),
+                ),
+            };
+            let var = EnvVar {
+                secret: part == "password",
+                ..from(source)
+            };
+            set(&mut w, &mut env, var, how);
             deps.push(pg);
         } else if let Some((reference, secret)) = storage_ref(n) {
             let what = if reference.starts_with("resource:jobs") {
@@ -537,9 +660,10 @@ pub fn plan(
     }
 
     // The service's own database user, which create-service-dbs makes.
-    if w.set
-        .iter()
-        .any(|s| is_db_url(&s.name) || s.name == "DB_HOST")
+    if pg.is_some()
+        && w.set
+            .iter()
+            .any(|s| is_db_var(&s.name) && db_part(&s.name) != Some("port"))
     {
         w.database = parent.is_none();
         let fill = [
@@ -583,6 +707,7 @@ pub fn plan(
         }
     }
     w.asked.retain(|n| !env.contains_key(n));
+    db_hints(&mut w, service, spec, providers, keep);
     if spec.ports.is_empty() {
         let repo = image.split(['@', ':']).next().unwrap_or("");
         let last = repo.rsplit('/').next().unwrap_or(repo);
@@ -624,6 +749,11 @@ pub fn plan(
 /// The `create-service-dbs` script ikit adds to an org the first time a service gets its own
 /// database, so the role and database exist before the service starts.
 const CREATE_SERVICE_DBS: &str = include_str!("../seeds/create-service-dbs.sh");
+
+/// Checksums of earlier `create-service-dbs` seeds. An org still holding one unchanged gets
+/// the current one; a copy someone edited is left alone.
+const OLD_CREATE_SERVICE_DBS: &[&str] =
+    &["7653d25c5b4b52fb04f1c723db233157f560d2f169155d78b33d6eecf52d4621"];
 
 /// What `ikit registry wire` did (or would do) to one service.
 #[derive(Debug, Clone, Serialize)]
@@ -704,23 +834,62 @@ impl App {
                 .await?;
             report.affected.extend(done.affected);
         }
-        if database && self.script_show("create-service-dbs").await.is_err() {
-            let dir = tempfile::tempdir().map_err(|e| AppError::Invalid(e.to_string()))?;
-            let file = dir.path().join("create-service-dbs.sh");
-            std::fs::write(&file, CREATE_SERVICE_DBS)
-                .map_err(|e| AppError::Invalid(format!("writing {}: {e}", file.display())))?;
-            self.script_add(ScriptAddRequest {
-                file,
-                name: None,
-                runs_on: None,
-                interpreter: None,
-                description: None,
-                params: Default::default(),
-            })
-            .await?;
-            report.script_added = true;
-        }
+        report.script_added = self.ensure_service_dbs_script(database).await?;
         Ok(report)
+    }
+
+    /// Adds `create-service-dbs` when `add` and the org lacks it, and replaces an unchanged
+    /// earlier version. Whether it wrote the script.
+    pub(crate) async fn ensure_service_dbs_script(&self, add: bool) -> Result<bool> {
+        let write = match self.script_show("create-service-dbs").await {
+            Ok(s) => OLD_CREATE_SERVICE_DBS.contains(&s.checksum.as_str()),
+            Err(AppError::NotFound(_)) => add,
+            Err(e) => return Err(e),
+        };
+        if !write {
+            return Ok(false);
+        }
+        let dir = tempfile::tempdir().map_err(|e| AppError::Invalid(e.to_string()))?;
+        let file = dir.path().join("create-service-dbs.sh");
+        std::fs::write(&file, CREATE_SERVICE_DBS)
+            .map_err(|e| AppError::Invalid(format!("writing {}: {e}", file.display())))?;
+        self.script_add(ScriptAddRequest {
+            file,
+            name: None,
+            runs_on: None,
+            interpreter: None,
+            description: None,
+            params: Default::default(),
+        })
+        .await?;
+        Ok(true)
+    }
+
+    /// When `added` is a service others' values are built from (the org's postgres, Redis or
+    /// RabbitMQ), wires every other service it lets ikit set more of: a service added
+    /// before its database still gets its own database user. Only values still asked change.
+    pub async fn registry_wire_dependents(&self, added: &str) -> Result<Vec<WireReport>> {
+        let registry = self.store.registry().list().await?;
+        let p = Providers::of(&registry);
+        if ![&p.postgres, &p.kv, &p.amqp]
+            .iter()
+            .any(|x| x.as_deref() == Some(added))
+        {
+            return Ok(vec![]);
+        }
+        let mut reports = Vec::new();
+        for e in registry.iter().filter(|e| e.service.name != added) {
+            let name = &e.service.name;
+            if !self
+                .registry_wire(name, &[], true)
+                .await?
+                .versions
+                .is_empty()
+            {
+                reports.push(self.registry_wire(name, &[], false).await?);
+            }
+        }
+        Ok(reports)
     }
 }
 
@@ -965,5 +1134,240 @@ mod tests {
             ["DATABASE_URL", "REDIS_URL", "FRONTEND_URL", "SMTP_PASS"]
         );
         assert!(!w.database);
+    }
+
+    #[test]
+    fn jdbc_libpq_and_spring_names_get_the_services_own_user() {
+        let s = spec(
+            "env:\n  - {name: SPRING_DATASOURCE_URL, required: true}\n  - {name: SPRING_DATASOURCE_USERNAME, required: true}\n  - {name: SPRING_DATASOURCE_PASSWORD, required: true, secret: true}\n",
+        );
+        let w = plan("orders", Category::App, "o:1", &s, &providers(), &[]);
+        let by = |n: &str| w.env.iter().find(|e| e.name == n).unwrap().clone();
+        assert_eq!(
+            by("SPRING_DATASOURCE_URL").from.as_deref(),
+            Some(
+                "template:jdbc:postgresql://{{service:postgres.host}}:{{service:postgres.port}}/{{env.DB_NAME}}"
+            )
+        );
+        assert_eq!(
+            by("SPRING_DATASOURCE_USERNAME").from.as_deref(),
+            Some("template:{{env.DB_USER}}")
+        );
+        let pw = by("SPRING_DATASOURCE_PASSWORD");
+        assert_eq!(pw.from.as_deref(), Some("template:{{env.DB_PASSWORD}}"));
+        assert!(pw.secret);
+        assert_eq!(by("DB_USER").default.as_deref(), Some("orders_app"));
+        assert_eq!(by("DB_PASSWORD").generate, Some(Generate::Password));
+        assert!(w.database);
+        assert!(w.asked.is_empty(), "{:?}", w.asked);
+
+        let s = spec(
+            "env:\n  - {name: PGHOST, required: true}\n  - {name: PGPORT, required: true}\n  - {name: PGUSER, required: true}\n  - {name: PGPASSWORD, required: true, secret: true}\n  - {name: PGDATABASE, required: true}\n",
+        );
+        let w = plan("billing", Category::App, "b:1", &s, &providers(), &[]);
+        let by = |n: &str| w.env.iter().find(|e| e.name == n).unwrap().clone();
+        assert_eq!(by("PGHOST").from.as_deref(), Some("service:postgres.host"));
+        assert_eq!(by("PGPORT").from.as_deref(), Some("service:postgres.port"));
+        assert_eq!(
+            by("PGDATABASE").from.as_deref(),
+            Some("template:{{env.DB_NAME}}")
+        );
+        assert_eq!(by("DB_NAME").default.as_deref(), Some("billing"));
+        assert!(w.database);
+        // JDBC_DATABASE_URL ends like a postgres URL but is JDBC.
+        let s = spec("env:\n  - {name: JDBC_DATABASE_URL, required: true}\n");
+        let w = plan("x", Category::App, "x:1", &s, &providers(), &[]);
+        let jdbc = w
+            .env
+            .iter()
+            .find(|e| e.name == "JDBC_DATABASE_URL")
+            .unwrap();
+        assert!(
+            jdbc.from.as_deref().unwrap().starts_with("template:jdbc:"),
+            "{jdbc:?}"
+        );
+    }
+
+    #[test]
+    fn a_database_setting_left_alone_says_why() {
+        let s = spec(
+            "env:\n  - {name: DATABASE_URL, default: 'postgres://u:p@localhost/x'}\n  - {name: DB_PORT, default: '5432'}\n  - {name: POSTGRES_CONN, required: true}\n",
+        );
+        let w = plan("app", Category::App, "a:1", &s, &providers(), &[]);
+        assert!(!w.database);
+        assert_eq!(w.hints.len(), 2, "{:?}", w.hints);
+        assert!(
+            w.hints
+                .iter()
+                .any(|h| h.starts_with("POSTGRES_CONN: looks like a database setting"))
+        );
+        assert!(
+            w.hints
+                .iter()
+                .any(|h| h.starts_with("DATABASE_URL: has a fixed default"))
+        );
+        assert!(
+            !w.hints.iter().any(|h| h.contains("p@localhost")),
+            "a default may hold a password"
+        );
+
+        let s = spec("env:\n  - {name: DATABASE_URL, required: true}\n");
+        let w = plan(
+            "app",
+            Category::App,
+            "a:1",
+            &s,
+            &providers(),
+            &["DATABASE_URL".into()],
+        );
+        assert_eq!(
+            w.hints,
+            ["DATABASE_URL: kept, so ikit makes app no database user"]
+        );
+        let w = plan("app", Category::App, "a:1", &s, &Providers::default(), &[]);
+        assert!(
+            w.hints[0].starts_with("DATABASE_URL: no postgres in the registry yet"),
+            "{:?}",
+            w.hints
+        );
+    }
+
+    #[test]
+    fn no_database_user_without_a_postgres() {
+        // A data image's password matches a database part; with no postgres, no user is made.
+        let s = spec(
+            "env:\n  - {name: SPRING_DATASOURCE_PASSWORD, required: true, secret: true}\n  - {name: ORDERS_DB_CONN, required: true}\n",
+        );
+        let w = plan(
+            "cache",
+            Category::Data,
+            "postgres:16",
+            &s,
+            &Providers::default(),
+            &[],
+        );
+        assert!(!w.database);
+        assert!(!w.env.iter().any(|e| e.name == "DB_USER"), "{:?}", w.env);
+        assert!(
+            w.hints
+                .iter()
+                .any(|h| h.starts_with("ORDERS_DB_CONN: looks like")),
+            "{:?}",
+            w.hints
+        );
+    }
+
+    fn app_def(name: &str) -> ikit_core::registry::ServiceDef {
+        ikit_core::registry::ServiceDef {
+            name: name.into(),
+            display_name: None,
+            description: None,
+            category: Category::App,
+            tags: vec![],
+            owner: None,
+            homepage: None,
+            icon: None,
+            versions: vec![ikit_core::registry::VersionDef::new(
+                semver::Version::new(1, 0, 0),
+                format!("ghcr.io/x/{name}:1"),
+                spec("env:\n  - {name: DATABASE_URL, required: true}\n"),
+            )],
+        }
+    }
+
+    #[tokio::test]
+    async fn a_service_running_before_its_database_is_wired_gets_a_password() {
+        use ikit_core::Connection;
+        let (_dir, app, _) = crate::testing::app().await;
+        app.target_attach("laptop", Connection::Local)
+            .await
+            .unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        let wl = "dev-wl-acme-00001";
+        app.registry_add(app_def("orders")).await.unwrap();
+        // In a workload before it is wired: it gives DATABASE_URL by hand.
+        app.services_add(
+            wl,
+            vec![crate::ServiceRequest {
+                name: None,
+                registry: "orders".into(),
+                constraint: "*".parse().unwrap(),
+                group: Category::App,
+                env: [("DATABASE_URL".to_owned(), "postgres://x".to_owned())].into(),
+                backends: vec![],
+            }],
+        )
+        .await
+        .unwrap();
+        // Not a provider: nothing else is wired.
+        assert!(
+            app.registry_wire_dependents("orders")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let reports = app.registry_wire_dependents("postgres").await.unwrap();
+        let orders = reports
+            .iter()
+            .find(|r| r.service == "orders")
+            .expect("wired");
+        assert!(orders.set.iter().any(|w| w.name == "DB_PASSWORD"));
+        assert!(orders.script_added || app.script_show("create-service-dbs").await.is_ok());
+        // The running service got its generated password when the version changed in place.
+        let (svc, _) = app.service_show(wl, "orders").await.unwrap();
+        assert!(
+            svc.secret_env.contains(&"DB_PASSWORD".to_owned()),
+            "{:?}",
+            svc.secret_env
+        );
+        assert!(app.fill_missing_generated(wl).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_old_script_is_replaced_an_edited_one_kept() {
+        let (dir, app, _) = crate::testing::app().await;
+        let add = |body: &str| {
+            let file = dir.path().join("create-service-dbs.sh");
+            std::fs::write(&file, body).unwrap();
+            ScriptAddRequest {
+                file,
+                name: None,
+                runs_on: None,
+                interpreter: None,
+                description: None,
+                params: Default::default(),
+            }
+        };
+        assert!(
+            !app.ensure_service_dbs_script(false).await.unwrap(),
+            "not added unasked"
+        );
+        let old = std::process::Command::new("git")
+            .args([
+                "show",
+                "9923cc8:crates/ikit-app/seeds/create-service-dbs.sh",
+            ])
+            .output()
+            .ok()
+            .filter(|o| o.status.success());
+        if let Some(old) = old {
+            app.script_add(add(&String::from_utf8(old.stdout).unwrap()))
+                .await
+                .unwrap();
+            let s = app.script_show("create-service-dbs").await.unwrap();
+            assert_eq!(s.checksum, OLD_CREATE_SERVICE_DBS[0]);
+            assert!(app.ensure_service_dbs_script(false).await.unwrap());
+            let s = app.script_show("create-service-dbs").await.unwrap();
+            assert_eq!(s.body, CREATE_SERVICE_DBS);
+        }
+        app.script_add(add(
+            &CREATE_SERVICE_DBS.replace("timeout: 300", "timeout: 600")
+        ))
+        .await
+        .unwrap();
+        assert!(
+            !app.ensure_service_dbs_script(true).await.unwrap(),
+            "edited: kept"
+        );
     }
 }

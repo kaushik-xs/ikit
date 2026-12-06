@@ -4530,6 +4530,16 @@ async fn secret_reveal(Query(q): Query<HashMap<String, String>>) -> Response {
     }
 }
 
+/// A dry run of a script hook, for the workload's Hooks tab. POST: it runs the script's
+/// read-only side on the target, which a read-only link may not start.
+async fn hook_dry_run(AxJson(b): AxJson<Json>) -> Response {
+    let get = |k: &str| b[k].as_str().unwrap_or_default().to_owned();
+    match scripts::dry_run(&get("org"), &get("wl"), &get("script")).await {
+        Ok(v) => AxJson(v).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
 async fn css() -> impl IntoResponse {
     let css = render::Files::from_env()
         .read("console.css")
@@ -4725,6 +4735,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/irender/{file}", get(irender_asset))
         .route("/api/jobs/{id}", get(job_api))
         .route("/api/secret", get(secret_reveal))
+        .route("/api/hooks/dry-run", post(hook_dry_run))
         .route("/api/orgs", post(org_create))
         .route("/api/orgs/use", post(org_use))
         .route("/api/targets", post(target_attach))

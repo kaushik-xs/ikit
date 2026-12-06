@@ -26,6 +26,8 @@ state:
   backupTo: ""
   revealed: null
   revealedId: ""
+  dry: null
+  dryHook: ""
   xSvc: ""
   xDomain: ""
   xPath: ""
@@ -626,7 +628,69 @@ root:
                     - type: ui-dropdown-menu
                       props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
                       children:
+                        # A script hook's dry run: what it would do, shown under the table.
+                        - type: if
+                          props: { when: "{{ row.script != '' }}" }
+                          children:
+                            - type: ui-menu-item
+                              props: { label: Dry run }
+                              on:
+                                click:
+                                  - { action: set_state, key: dry, value: null }
+                                  - { action: set_state, key: dryHook, value: "{{ row.name }}" }
+                                  - { action: submit, endpoint: /api/hooks/dry-run, body: { org: "{{ org }}", wl: "{{ wl.name }}", script: "{{ row.script }}" }, into: dry }
                         - { type: ui-menu-item, props: { label: "Remove hook…", variant: destructive, href: "/delete?kind=hook&org={{ org }}&wl={{ wl.name }}&name={{ row.name }}" } }
+            - type: if
+              props: { when: "{{ dryHook != '' }}" }
+              children:
+                - type: ui-card
+                  props: { title: "{{ 'Dry run of ' + dryHook }}", description: "{{ dry ? 'Nothing was changed. ' + (dry.location || '') : 'Asking the script what it would do…' }}" }
+                  style: { margin-top: 16 }
+                  children:
+                    - type: if
+                      props: { when: "{{ dry }}" }
+                      children:
+                        - type: stack
+                          props: { gap: 12 }
+                          children:
+                            - type: if
+                              props: { when: "{{ dry.alreadyDone != '' }}" }
+                              children: [ { type: ui-alert, props: { variant: info, title: An apply would skip it, description: "{{ dry.alreadyDone }}" } } ]
+                            - type: if
+                              props: { when: "{{ dry.refused > 0 }}" }
+                              children: [ { type: ui-alert, props: { variant: destructive, title: Some rows would be refused, description: "The run would stop the apply. Give each one the value it lacks, then dry-run again." } } ]
+                            - type: if
+                              props: { when: "{{ dry.rows.length > 0 }}" }
+                              children:
+                                - { type: text, props: { value: "{{ dry.summary }}" }, attrs: { class: mut } }
+                                - type: ui-data-table
+                                  props: { rows: "{{ dry.rows }}", rowKey: id, pageSize: 0, pageSizes: [], columnsMenu: false, title: What it would do }
+                                  children:
+                                    - type: ui-data-table-column
+                                      props: { field: tone, label: "", width: 110 }
+                                      children:
+                                        # One badge per tone: a variant is fixed when the page renders, and these rows come later.
+                                        - { type: if, props: { when: "{{ row.tone == 'create' }}" }, children: [ { type: ui-badge, props: { text: Create, variant: success } } ] }
+                                        - { type: if, props: { when: "{{ row.tone == 'change' }}" }, children: [ { type: ui-badge, props: { text: Change, variant: info } } ] }
+                                        - { type: if, props: { when: "{{ row.tone == 'refuse' }}" }, children: [ { type: ui-badge, props: { text: Refused, variant: destructive } } ] }
+                                        - { type: if, props: { when: "{{ row.tone == 'none' }}" }, children: [ { type: ui-badge, props: { text: No change, variant: outline } } ] }
+                                    - { type: ui-data-table-column, props: { field: kind, label: Kind } }
+                                    - { type: ui-data-table-column, props: { field: name, label: Name } }
+                                    - { type: ui-data-table-column, props: { field: what, label: Detail } }
+                            - type: if
+                              props: { when: "{{ dry.other != '' }}" }
+                              children: [ { type: ui-code-block, props: { code: "{{ dry.other }}", title: Output } } ]
+                            - type: if
+                              props: { when: "{{ !dry.said && dry.rows.length == 0 }}" }
+                              children: [ { type: text, props: { value: "This script doesn't say what it would do (its header has no dry_run: true). Below is what it would run with." }, attrs: { class: mut } } ]
+                            - type: if
+                              props: { when: "{{ dry.input != '' }}" }
+                              children: [ { type: ui-code-block, props: { code: "{{ dry.input }}", title: "Rows it reads (secrets masked)" } } ]
+                            - type: if
+                              props: { when: "{{ dry.skipped != '' }}" }
+                              children: [ { type: text, props: { value: "{{ 'No row (a value is missing or not declared): ' + dry.skipped }}" }, attrs: { class: mut } } ]
+                            - type: element
+                              children: [ { type: ui-button, props: { label: Close, variant: outline, size: sm }, on: { click: [ { action: set_state, key: dryHook, value: "" }, { action: set_state, key: dry, value: null } ] } } ]
         # ── Activity
         - type: ui-tab-panel
           props: { value: activity, label: Activity }

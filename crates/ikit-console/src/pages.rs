@@ -862,7 +862,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         .iter()
         .map(|h| {
             let params = h["params"].as_object().map(|m| m.iter().map(|(k, v)| format!("{k}={}", v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-            json!({ "name": h["name"], "phase": h["phase"], "kind": h["kind"], "what": h["script"].as_str().or(h["source"].as_str()).or(h["shell"].as_str()).unwrap_or(""), "params": params, "auto": h["auto"].is_string() })
+            json!({ "name": h["name"], "phase": h["phase"], "kind": h["kind"], "what": h["script"].as_str().or(h["source"].as_str()).or(h["shell"].as_str()).unwrap_or(""), "params": params, "auto": h["auto"].is_string(), "script": h["script"].as_str().unwrap_or("") })
         })
         .collect();
     let routes: Vec<Json> = arr(&routes["routes"])
@@ -2496,7 +2496,8 @@ fn wire_card(report: &Json) -> Json {
         .collect();
     let asked: Vec<String> = arr(&r["asked"]).iter().map(st).collect();
     json!({
-        "show": !arr(&r["versions"]).is_empty(),
+        // Hints show alone too: why a value (a database URL) stays as it is.
+        "show": !arr(&r["versions"]).is_empty() || !arr(&r["hints"]).is_empty(),
         "set": set,
         "asked": asked.join(", "),
         "hints": arr(&r["hints"]),

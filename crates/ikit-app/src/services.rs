@@ -949,6 +949,30 @@ impl App {
         Ok(env)
     }
 
+    /// Generates the `generate:` secrets `workload`'s services' versions declare and they
+    /// don't have yet (a version edited in place, e.g. wired to its own database user).
+    /// Returns `service: VAR` for each.
+    pub(crate) async fn fill_missing_generated(&self, workload: &str) -> Result<Vec<String>> {
+        let mut made = Vec::new();
+        for s in self.services_list(workload).await? {
+            let (_, version) = self.service_show(workload, &s.name).await?;
+            let missing: Vec<String> = version
+                .spec
+                .env
+                .iter()
+                .filter(|v| v.generate.is_some() && !s.secret_env.contains(&v.name))
+                .map(|v| v.name.clone())
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            self.service_set_env_generating(workload, &s.name, BTreeMap::new(), &[], &missing)
+                .await?;
+            made.extend(missing.iter().map(|m| format!("{}: {m}", s.name)));
+        }
+        Ok(made)
+    }
+
     /// Removes services and their keychain secrets. Unknown names are an error.
     pub async fn services_remove(&self, workload: &str, names: &[String]) -> Result<()> {
         let wl = self.workload_get(workload).await?;

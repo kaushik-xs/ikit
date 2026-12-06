@@ -581,8 +581,14 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             app.registry_add(def).await?;
             if !no_wire {
                 let r = app.registry_wire(&name, &keep, false).await?;
-                if ctx.output != Output::Json && !r.set.is_empty() {
+                if ctx.output != Output::Json && (!r.set.is_empty() || !r.hints.is_empty()) {
                     eprintln!("{}", wire_text(&r));
+                }
+                // Services added before this one (their database, cache or broker) get wired too.
+                for r in app.registry_wire_dependents(&name).await? {
+                    if ctx.output != Output::Json {
+                        eprintln!("{}", wire_text(&r));
+                    }
                 }
             }
             render_entry(ctx, &app.registry_show(&name).await?)?;

@@ -343,3 +343,113 @@ pub async fn save(jobs: &Jobs, key: u64, req: Save) -> Result<u64> {
     );
     Ok(id)
 }
+
+// ───────────────────────────── dry run of a script hook
+
+/// A script's dry run (`ikit script run <name> --dry-run`) for the workload's Hooks tab: the
+/// rows it would read (secrets masked), why it would skip, and what it says it would do. A
+/// line `<kind> <name>: <what>` (the convention `create-service-dbs` follows) becomes a table
+/// row with a tone (create, change, refuse, none); any other line is kept as text.
+pub async fn dry_run(org: &str, wl: &str, script: &str) -> Result<Json> {
+    if ![org, wl, script].iter().all(|s| name_ok(s)) {
+        bail!("no such script");
+    }
+    let (p, _) = ikit::json_exit(&[
+        "--org",
+        org,
+        "--wl",
+        wl,
+        "script",
+        "run",
+        script,
+        "--dry-run",
+    ])
+    .await?;
+    Ok(dry_run_view(&p))
+}
+
+fn dry_run_view(p: &Json) -> Json {
+    let mut rows = Vec::new();
+    let mut other = Vec::new();
+    let would = p["would"].as_str();
+    for line in would
+        .unwrap_or("")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
+        let parsed = line.split_once(": ").and_then(|(head, what)| {
+            let (kind, name) = head.split_once(' ')?;
+            let word = |s: &str| !s.is_empty() && !s.contains(char::is_whitespace);
+            (word(kind) && word(name)).then_some((kind, name, what))
+        });
+        let Some((kind, name, what)) = parsed else {
+            other.push(line.to_owned());
+            continue;
+        };
+        let tone = if what.contains("refuse") || what.contains("fail") {
+            "refuse"
+        } else if what.contains("would create") {
+            "create"
+        } else if what.contains("would") {
+            "change"
+        } else {
+            "none"
+        };
+        rows.push(json!({ "id": format!("{kind} {name}"), "kind": kind, "name": name, "what": what, "tone": tone }));
+    }
+    let count = |t: &str| rows.iter().filter(|r| r["tone"] == t).count();
+    let (create, change, refuse) = (count("create"), count("change"), count("refuse"));
+    let input = &p["input"];
+    json!({
+        "script": p["script"],
+        "location": p["location"],
+        "alreadyDone": p["already_done"].as_str().unwrap_or(""),
+        "said": would.is_some(),
+        "summary": format!("{create} to create · {change} to change · {refuse} refused"),
+        "refused": refuse,
+        "rows": rows,
+        "other": other.join("\n"),
+        "input": input["lines"].as_array().map(|l| l.iter().filter_map(Json::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default(),
+        "skipped": input["skipped"].as_array().map(|s| s.iter().filter_map(Json::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+mod dry_run_tests {
+    use super::*;
+
+    #[test]
+    fn dry_run_lines_become_rows_with_tones() {
+        let p = json!({
+            "script": "create-service-dbs",
+            "location": "in postgres",
+            "would": "role sim_app: would create\ndatabase sim: exists, owned by sim_app\nrole auth_app: exists; would reset its password\npassword bad_app: empty; would refuse bad\n(the dry run failed: exit 1)\n",
+            "input": { "lines": ["db_name,db_user,db_password", "sim,sim_app,••••"], "skipped": ["redis"] },
+        });
+        let v = dry_run_view(&p);
+        let tones: Vec<&str> = v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["tone"].as_str().unwrap())
+            .collect();
+        assert_eq!(tones, ["create", "none", "change", "refuse"]);
+        assert_eq!(v["rows"][0]["name"], "sim_app");
+        assert_eq!(v["other"], "(the dry run failed: exit 1)");
+        assert_eq!(v["summary"], "1 to create · 1 to change · 1 refused");
+        assert_eq!(v["skipped"], "redis");
+        assert_eq!(v["said"], true);
+        assert!(!v["input"].as_str().unwrap().contains("pw"));
+    }
+
+    #[test]
+    fn a_script_without_a_dry_run_says_nothing() {
+        let v = dry_run_view(
+            &json!({ "script": "seed", "already_done": "its check passed: already done" }),
+        );
+        assert_eq!(v["said"], false);
+        assert_eq!(v["alreadyDone"], "its check passed: already done");
+        assert!(v["rows"].as_array().unwrap().is_empty());
+    }
+}

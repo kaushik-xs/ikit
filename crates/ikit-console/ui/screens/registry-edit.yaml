@@ -190,11 +190,14 @@ root:
             - type: stack
               props: { gap: 12 }
               children:
-                - type: ui-data-table
-                  props: { rows: "{{ wire.set }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, title: Values ikit can set }
+                - type: if
+                  props: { when: "{{ wire.versions > 0 }}" }
                   children:
-                    - { type: ui-data-table-column, props: { field: name, label: Value } }
-                    - { type: ui-data-table-column, props: { field: how, label: How ikit sets it } }
+                    - type: ui-data-table
+                      props: { rows: "{{ wire.set }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, title: Values ikit can set }
+                      children:
+                        - { type: ui-data-table-column, props: { field: name, label: Value } }
+                        - { type: ui-data-table-column, props: { field: how, label: How ikit sets it } }
                 - type: if
                   props: { when: "{{ wire.asked != '' }}" }
                   children:
@@ -203,16 +206,19 @@ root:
                   props: { items: "{{ wire.hints }}", as: h }
                   children:
                     - { type: ui-alert, props: { variant: info, description: "{{ h }}" } }
-                - type: element
-                  style: { display: flex, gap: 12, align-items: center }
+                - type: if
+                  props: { when: "{{ wire.versions > 0 }}" }
                   children:
-                    - type: ui-button
-                      props: { label: Let ikit set these }
-                      on:
-                        click:
-                          - { action: submit, endpoint: /api/registry/wire, body: { org: "{{ org }}", name: "{{ service.name }}" }, into: resp }
-                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
-                    - { type: text, props: { value: "{{ 'Changes ' + wire.versions + (wire.versions == 1 ? ' version' : ' versions') + ' in place. A workload that already has a value keeps it.' }}" }, attrs: { class: mut }, style: { font-size: 12 } }
+                    - type: element
+                      style: { display: flex, gap: 12, align-items: center }
+                      children:
+                        - type: ui-button
+                          props: { label: Let ikit set these }
+                          on:
+                            click:
+                              - { action: submit, endpoint: /api/registry/wire, body: { org: "{{ org }}", name: "{{ service.name }}" }, into: resp }
+                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                        - { type: text, props: { value: "{{ 'Changes ' + wire.versions + (wire.versions == 1 ? ' version' : ' versions') + ' in place. A workload that already has a value keeps it.' }}" }, attrs: { class: mut }, style: { font-size: 12 } }
 
     # ── Versions
     - type: ui-card

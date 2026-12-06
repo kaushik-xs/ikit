@@ -660,7 +660,13 @@ impl App {
     /// Attaches the hooks the workload needs (`auto_hooks`), then plans: what an apply
     /// should carry out.
     pub async fn deploy_plan_for_apply(&self, workload: &str) -> Result<DeployPlan> {
+        if self.ensure_service_dbs_script(false).await? {
+            tracing::info!("updated script create-service-dbs to ikit's current version");
+        }
         self.sync_auto_hooks(workload).await?;
+        for made in self.fill_missing_generated(workload).await? {
+            tracing::info!("generated {made}");
+        }
         for line in self.move_auto_ports(workload, true).await? {
             tracing::info!("{line}");
         }
@@ -708,7 +714,9 @@ impl App {
                     .publish
                     .iter()
                     .find(|q| {
-                        q.container == p.container && q.udp == p.udp && q.bind.as_ref() == Some(&bind)
+                        q.container == p.container
+                            && q.udp == p.udp
+                            && q.bind.as_ref() == Some(&bind)
                     })
                     .map_or_else(|| "?".to_owned(), |q| q.host.to_string());
                 out.push(format!("`{}`: {why}; moved to {to}", s.name));
@@ -790,14 +798,14 @@ impl App {
     /// Ports `wl` publishes on every interface: blockers in envs listed in
     /// `ports.refuse_all_interfaces`, warnings elsewhere.
     async fn exposure_notes(&self, wl: &Workload) -> Result<(Vec<String>, Vec<String>)> {
-        let refused = self
-            .config()?
-            .ports
-            .refuse_all_interfaces
-            .contains(&wl.env);
+        let refused = self.config()?.ports.refuse_all_interfaces.contains(&wl.env);
         let mut notes = Vec::new();
         for s in self.store.workloads().services(wl.id).await? {
-            for p in s.publish.iter().filter(|p| p.exposure() == ikit_core::Exposure::All) {
+            for p in s
+                .publish
+                .iter()
+                .filter(|p| p.exposure() == ikit_core::Exposure::All)
+            {
                 let fix = format!(
                     "ikit svc publish {} 127.0.0.1:{}:{} --remove {}",
                     s.name, p.host, p.container, p.host
@@ -815,7 +823,11 @@ impl App {
                 });
             }
         }
-        Ok(if refused { (notes, vec![]) } else { (vec![], notes) })
+        Ok(if refused {
+            (notes, vec![])
+        } else {
+            (vec![], notes)
+        })
     }
 
     /// Host ports `wl` publishes that are reserved in the org config, that another workload
@@ -3552,7 +3564,12 @@ services:
         );
 
         let e = app
-            .service_publish(prod, "nginx", vec!["0.0.0.0:18081:80".parse().unwrap()], &[])
+            .service_publish(
+                prod,
+                "nginx",
+                vec!["0.0.0.0:18081:80".parse().unwrap()],
+                &[],
+            )
             .await
             .unwrap_err();
         assert!(e.to_string().contains("every interface"), "{e}");
@@ -3562,7 +3579,11 @@ services:
             .unwrap();
         // (prod's other blocker here is its unpinned image.)
         let plan = app.deploy_plan(prod).await.unwrap();
-        assert!(!plan.blockers.iter().any(|b| b.contains("interfaces")), "{:?}", plan.blockers);
+        assert!(
+            !plan.blockers.iter().any(|b| b.contains("interfaces")),
+            "{:?}",
+            plan.blockers
+        );
     }
 
     #[tokio::test]
@@ -3600,7 +3621,11 @@ services:
             .service_publish(a, "nginx", vec!["80".parse().unwrap()], &[])
             .await
             .unwrap();
-        assert_eq!(hosts(&s), ["127.0.0.1:30002:80"], "no address: this machine only");
+        assert_eq!(
+            hosts(&s),
+            ["127.0.0.1:30002:80"],
+            "no address: this machine only"
+        );
 
         // Asking again keeps the host port; another address or UDP is a new mapping.
         let s = app
@@ -3618,7 +3643,11 @@ services:
             .unwrap();
         assert_eq!(
             hosts(&s),
-            ["127.0.0.1:30002:80", "0.0.0.0:30003:80", "127.0.0.1:30000:80/udp"]
+            [
+                "127.0.0.1:30002:80",
+                "0.0.0.0:30003:80",
+                "127.0.0.1:30000:80/udp"
+            ]
         );
 
         // --auto publishes the declared ports it does not publish yet.
