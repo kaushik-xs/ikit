@@ -409,7 +409,10 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   role and database (`DB_NAME`, `DB_USER`, a generated `DB_PASSWORD`; the org gets the
   `create-service-dbs` script, attached as a post-data hook) and is built from the org's
   postgres; a worker named `<svc>-…` shares `<svc>`'s database. Redis/Valkey URLs, hosts and
-  ports read the key-value service; AMQP URLs (`AMQP_URL`, `*_RABBITMQ__URL`, …) are built from
+  ports read the key-value service; a bucket value (`STORAGE_BUCKET`, `*_BUCKET`, `*_STORAGE__BUCKET`) or
+  `SQS_QUEUE_URL` gives the service a bucket (`assets`) or queue (`jobs`) ikit makes per
+  workload, and the bucket name, queue URL, access keys, region and endpoint read it (a worker
+  `<svc>-…` uses `<svc>`'s; Create workload's Access step asks where they go); AMQP URLs (`AMQP_URL`, `*_RABBITMQ__URL`, …) are built from
   the org's RabbitMQ (one declaring `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`); `<SERVICE>_URL` reads that service's `internal_url`; a
   frontend URL reads the public URL of the one service tagged `frontend`; internal keys
   (`*_ENCRYPTION_KEY`, `JWT_SECRET`, peppers, …) and data services' own passwords are

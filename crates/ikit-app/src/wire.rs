@@ -16,7 +16,10 @@
 use std::collections::BTreeMap;
 
 use ikit_core::registry::{EnvVar, Generate, Port};
-use ikit_core::{Category, Dependency, RegistryEntry, ServiceSpec, VersionConstraint};
+use ikit_core::resource::NeedOptions;
+use ikit_core::{
+    Category, Dependency, Need, RegistryEntry, ResourceApi, ServiceSpec, VersionConstraint,
+};
 use serde::Serialize;
 
 use crate::registry_edit::VersionChanges;
@@ -42,6 +45,8 @@ pub struct Providers {
     pub portless: Vec<String>,
     /// Services with a database URL: a worker named `<service>-…` shares that database.
     pub databases: Vec<String>,
+    /// Services with a bucket or queue: a worker named `<service>-…` shares those.
+    pub storage: Vec<String>,
 }
 
 impl Providers {
@@ -91,6 +96,19 @@ impl Providers {
                 .filter(|e| !ported(e))
                 .map(|e| e.service.name.clone())
                 .collect(),
+            storage: registry
+                .iter()
+                .filter(|e| {
+                    e.versions.first().is_some_and(|v| {
+                        !v.spec.needs.is_empty()
+                            || v.spec
+                                .env
+                                .iter()
+                                .any(|x| is_bucket(&x.name) || is_queue_url(&x.name))
+                    })
+                })
+                .map(|e| e.service.name.clone())
+                .collect(),
             databases: registry
                 .iter()
                 .filter(|e| {
@@ -123,6 +141,10 @@ pub struct Wiring {
     /// `service:<name>.port` resolves).
     #[serde(skip)]
     pub ports: Vec<Port>,
+    /// Buckets and queues ikit creates per workload (`assets`, `jobs`), whose fields fill
+    /// the storage values.
+    #[serde(skip)]
+    pub needs: Vec<Need>,
     pub set: Vec<Wired>,
     /// Vars still asked: ikit can't tell where they come from.
     pub asked: Vec<String>,
@@ -134,7 +156,10 @@ pub struct Wiring {
 
 impl Wiring {
     pub fn is_empty(&self) -> bool {
-        self.env.is_empty() && self.depends_on.is_empty() && self.ports.is_empty()
+        self.env.is_empty()
+            && self.depends_on.is_empty()
+            && self.ports.is_empty()
+            && self.needs.is_empty()
     }
 }
 
@@ -165,6 +190,41 @@ fn is_db_url(n: &str) -> bool {
         "DATABASE_URL" | "POSTGRES_URL" | "POSTGRESQL_URL" | "PG_URL" | "PG_DATABASE_URL"
     ) || n.ends_with("_DATABASE_URL")
         || n.ends_with("_DATABASE__URL")
+}
+
+fn is_bucket(n: &str) -> bool {
+    matches!(n, "BUCKET" | "BUCKET_NAME" | "S3_BUCKET" | "AWS_S3_BUCKET")
+        || ["_BUCKET", "_BUCKET_NAME", "__BUCKET"]
+            .iter()
+            .any(|s| n.ends_with(s))
+}
+
+fn is_queue_url(n: &str) -> bool {
+    n.contains("SQS") && n.ends_with("_URL")
+}
+
+/// The resource field a storage value reads: `(field, from the queue)`.
+fn storage_field(n: &str) -> Option<(&'static str, bool)> {
+    if is_bucket(n) {
+        Some(("name", false))
+    } else if is_queue_url(n) {
+        Some(("url", true))
+    } else if n.ends_with("ACCESS_KEY_ID") {
+        Some(("access_key_id", false))
+    } else if n.ends_with("SECRET_ACCESS_KEY") {
+        Some(("secret_access_key", false))
+    } else if matches!(n, "AWS_REGION" | "AWS_DEFAULT_REGION" | "S3_REGION")
+        || n.ends_with("_STORAGE__REGION")
+    {
+        Some(("region", false))
+    } else if n.starts_with("AWS_ENDPOINT_URL")
+        || n == "S3_ENDPOINT"
+        || n.ends_with("_STORAGE__ENDPOINT")
+    {
+        Some(("endpoint", false))
+    } else {
+        None
+    }
 }
 
 fn is_amqp_url(n: &str) -> bool {
@@ -259,6 +319,57 @@ pub fn plan(
     };
     let mut deps: Vec<&str> = Vec::new();
 
+    // Storage: a bucket or queue value means the service wants one; ikit creates it per
+    // workload and fills the bucket name, queue URL, keys, region and endpoint from it.
+    let asked_names: Vec<&str> = spec
+        .env
+        .iter()
+        .filter(asked)
+        .map(|e| e.name.as_str())
+        .filter(|n| !kept(n))
+        .collect();
+    let bucket =
+        asked_names.iter().any(|n| is_bucket(n)) || spec.needs.iter().any(|n| n.name == "assets");
+    let queue =
+        asked_names.iter().any(|n| is_queue_url(n)) || spec.needs.iter().any(|n| n.name == "jobs");
+    let storage_ref = |n: &str| -> Option<(String, bool)> {
+        let (field, from_queue) = storage_field(n)?;
+        let need = match (from_queue, bucket, queue) {
+            (true, _, true) => "jobs",
+            (false, true, _) => "assets",
+            (false, false, true) => "jobs",
+            _ => return None,
+        };
+        let api = if need == "assets" {
+            ResourceApi::S3
+        } else {
+            ResourceApi::Sqs
+        };
+        Some((
+            format!("resource:{need}.{field}"),
+            api.field(field).unwrap_or(false),
+        ))
+    };
+    for (name, api, wanted) in [
+        ("assets", ResourceApi::S3, bucket),
+        ("jobs", ResourceApi::Sqs, queue),
+    ] {
+        if wanted && !spec.needs.iter().any(|n| n.name == name) {
+            // A worker (`sim-worker-1` of `sim`) uses its service's bucket and queue.
+            let owner = providers
+                .storage
+                .iter()
+                .filter(|p| service.starts_with(&format!("{p}-")))
+                .max_by_key(|p| p.len());
+            w.needs.push(match owner {
+                Some(p) => Need {
+                    uses: Some(format!("{p}.{name}")),
+                    ..Need::own(name, vec![], NeedOptions::default())
+                },
+                None => Need::own(name, vec![api], NeedOptions::default()),
+            });
+        }
+    }
     let wants_db = spec
         .env
         .iter()
@@ -303,6 +414,22 @@ pub fn plan(
                 format!("{pg}'s {field}"),
             );
             deps.push(pg);
+        } else if let Some((reference, secret)) = storage_ref(n) {
+            let what = if reference.starts_with("resource:jobs") {
+                "queue"
+            } else {
+                "bucket"
+            };
+            let var = EnvVar {
+                secret: secret || e.secret,
+                ..from(reference)
+            };
+            set(
+                &mut w,
+                &mut env,
+                var,
+                format!("from the {what} ikit makes for the workload"),
+            );
         } else if let Some(mq) = providers
             .amqp
             .as_deref()
@@ -569,6 +696,7 @@ impl App {
                 env: w.env,
                 depends_on: w.depends_on,
                 ports: w.ports,
+                needs: w.needs,
                 ..Default::default()
             };
             let done = self
@@ -615,6 +743,7 @@ mod tests {
                 .map(String::from)
                 .to_vec(),
             databases: ["authrs", "sim", "sim-worker-1"].map(String::from).to_vec(),
+            storage: ["sim", "sim-worker-1"].map(String::from).to_vec(),
             portless: vec!["launchpad".into()],
         }
     }
@@ -730,6 +859,57 @@ mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(asked, ["SMTP_PASS"]);
+    }
+
+    #[test]
+    fn storage_values_come_from_a_bucket_and_queue_ikit_makes() {
+        let s = spec(
+            "env:\n  - {name: STORAGE_BUCKET, required: true}\n  - {name: AWS_ACCESS_KEY_ID, required: true}\n  - {name: AWS_SECRET_ACCESS_KEY, required: true, secret: true}\n  - {name: SQS_QUEUE_URL, required: true}\n  - {name: AWS_REGION, default: ap-south-1}\n",
+        );
+        let w = plan("sim", Category::App, "s:1", &s, &providers(), &[]);
+        let names: Vec<_> = w.needs.iter().map(|n| (n.name.as_str(), n.api)).collect();
+        assert_eq!(
+            names,
+            [
+                ("assets", Some(ResourceApi::S3)),
+                ("jobs", Some(ResourceApi::Sqs))
+            ]
+        );
+        let by = |n: &str| w.env.iter().find(|e| e.name == n).unwrap();
+        assert_eq!(
+            by("STORAGE_BUCKET").from.as_deref(),
+            Some("resource:assets.name")
+        );
+        assert_eq!(
+            by("AWS_ACCESS_KEY_ID").from.as_deref(),
+            Some("resource:assets.access_key_id")
+        );
+        assert!(by("AWS_ACCESS_KEY_ID").secret);
+        assert_eq!(
+            by("AWS_SECRET_ACCESS_KEY").from.as_deref(),
+            Some("resource:assets.secret_access_key")
+        );
+        assert_eq!(
+            by("SQS_QUEUE_URL").from.as_deref(),
+            Some("resource:jobs.url")
+        );
+        // Its worker uses the same bucket and queue.
+        let wk = plan("sim-worker-1", Category::App, "s:1", &s, &providers(), &[]);
+        let uses: Vec<_> = wk.needs.iter().map(|n| n.uses.as_deref()).collect();
+        assert_eq!(uses, [Some("sim.assets"), Some("sim.jobs")]);
+        // A value with a default is left alone.
+        assert!(w.env.iter().all(|e| e.name != "AWS_REGION"));
+        assert!(w.asked.is_empty(), "{:?}", w.asked);
+        // Config-style names, and keys without a bucket stay asked.
+        let s = spec(
+            "env:\n  - {name: MF_STORAGE__BUCKET, required: true}\n  - {name: MF_STORAGE__ACCESS_KEY_ID, required: true}\n",
+        );
+        let w = plan("mf", Category::App, "m:1", &s, &providers(), &[]);
+        assert_eq!(w.set.len(), 2);
+        let s = spec("env:\n  - {name: AWS_ACCESS_KEY_ID, required: true}\n");
+        let w = plan("x", Category::App, "x:1", &s, &providers(), &[]);
+        assert_eq!(w.asked, ["AWS_ACCESS_KEY_ID"]);
+        assert!(w.needs.is_empty());
     }
 
     #[test]

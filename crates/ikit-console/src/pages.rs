@@ -1202,6 +1202,8 @@ fn set_by_ikit(var: &Json) -> Option<String> {
             [] => "built from its other values".into(),
             n => format!("built from {}", n.join(" and ")),
         },
+        None if from.starts_with("resource:jobs") => "from the queue ikit makes".into(),
+        None if from.starts_with("resource:") => "from the bucket ikit makes".into(),
         None => match from
             .strip_prefix("service:")
             .and_then(|r| r.split_once('.'))
@@ -2755,6 +2757,10 @@ mod tests {
         assert_eq!(
             how(json!({ "from": "service:authrs.internal_url" })).unwrap(),
             "authrs's address"
+        );
+        assert_eq!(
+            how(json!({ "from": "resource:assets.name" })).unwrap(),
+            "from the bucket ikit makes"
         );
         assert!(how(json!({ "default": "x" })).is_none());
     }
