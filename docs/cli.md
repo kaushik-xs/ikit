@@ -277,6 +277,7 @@ Add a service with its first version. For full specs, use `ikit registry import`
 - `--category`
 - `--image` Image reference, e.g. ghcr.io/acme/orders-api:1.4.2
 - `--port` Container port: PORT[:NAME][/udp] (repeatable)
+- `--public-port` Container port browsers use (a UI, its API): `ikit open` publishes it and `service:<name>.public_url` points at it. PORT[:NAME] (repeatable)
 - `--env` Env var: NAME (required) or NAME=DEFAULT (optional) (repeatable)
 - `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
 - `--volume` Volume: NAME:/container/path (repeatable)
@@ -334,6 +335,7 @@ Change an existing version in place: image, digest, notes, or spec entries. Spec
 - `--deprecate` Mark deprecated: hidden from `latest` and ranges, still usable when pinned
 - `--undeprecate` Clear the deprecation
 - `--port` Container port: PORT[:NAME][/udp] (repeatable)
+- `--public-port` Container port browsers use (a UI, its API): `ikit open` publishes it and `service:<name>.public_url` points at it. PORT[:NAME] (repeatable)
 - `--env` Env var: NAME (required) or NAME=DEFAULT (optional) (repeatable)
 - `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
 - `--volume` Volume: NAME:/container/path (repeatable)
@@ -364,6 +366,7 @@ Add a version. Without spec flags, the spec is copied from --from or the newest 
 - `--notes`
 - `--from` Version to copy the spec from
 - `--port` Container port: PORT[:NAME][/udp] (repeatable)
+- `--public-port` Container port browsers use (a UI, its API): `ikit open` publishes it and `service:<name>.public_url` points at it. PORT[:NAME] (repeatable)
 - `--env` Env var: NAME (required) or NAME=DEFAULT (optional) (repeatable)
 - `--secret-env` Required secret env var, stored in the keychain per workload (repeatable)
 - `--volume` Volume: NAME:/container/path (repeatable)

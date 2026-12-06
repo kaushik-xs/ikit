@@ -222,6 +222,10 @@ pub struct SpecArgs {
     /// Container port: PORT[:NAME][/udp] (repeatable).
     #[arg(long = "port", value_name = "PORT[:NAME][/udp]", value_parser = parse_port)]
     ports: Vec<Port>,
+    /// Container port browsers use (a UI, its API): `ikit open` publishes it and
+    /// `service:<name>.public_url` points at it. PORT[:NAME] (repeatable).
+    #[arg(long = "public-port", value_name = "PORT[:NAME]", value_parser = parse_public_port)]
+    public_ports: Vec<Port>,
     /// Env var: NAME (required) or NAME=DEFAULT (optional) (repeatable).
     #[arg(long = "env", value_name = "NAME[=DEFAULT]")]
     env: Vec<String>,
@@ -341,6 +345,7 @@ pub struct VersionSetArgs {
 impl SpecArgs {
     fn is_empty(&self) -> bool {
         self.ports.is_empty()
+            && self.public_ports.is_empty()
             && self.env.is_empty()
             && self.secret_env.is_empty()
             && self.volumes.is_empty()
@@ -401,7 +406,7 @@ impl SpecArgs {
             });
         }
         Ok(ServiceSpec {
-            ports: self.ports,
+            ports: self.ports.into_iter().chain(self.public_ports).collect(),
             env,
             volumes: self.volumes,
             depends_on: self.depends_on,
@@ -1508,6 +1513,13 @@ fn parse_port(s: &str) -> Result<Port, String> {
         name,
         protocol,
         public: false,
+    })
+}
+
+fn parse_public_port(s: &str) -> Result<Port, String> {
+    Ok(Port {
+        public: true,
+        ..parse_port(s)?
     })
 }
 

@@ -3463,6 +3463,12 @@ fn spec_flags(b: &Json, args: &mut Vec<String>) -> Result<(), String> {
             port_ok as fn(&str) -> bool,
             "a port (PORT[:NAME][/udp])",
         ),
+        (
+            "publicPorts",
+            "--public-port",
+            port_ok,
+            "a port (PORT[:NAME])",
+        ),
         ("env", "--env", env_ok, "an env var (NAME or NAME=DEFAULT)"),
         ("secretEnv", "--secret-env", key_ok, "an env var name"),
         (

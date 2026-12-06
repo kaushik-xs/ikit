@@ -2403,9 +2403,16 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
                 .collect();
             let ports: Vec<String> = arr(&v["spec"]["ports"])
                 .iter()
-                .map(|p| match p["name"].as_str() {
-                    Some(n) => format!("{}:{n}", p["container"]),
-                    None => p["container"].to_string(),
+                .map(|p| {
+                    let port = match p["name"].as_str() {
+                        Some(n) => format!("{}:{n}", p["container"]),
+                        None => p["container"].to_string(),
+                    };
+                    if p["public"] == true {
+                        format!("{port} (browsers)")
+                    } else {
+                        port
+                    }
                 })
                 .collect();
             json!({

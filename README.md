@@ -413,8 +413,12 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   frontend URL reads the public URL of the one service tagged `frontend`; internal keys
   (`*_ENCRYPTION_KEY`, `JWT_SECRET`, peppers, …) and data services' own passwords are
   generated; known data images without a port get their standard one. Anything unsure stays
-  asked (`--keep VAR` keeps one asked). `registry add` does this by itself unless
-  `--no-wire`; the console's service page offers it as "Let ikit set these".
+  asked (`--keep VAR` keeps one asked), and `wire` says what would let it set more: a service
+  to declare its port, or one service to carry the `frontend` tag. `registry add` does this
+  by itself unless `--no-wire`; the console's service page offers it as "Let ikit set these".
+- A port browsers use (a UI, its API) is declared with `--public-port PORT[:NAME]` ("Add
+  ports browsers use" on the console's service page): `ikit open` publishes it, and other
+  services' `public_url` references point at it once it is.
 - `shm_size` in a version's spec sets the container's `/dev/shm`.
 - Saving a workload as a stack (`ikit wl save-stack`) turns what a person supplies into the
   stack's questions instead of copying this env's values: every var that is required without a

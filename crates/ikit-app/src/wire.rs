@@ -28,8 +28,11 @@ pub struct Providers {
     pub postgres: Option<String>,
     /// Redis or Valkey.
     pub kv: Option<String>,
-    /// The one service tagged `frontend` (or `ui`), if exactly one is.
+    /// The one service tagged `frontend` (or `ui`), if exactly one is and it has a port.
     pub frontend: Option<String>,
+    /// Why there's no `frontend`, for the hint: the services tagged so (none, several, or
+    /// one without a port).
+    pub fronts: Vec<String>,
     /// Services with a port, for `<SERVICE>_URL` (another service's address).
     pub services: Vec<String>,
     /// Services without one: an address can't be built until they declare it.
@@ -64,6 +67,7 @@ impl Providers {
             kv: first(&["valkey", "redis", "redis-stack-server"]),
             frontend: (fronts.len() == 1 && ported(fronts[0]))
                 .then(|| fronts[0].service.name.clone()),
+            fronts: fronts.iter().map(|e| e.service.name.clone()).collect(),
             services: registry
                 .iter()
                 .filter(|e| ported(e))
@@ -187,6 +191,12 @@ fn is_data(category: Category, image: &str) -> bool {
         ]
         .iter()
         .any(|w| image.contains(w))
+}
+
+fn no_port(var: &str, service: &str) -> String {
+    format!(
+        "{var}: {service} declares no port; add one (`ikit registry version set {service} <version> --port <port>`) and wire again"
+    )
 }
 
 /// What ikit can set among `spec`'s values a person would be asked for. `keep` names vars to
@@ -348,9 +358,18 @@ pub fn plan(
                 .strip_suffix("_URL")
                 .map(|s| s.to_lowercase().replace('_', "-"));
             if let Some(p) = stem.and_then(|s| providers.portless.iter().find(|p| **p == s)) {
-                w.hints.push(format!(
-                    "{n}: {p} declares no port; add one (`ikit registry version set {p} <version> --port <port>`) and wire again"
-                ));
+                w.hints.push(no_port(&n, p));
+            } else if is_frontend_url(&n) && providers.frontend.is_none() {
+                w.hints.push(match providers.fronts.as_slice() {
+                    [] => format!(
+                        "{n}: no service is tagged frontend; tag the one browsers open (`ikit registry set <service> --tag frontend`) and wire again"
+                    ),
+                    [p] => no_port(&n, p),
+                    many => format!(
+                        "{n}: {} are all tagged frontend; keep the tag on one (`ikit registry set <service> --remove-tag frontend`) and wire again",
+                        many.join(", ")
+                    ),
+                });
             }
             w.asked.push(n);
         }
@@ -556,6 +575,7 @@ mod tests {
             postgres: Some("postgres".into()),
             kv: Some("valkey".into()),
             frontend: Some("dwigital-shell".into()),
+            fronts: vec!["dwigital-shell".into()],
             services: ["authrs", "sim", "sim-worker-1", "decision-hub"]
                 .map(String::from)
                 .to_vec(),
