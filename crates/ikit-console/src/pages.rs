@@ -2202,7 +2202,11 @@ pub async fn service_edit(org: &str, wl: &str, name: &str) -> Result<Json> {
         ["--org", org, "registry", "list"],
     );
     let (show, registry) = tokio::join!(ik(&a), json_or(&r, json!([])));
-    let svc = show?["service"].clone();
+    let show = show?;
+    let svc = show["service"].clone();
+    // The workload's own count, else the registry version's, else one container.
+    let registry_replicas = show["version"]["spec"]["replicas"].as_u64().unwrap_or(1);
+    let own = svc["replicas"].as_u64();
     let entry = arr(&registry)
         .into_iter()
         .find(|e| e["name"] == svc["registry_service"])
@@ -2218,6 +2222,9 @@ pub async fn service_edit(org: &str, wl: &str, name: &str) -> Result<Json> {
             "constraint": constraint,
             "version": svc["version"],
             "image": svc["image"],
+            "replicas": own.unwrap_or(registry_replicas).to_string(),
+            "replicasFrom": if own.is_some() { "set for this workload".to_owned() } else { format!("the registry's ({registry_replicas})") },
+            "ownReplicas": own.is_some(),
         },
         "groupOptions": group_options(&format!("Keep it in {}", st(&svc["group"]))),
         "versionOptions": constraint_options(&constraint, &arr(&entry["versions"])),

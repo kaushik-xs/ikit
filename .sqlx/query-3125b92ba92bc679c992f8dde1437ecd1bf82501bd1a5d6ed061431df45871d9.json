@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT s.id AS \"id!\", s.name, g.kind AS \"group_kind!\", r.name AS \"registry_service!\",\n                      s.version_constraint, v.id AS \"version_id!\", v.version AS \"version!\", v.image AS \"image!\",\n                      v.digest,\n                      v.deprecated AS \"deprecated!: bool\",\n                      s.env_json AS \"env_json: Json<BTreeMap<String, String>>\",\n                      s.secret_env_json AS \"secret_env_json: Json<Vec<String>>\",\n                      s.publish_json AS \"publish_json: Json<Vec<PublishedPort>>\",\n                      s.hardening_json AS \"hardening_json: Json<ikit_core::hardening::Hardening>\",\n                      s.created_at AS \"created_at: DateTime<Utc>\", s.updated_at AS \"updated_at: DateTime<Utc>\"\n               FROM services s\n               JOIN service_groups g ON g.id = s.group_id\n               JOIN registry_services r ON r.id = s.registry_service_id\n               JOIN registry_versions v ON v.id = s.registry_version_id\n               WHERE s.workload_id = ?\n               ORDER BY CASE g.kind WHEN 'app' THEN 0 WHEN 'platform' THEN 1 ELSE 2 END, s.name",
+  "query": "SELECT s.id AS \"id!\", s.name, g.kind AS \"group_kind!\", r.name AS \"registry_service!\",\n                      s.version_constraint, v.id AS \"version_id!\", v.version AS \"version!\", v.image AS \"image!\",\n                      v.digest,\n                      v.deprecated AS \"deprecated!: bool\",\n                      s.env_json AS \"env_json: Json<BTreeMap<String, String>>\",\n                      s.secret_env_json AS \"secret_env_json: Json<Vec<String>>\",\n                      s.publish_json AS \"publish_json: Json<Vec<PublishedPort>>\",\n                      s.hardening_json AS \"hardening_json: Json<ikit_core::hardening::Hardening>\",\n                      s.replicas,\n                      s.created_at AS \"created_at: DateTime<Utc>\", s.updated_at AS \"updated_at: DateTime<Utc>\"\n               FROM services s\n               JOIN service_groups g ON g.id = s.group_id\n               JOIN registry_services r ON r.id = s.registry_service_id\n               JOIN registry_versions v ON v.id = s.registry_version_id\n               WHERE s.workload_id = ?\n               ORDER BY CASE g.kind WHEN 'app' THEN 0 WHEN 'platform' THEN 1 ELSE 2 END, s.name",
   "describe": {
     "columns": [
       {
@@ -74,13 +74,18 @@
         "type_info": "Text"
       },
       {
-        "name": "created_at: DateTime<Utc>",
+        "name": "replicas",
         "ordinal": 14,
+        "type_info": "Integer"
+      },
+      {
+        "name": "created_at: DateTime<Utc>",
+        "ordinal": 15,
         "type_info": "Text"
       },
       {
         "name": "updated_at: DateTime<Utc>",
-        "ordinal": 15,
+        "ordinal": 16,
         "type_info": "Text"
       }
     ],
@@ -102,9 +107,10 @@
       false,
       false,
       false,
+      true,
       false,
       false
     ]
   },
-  "hash": "dfa435ec4eed1f9d065dc08f1efb162095ce13e64b413c1c1f0b4d00f92e2d78"
+  "hash": "3125b92ba92bc679c992f8dde1437ecd1bf82501bd1a5d6ed061431df45871d9"
 }

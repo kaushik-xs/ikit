@@ -230,6 +230,10 @@ pub struct ServiceInstance {
     /// Hardening set on this service, over its env's profile.
     #[serde(default, skip_serializing_if = "crate::hardening::Hardening::is_empty")]
     pub hardening: crate::hardening::Hardening,
+    /// Containers to run for this service in this workload, over its registry version's
+    /// `replicas` (`None`: the registry's, else one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicas: Option<u32>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

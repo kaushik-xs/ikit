@@ -1510,6 +1510,14 @@ Set or unset env values
 - `--generate` Generate (or regenerate) a secret the registry marks `generate:` (repeatable). Services that read it pick the new value up on their next apply
 - `--env-file` Set every value in a .env file, secrets included (vars the image marks secret go to the keychain). Empty values are skipped; KEY=VALUE arguments win over the file. A name the image doesn't declare is refused: declare it first with `ikit registry version set <service> <version> --onward --optional-env NAME`
 
+### `ikit svc scale`
+
+Run more (or fewer) containers of a service in this workload, e.g. 3 workers on one queue: `ikit svc scale sim-worker 3`. Overrides the registry version's `replicas`; `--reset` goes back to it. Refused for a service publishing host ports, or a data service with a volume. Takes effect on the next apply
+
+- `<NAME>`
+- `<REPLICAS>` Containers to run (at least 1)
+- `--reset` Use the registry version's replicas again
+
 ### `ikit svc harden`
 
 Harden a service over its env's profile: run as a user, a read-only root with tmpfs paths, drop every capability (and add some back), no-new-privileges, limits and log rotation. Unset fields take the profile's value. Takes effect on the next apply, e.g. `ikit svc harden nginx --user 101 --tmpfs /var/cache/nginx --tmpfs /var/run`

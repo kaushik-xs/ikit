@@ -140,6 +140,19 @@ pub enum ServiceCmd {
         #[arg(long = "env-file", value_name = "FILE")]
         env_file: Option<std::path::PathBuf>,
     },
+    /// Run more (or fewer) containers of a service in this workload, e.g. 3 workers on one
+    /// queue: `ikit svc scale sim-worker 3`. Overrides the registry version's `replicas`;
+    /// `--reset` goes back to it. Refused for a service publishing host ports, or a data
+    /// service with a volume. Takes effect on the next apply.
+    Scale {
+        name: String,
+        /// Containers to run (at least 1).
+        #[arg(required_unless_present = "reset", conflicts_with = "reset")]
+        replicas: Option<u32>,
+        /// Use the registry version's replicas again.
+        #[arg(long)]
+        reset: bool,
+    },
     /// Harden a service over its env's profile: run as a user, a read-only root with tmpfs
     /// paths, drop every capability (and add some back), no-new-privileges, limits and log
     /// rotation. Unset fields take the profile's value. Takes effect on the next apply, e.g.
@@ -578,6 +591,23 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                 ports.join(", ")
             };
             println!("{name} publishes {ports}. Run `ikit apply` to make it take effect.");
+        }
+        ServiceCmd::Scale {
+            name,
+            replicas,
+            reset: _,
+        } => {
+            let svc = app.service_scale(&wl, &name, replicas).await?;
+            if ctx.output == Output::Json {
+                return print_json(&svc);
+            }
+            let (_, version) = app.service_show(&wl, &name).await?;
+            match (svc.replicas, version.spec.replicas) {
+                (Some(n), _) => println!("{name} runs {n} container(s) in {wl}."),
+                (None, Some(n)) => println!("{name} runs {n} container(s), as the registry says."),
+                (None, None) => println!("{name} runs 1 container, as the registry says."),
+            }
+            println!("Run `ikit plan` to review, then `ikit apply`.");
         }
         ServiceCmd::Harden {
             name,

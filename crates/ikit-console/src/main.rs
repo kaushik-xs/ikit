@@ -3379,18 +3379,42 @@ async fn service_edit(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Res
     if !to.is_empty() && !constraint_ok(&to) {
         return bad("that isn't a version constraint (e.g. ^17, 17.2.0 or latest)");
     }
-    let mut args: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "edit", &name]
+    // Replicas: "" leaves them, "default" goes back to the registry's, else 1..=100.
+    let replicas = s(&b, "replicas");
+    if !(replicas.is_empty()
+        || replicas == "default"
+        || replicas
+            .parse::<u32>()
+            .is_ok_and(|n| (1..=100).contains(&n)))
+    {
+        return bad("replicas is a number from 1 to 100");
+    }
+    let base: Vec<String> = ["--org", &org, "--wl", &wl, "svc"]
         .iter()
         .map(|x| x.to_string())
         .collect();
-    if !group.is_empty() {
-        args.extend(["--group".into(), group.clone()]);
+    let mut commands: Vec<Vec<String>> = Vec::new();
+    if !group.is_empty() || !to.is_empty() {
+        let mut args = [&base[..], &["edit".into(), name.clone()]].concat();
+        if !group.is_empty() {
+            args.extend(["--group".into(), group.clone()]);
+        }
+        if !to.is_empty() {
+            args.extend(["--to".into(), to.clone()]);
+        }
+        commands.push(args);
     }
-    if !to.is_empty() {
-        args.extend(["--to".into(), to.clone()]);
+    if !replicas.is_empty() {
+        let mut args = [&base[..], &["scale".into(), name.clone()]].concat();
+        args.push(if replicas == "default" {
+            "--reset".into()
+        } else {
+            replicas.clone()
+        });
+        commands.push(args);
     }
-    if group.is_empty() && to.is_empty() {
-        return bad("change the group or the version");
+    if commands.is_empty() {
+        return bad("change the group, the version or the replicas");
     }
     let mut steps = vec!["Edit"];
     if deploy {
@@ -3404,8 +3428,10 @@ async fn service_edit(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Res
         move |ctx| async move {
             ctx.about(&org, &wl);
             ctx.step("Edit");
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            ctx.ikit(&refs).await?;
+            for args in &commands {
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit(&refs).await?;
+            }
             if deploy {
                 let w = ["--org", org.as_str(), "--wl", wl.as_str()];
                 ctx.step("Apply");

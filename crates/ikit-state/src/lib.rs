@@ -165,6 +165,14 @@ pub trait WorkloadRepo: Send + Sync {
         name: &str,
         hardening: &ikit_core::hardening::Hardening,
     ) -> Result<bool>;
+    /// Sets how many containers a service runs here (`None`: its registry version's);
+    /// false when there is no such service.
+    async fn set_service_replicas(
+        &self,
+        workload_id: i64,
+        name: &str,
+        replicas: Option<u32>,
+    ) -> Result<bool>;
     async fn update_service(
         &self,
         workload_id: i64,

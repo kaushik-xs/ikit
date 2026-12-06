@@ -110,6 +110,10 @@ pub enum RenderError {
         "service `{0}` publishes host ports and runs {1} replicas; replicas would fight over the same port (unpublish it with `ikit svc publish`)"
     )]
     ReplicasPublished(String, u32),
+    #[error(
+        "service `{0}` keeps data and runs {1} replicas; they would share one volume and corrupt it (run one: `ikit svc scale {0} 1`)"
+    )]
+    ReplicasStateful(String, u32),
 }
 
 #[derive(Serialize)]
@@ -800,12 +804,16 @@ pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
             }
             (!limits.is_empty()).then_some(DeployResources { limits })
         };
-        // One container is compose's default; only write replicas when there are more.
-        let replicas = s.spec.replicas.filter(|&n| n > 1);
-        if let Some(n) = replicas
-            && !ports.is_empty()
-        {
-            return Err(RenderError::ReplicasPublished(inst.name.clone(), n));
+        // The workload's own count over the registry's; one container is compose's
+        // default, so replicas is only written when there are more.
+        let replicas = inst.replicas.or(s.spec.replicas).filter(|&n| n > 1);
+        if let Some(n) = replicas {
+            if !ports.is_empty() {
+                return Err(RenderError::ReplicasPublished(inst.name.clone(), n));
+            }
+            if inst.group == Category::Data && !s.spec.volumes.is_empty() {
+                return Err(RenderError::ReplicasStateful(inst.name.clone(), n));
+            }
         }
         let deploy = (replicas.is_some() || resources.is_some()).then_some(Deploy {
             replicas,
@@ -1024,6 +1032,7 @@ pub(crate) mod tests {
             secret_env: vec![],
             publish: vec![],
             hardening: Default::default(),
+            replicas: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -1173,6 +1182,8 @@ pub(crate) mod tests {
         let pg = &mut input.services[0];
         pg.spec.command = vec!["postgres".into(), "-c".into(), "max_connections=$N".into()];
         pg.spec.replicas = Some(3);
+        // A stand-in worker: copies of a data service sharing a volume are refused.
+        pg.spec.volumes.clear();
         let c = yaml(&render(&input).unwrap().compose);
         let pg = &c["services"]["postgres"];
         assert_eq!(pg["command"][0], "postgres");
@@ -1182,6 +1193,54 @@ pub(crate) mod tests {
         let api = &c["services"]["orders-api"];
         assert!(api.get("command").is_none());
         assert!(api["deploy"].get("replicas").is_none());
+    }
+
+    #[test]
+    fn the_workloads_replicas_win_over_the_registrys() {
+        let mut input = sample();
+        let api = input
+            .services
+            .iter_mut()
+            .find(|s| s.instance.name == "orders-api")
+            .unwrap();
+        api.instance.publish.clear();
+        api.spec.replicas = Some(2);
+        api.instance.replicas = Some(3);
+        let c = yaml(&render(&input).unwrap().compose);
+        assert_eq!(c["services"]["orders-api"]["deploy"]["replicas"], 3);
+        // Back to one in this workload: nothing written, whatever the registry says.
+        let api = input
+            .services
+            .iter_mut()
+            .find(|s| s.instance.name == "orders-api")
+            .unwrap();
+        api.instance.replicas = Some(1);
+        let c = yaml(&render(&input).unwrap().compose);
+        assert!(
+            c["services"]["orders-api"]["deploy"]
+                .get("replicas")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_data_service_with_a_volume_runs_one() {
+        let mut input = sample();
+        let pg = input
+            .services
+            .iter_mut()
+            .find(|s| s.instance.name == "postgres")
+            .unwrap();
+        pg.instance.group = Category::Data;
+        pg.spec.volumes = vec![ikit_core::registry::Volume {
+            name: "data".into(),
+            path: "/var/lib/postgresql/data".into(),
+        }];
+        pg.instance.replicas = Some(2);
+        assert_eq!(
+            render(&input).unwrap_err(),
+            RenderError::ReplicasStateful("postgres".into(), 2)
+        );
     }
 
     #[test]

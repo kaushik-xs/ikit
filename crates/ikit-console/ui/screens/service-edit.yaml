@@ -1,20 +1,23 @@
-# Edit one service of a workload (`ikit svc edit`): move it to another group and/or switch
-# its version constraint, then deploy if asked. Env values have their own screen (Set a
+# Edit one service of a workload (`ikit svc edit`, `ikit svc scale`): move it to another
+# group, switch its version constraint and/or set how many containers it runs, then deploy
+# if asked. Env values have their own screen (Set a
 # secret or value); removing it goes through Delete.
-# Data: org, wl, crumbs, service { name, group, registry, constraint, version, image },
+# Data: org, wl, crumbs, service { name, group, registry, constraint, version, image,
+# replicas (the count in effect, as text), replicasFrom, ownReplicas },
 # groupOptions [{ value, label }] ("" keeps the group), versionOptions [{ value, label }]
 # (the first is the constraint it has).
 version: 1
 state:
   group: ''
   to: '{{ service.constraint }}'
+  replicas: '{{ service.replicas }}'
   deploy: false
 root:
   type: stack
   props: { gap: 20 }
   children:
     - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
-    - { type: include, props: { name: head-text, with: { title: "Edit {{ service.name }}", text: "Move it to another group or switch its version. It changes when the workload is next deployed." } } }
+    - { type: include, props: { name: head-text, with: { title: "Edit {{ service.name }}", text: "Move it to another group, switch its version or change how many containers it runs. It changes when the workload is next deployed." } } }
     - type: element
       style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 340px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
       children:
@@ -30,15 +33,22 @@ root:
                 - type: ui-field
                   props: { label: Version, description: "A range follows new registry versions on upgrade; an exact version stays put." }
                   children: [ { type: ui-select, props: { options: "{{ versionOptions }}", bind: to } } ]
+                - type: ui-field
+                  props: { label: Replicas, description: "{{ 'Containers it runs here, e.g. 3 workers on one queue. Now: ' + service.replicas + ', ' + service.replicasFrom + '. A service publishing a host port, or a database, runs one.' }}" }
+                  children: [ { type: ui-input, props: { bind: replicas, type: number } } ]
+                - type: if
+                  props: { when: "{{ service.ownReplicas }}" }
+                  children:
+                    - { type: ui-button, props: { label: "Use the registry's count", variant: ghost, size: sm }, on: { click: { action: set_state, key: replicas, value: default } } }
                 - { type: ui-switch, props: { label: Deploy now so it takes effect, bind: deploy } }
                 - type: ui-button
-                  props: { label: "{{ deploy ? 'Save and deploy' : 'Save' }}", disabled: "{{ (group == '' || group == service.group) && to == service.constraint }}" }
+                  props: { label: "{{ deploy ? 'Save and deploy' : 'Save' }}", disabled: "{{ (group == '' || group == service.group) && to == service.constraint && replicas == service.replicas }}" }
                   style: { width: 100% }
                   on:
                     click:
                       - action: submit
                         endpoint: /api/services/edit
-                        body: { org: "{{ org }}", wl: "{{ wl }}", name: "{{ service.name }}", group: "{{ group == service.group ? '' : group }}", to: "{{ to == service.constraint ? '' : to }}", deploy: "{{ deploy }}" }
+                        body: { org: "{{ org }}", wl: "{{ wl }}", name: "{{ service.name }}", group: "{{ group == service.group ? '' : group }}", to: "{{ to == service.constraint ? '' : to }}", replicas: "{{ replicas == service.replicas ? '' : replicas }}", deploy: "{{ deploy }}" }
                         into: resp
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
         - type: stack
@@ -54,6 +64,7 @@ root:
                     - { type: ui-description-item, props: { label: Registry service, value: "{{ service.registry }}" } }
                     - { type: ui-description-item, props: { label: Constraint, value: "{{ service.constraint }}" } }
                     - { type: ui-description-item, props: { label: Version, value: "{{ service.version }}" } }
+                    - { type: ui-description-item, props: { label: Replicas, value: "{{ service.replicas }}" } }
                     - { type: ui-description-item, props: { label: Image, value: "{{ service.image }}" } }
             - type: ui-card
               props: { title: More }

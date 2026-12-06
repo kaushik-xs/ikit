@@ -973,6 +973,42 @@ impl App {
         Ok(made)
     }
 
+    /// Sets how many containers `name` runs in `workload`, over its registry version's
+    /// `replicas`; `None` goes back to the registry's. Refused where copies would collide:
+    /// a published host port, or a data service's volume. Takes effect on the next apply.
+    pub async fn service_scale(
+        &self,
+        workload: &str,
+        name: &str,
+        replicas: Option<u32>,
+    ) -> Result<ServiceInstance> {
+        let wl = self.workload_get(workload).await?;
+        let (svc, version) = self.service_show(workload, name).await?;
+        if replicas == Some(0) {
+            return Err(AppError::Invalid(
+                "replicas must be at least 1 (stop a service with `ikit svc rm`)".to_owned(),
+            ));
+        }
+        if let Some(n) = replicas.or(version.spec.replicas).filter(|&n| n > 1) {
+            if !svc.publish.is_empty() {
+                return Err(AppError::Invalid(format!(
+                    "`{name}` publishes host ports; {n} replicas would fight over them (unpublish them with `ikit svc publish {name} --remove <port>`)"
+                )));
+            }
+            if svc.group == Category::Data && !version.spec.volumes.is_empty() {
+                return Err(AppError::Invalid(format!(
+                    "`{name}` keeps data in a volume; {n} replicas would share it and corrupt it"
+                )));
+            }
+        }
+        self.store
+            .workloads()
+            .set_service_replicas(wl.id, name, replicas)
+            .await?;
+        self.write_spec(workload).await?;
+        Ok(self.service_show(workload, name).await?.0)
+    }
+
     /// Removes services and their keychain secrets. Unknown names are an error.
     pub async fn services_remove(&self, workload: &str, names: &[String]) -> Result<()> {
         let wl = self.workload_get(workload).await?;
@@ -1138,6 +1174,64 @@ mod tests {
         .await
         .unwrap();
         (dir, app, secrets)
+    }
+
+    #[tokio::test]
+    async fn scale_overrides_the_registry_and_refuses_copies_that_collide() {
+        let (_dir, app, _) = setup().await;
+        let wl = "dev-wl-acme-00001";
+        app.services_add(
+            wl,
+            vec![
+                req(
+                    "postgres",
+                    "^16",
+                    Category::Data,
+                    &[("POSTGRES_PASSWORD", "pw")],
+                ),
+                req("orders-api", "*", Category::App, &[]),
+            ],
+        )
+        .await
+        .unwrap();
+        let svc = app.service_scale(wl, "orders-api", Some(3)).await.unwrap();
+        assert_eq!(svc.replicas, Some(3));
+        let spec =
+            std::fs::read_to_string(app.org().dir.join("workloads").join(format!("{wl}.yaml")))
+                .unwrap();
+        assert!(spec.contains("replicas: 3"), "{spec}");
+        assert_eq!(
+            app.service_scale(wl, "orders-api", None)
+                .await
+                .unwrap()
+                .replicas,
+            None
+        );
+        assert!(app.service_scale(wl, "orders-api", Some(0)).await.is_err());
+        // A database's copies would share its volume.
+        let e = app
+            .service_scale(wl, "postgres", Some(2))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("corrupt"), "{e}");
+        // Copies would fight over a published host port.
+        app.service_publish(
+            wl,
+            "orders-api",
+            vec!["127.0.0.1:18080:8080".parse().unwrap()],
+            &[],
+        )
+        .await
+        .unwrap();
+        let e = app
+            .service_scale(wl, "orders-api", Some(2))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("publishes host ports"), "{e}");
+        assert!(
+            app.service_scale(wl, "orders-api", Some(1)).await.is_ok(),
+            "one is always fine"
+        );
     }
 
     #[tokio::test]
