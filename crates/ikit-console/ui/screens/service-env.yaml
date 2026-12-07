@@ -20,7 +20,6 @@ state:
   secret: false
   isNew: false
   pick: null
-  link: ''
   apply: false
   text: ''
   preview: null
@@ -100,7 +99,7 @@ root:
                         - type: ui-button
                           props: { label: Add variable }
                           attrs: { command: show-modal, commandfor: env-set }
-                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: true }, { action: set_state, key: pick, value: "{{ null }}" }, { action: set_state, key: var, value: "" }, { action: set_state, key: value, value: "" }, { action: set_state, key: secret, value: false }, { action: set_state, key: link, value: '' } ] }
+                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: true }, { action: set_state, key: pick, value: "{{ null }}" }, { action: set_state, key: var, value: "" }, { action: set_state, key: value, value: "" }, { action: set_state, key: secret, value: false } ] }
                         - type: ui-button
                           props: { label: Import .env, variant: outline }
                           attrs: { command: show-modal, commandfor: env-import }
@@ -122,7 +121,7 @@ root:
                                 - type: element
                                   props: { tag: button }
                                   attrs: { type: button, class: k-varlink, command: "{{ row.editable ? 'show-modal' : '' }}", commandfor: "{{ row.editable ? 'env-set' : '' }}", title: "{{ row.editable ? 'Set ' + row.name : row.name + ' is filled at deploy' }}" }
-                                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" }, { action: set_state, key: link, value: '' } ] }
+                                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
                                   children: [ { type: text, props: { value: "{{ row.name }}" } } ]
                                 - { type: text, props: { value: "{{ row.description != '' ? row.description : row.kindLabel }}" }, style: { font-size: 12, color: $color.muted } }
                         - type: ui-data-table-column
@@ -157,7 +156,7 @@ root:
                                     - type: ui-menu-item
                                       props: { label: "Set {{ row.name }}…" }
                                       attrs: { command: show-modal, commandfor: env-set }
-                                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" }, { action: set_state, key: link, value: '' } ] }
+                                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
                                     - type: ui-menu-item
                                       props: { label: "History of {{ row.name }}" }
                                       on: { click: [ { action: set_state, key: histVar, value: "{{ row.name }}" }, { action: set_state, key: tab, value: history } ] }
@@ -258,11 +257,10 @@ root:
                   props: { label: Or link to a service, description: "The value follows the service: ikit fills in its internal URL when it deploys. Add a path after it in Value if the app needs one, e.g. /api." }
                   children:
                     - type: ui-select
-                      props: { options: "{{ links }}", bind: link }
+                      # Bound to the value itself: the kit runs `on: change` before a bind, so a
+                      # second key would lag. It also shows which service a linked value names.
+                      props: { options: "{{ links }}", bind: value }
                       attrs: { aria-label: Link to a service }
-                      on:
-                        change:
-                          - { action: set_state, key: value, value: "{{ link != '' ? link : value }}" }
             - { type: ui-switch, props: { label: "Deploy {{ wl }} after saving", bind: apply } }
             - type: if
               props: { when: "{{ resp && resp.error }}" }
