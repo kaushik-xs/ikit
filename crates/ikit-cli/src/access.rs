@@ -4,6 +4,7 @@
 
 use crate::Command;
 use crate::cmd::backup::BackupCmd;
+use crate::cmd::cred::CredCmd;
 use crate::cmd::edge::EdgeCmd;
 use crate::cmd::group::GroupCmd;
 use crate::cmd::hook::HookCmd;
@@ -11,11 +12,12 @@ use crate::cmd::mcp::{McpCmd, TokenCmd};
 use crate::cmd::net::{DockerCmd, NetCmd, ZtCmd};
 use crate::cmd::org::{OrgCmd, SecretsCmd};
 use crate::cmd::profile::ProfileCmd;
-use crate::cmd::registry::RegistryCmd;
+use crate::cmd::registry::{BuiltinCmd, GhcrCmd, RegistryCmd};
 use crate::cmd::resource::{BackendCmd, KeysCmd, ResourceCmd};
 use crate::cmd::route::RouteCmd;
 use crate::cmd::script::ScriptCmd;
 use crate::cmd::service::ServiceCmd;
+use crate::cmd::stack::StackCmd;
 use crate::cmd::storage::StorageCmd;
 use crate::cmd::target::TargetCmd;
 use crate::cmd::workload::WorkloadCmd;
@@ -33,30 +35,46 @@ pub enum Access {
 use Access::{Read, Write};
 
 impl Command {
+    /// `ikit org secrets init`, which starts the org's secrets file itself (with its
+    /// --recipients) instead of before the command.
+    pub fn inits_secrets(&self) -> bool {
+        matches!(self, Command::Org(OrgCmd::Secrets(SecretsCmd::Init { .. })))
+    }
+
     pub fn access(&self) -> Access {
         match self {
-            // The TUI runs other ikit commands, each with its own session.
+            // These run other ikit commands, each with its own session, or none at all.
             Command::Init
             | Command::Identity(_)
-            | Command::Tui
             | Command::Env(_)
             | Command::Ask { .. }
+            | Command::Version
             | Command::Doctor { all_orgs: true } => Access::None,
             Command::Doctor { all_orgs: false } => Read,
+            Command::Expose { check: true, .. } => Read,
+            Command::Expose { .. } => Write,
+            Command::Open { status: true, .. } => Read,
+            Command::Open { status: false, .. } => Write,
             Command::Org(c) => match c {
                 // The secrets file travels with the org's state.
                 OrgCmd::Secrets(s) => match s {
                     SecretsCmd::List
                     | SecretsCmd::ForgetKeychain { .. }
-                    | SecretsCmd::Check { .. } => Read,
+                    | SecretsCmd::Check { .. }
+                    | SecretsCmd::DraftGet { .. } => Read,
                     SecretsCmd::Init { .. }
                     | SecretsCmd::Grant { .. }
                     | SecretsCmd::Revoke { .. }
                     | SecretsCmd::Split { .. }
-                    | SecretsCmd::Merge { .. } => Write,
+                    | SecretsCmd::Merge { .. }
+                    | SecretsCmd::DraftPut { .. }
+                    | SecretsCmd::DraftRm { .. } => Write,
                 },
                 // Restore rewrites the local copy, which the write session then pushes.
-                OrgCmd::Restore { .. } | OrgCmd::Push | OrgCmd::AddEnv { .. } => Write,
+                OrgCmd::Restore { .. }
+                | OrgCmd::Push
+                | OrgCmd::AddEnv { .. }
+                | OrgCmd::Set { .. } => Write,
                 OrgCmd::Create { .. }
                 | OrgCmd::List
                 | OrgCmd::Show { .. }
@@ -80,19 +98,48 @@ impl Command {
                 | RegistryCmd::Show { .. }
                 | RegistryCmd::Export { .. }
                 | RegistryCmd::Usage { .. }
+                | RegistryCmd::EnvHistory { .. }
+                | RegistryCmd::EnvCompare { .. }
                 | RegistryCmd::Outdated { .. }
-                | RegistryCmd::Logins => Read,
+                | RegistryCmd::Search { .. }
+                | RegistryCmd::Tags { .. }
+                | RegistryCmd::Logins
+                | RegistryCmd::Wire { dry_run: true, .. }
+                | RegistryCmd::Builtin(BuiltinCmd::List)
+                | RegistryCmd::Ghcr {
+                    cmd: None | Some(GhcrCmd::Owners),
+                } => Read,
                 RegistryCmd::Add(_)
+                | RegistryCmd::Wire { .. }
                 | RegistryCmd::Set(_)
                 | RegistryCmd::Version(_)
                 | RegistryCmd::Rm { .. }
                 | RegistryCmd::Import { .. }
+                | RegistryCmd::Builtin(BuiltinCmd::Add { .. })
                 | RegistryCmd::Sync { .. }
+                | RegistryCmd::Icons
                 | RegistryCmd::Login { .. }
-                | RegistryCmd::Logout { .. } => Write,
+                | RegistryCmd::Logout { .. }
+                | RegistryCmd::Ghcr {
+                    cmd: Some(GhcrCmd::AddOwner { .. } | GhcrCmd::RmOwner { .. }),
+                } => Write,
             },
             Command::Target(c) => match c {
-                TargetCmd::List | TargetCmd::Show { .. } | TargetCmd::Ports { .. } => Read,
+                // `--reserve` / `--unreserve` change the org's config.yaml.
+                TargetCmd::Ports {
+                    reserve: None,
+                    unreserve: None,
+                    ..
+                } => Read,
+                TargetCmd::Ports { .. } => Write,
+                TargetCmd::List | TargetCmd::Show { .. } => Read,
+                // Records nothing.
+                TargetCmd::Test { host: true, .. } => Read,
+                TargetCmd::Roles { .. } | TargetCmd::RoleHistory { .. } => Read,
+                // A dry run checks the host and records nothing.
+                TargetCmd::Prepare { dry_run: true, .. } => Read,
+                // Runs and picks are recorded in the org's state.
+                TargetCmd::Prepare { .. } => Write,
                 TargetCmd::Edge(EdgeCmd::Status { .. }) => Read,
                 TargetCmd::Edge(
                     EdgeCmd::Install { .. }
@@ -113,7 +160,13 @@ impl Command {
                 | WorkloadCmd::Runs { .. }
                 | WorkloadCmd::Use { .. }
                 | WorkloadCmd::Links { .. } => Read,
+                // Into a folder of your choosing, or only shown: the org is not changed.
+                WorkloadCmd::SaveStack { dir: Some(_), .. }
+                | WorkloadCmd::SaveStack { dry_run: true, .. } => Read,
+                // Into the org's stacks, which travel with its state.
+                WorkloadCmd::SaveStack { .. } => Write,
                 WorkloadCmd::Create { .. }
+                | WorkloadCmd::Promote { .. }
                 | WorkloadCmd::Rm { .. }
                 | WorkloadCmd::Link { .. }
                 | WorkloadCmd::Unlink { .. } => Write,
@@ -123,11 +176,24 @@ impl Command {
                 GroupCmd::Add { .. } | GroupCmd::Rm { .. } => Write,
             },
             Command::Service(c) => match c {
-                ServiceCmd::List | ServiceCmd::Show { .. } | ServiceCmd::Secret(_) => Read,
-                ServiceCmd::Upgrade { .. }
+                ServiceCmd::List
+                | ServiceCmd::Show { .. }
+                | ServiceCmd::Env { secrets: false, .. }
+                | ServiceCmd::EnvHistory { .. }
+                | ServiceCmd::Security { .. }
+                | ServiceCmd::EnvRestore { dry_run: true, .. } => Read,
+                // Showing a secret is recorded in the env history.
+                ServiceCmd::Env { secrets: true, .. } | ServiceCmd::Secret(_) => Write,
+                ServiceCmd::EnvRestore { .. }
+                | ServiceCmd::Add { .. }
+                | ServiceCmd::Edit { .. }
+                | ServiceCmd::Upgrade { .. }
                 | ServiceCmd::Deploy { .. }
                 | ServiceCmd::Set { .. }
                 | ServiceCmd::Publish { .. }
+                | ServiceCmd::Harden { .. }
+                | ServiceCmd::Scale { .. }
+                | ServiceCmd::Db { .. }
                 | ServiceCmd::Rm { .. } => Write,
             },
             Command::Hook(c) => match c {
@@ -138,6 +204,7 @@ impl Command {
                 ScriptCmd::List
                 | ScriptCmd::Show { .. }
                 | ScriptCmd::Export { .. }
+                | ScriptCmd::Versions { .. }
                 | ScriptCmd::History { .. }
                 | ScriptCmd::Run { dry_run: true, .. } => Read,
                 // A run is recorded (and locks its workload) like `hook run`.
@@ -150,11 +217,20 @@ impl Command {
                 | StorageCmd::Objects { .. } => Read,
                 StorageCmd::Add { .. } | StorageCmd::Rm { .. } => Write,
             },
+            // Stacks travel with the org's state.
+            Command::Stack(c) => match c {
+                StackCmd::List => Read,
+                StackCmd::Import { .. } | StackCmd::Rm { .. } => Write,
+            },
             Command::Backup(c) => match c {
                 BackupCmd::List { .. } | BackupCmd::Schedule { .. } => Read,
                 BackupCmd::Run { .. } | BackupCmd::Restore { .. } | BackupCmd::Prune { .. } => {
                     Write
                 }
+            },
+            Command::Cred(c) => match c {
+                CredCmd::List { .. } | CredCmd::Where { .. } => Read,
+                CredCmd::Rotate { .. } => Write,
             },
             Command::Mcp(c) => match c {
                 McpCmd::Serve { .. } => Access::Server,
@@ -182,7 +258,7 @@ impl Command {
                 NetCmd::Docker(DockerCmd::Attach { .. } | DockerCmd::Detach { .. }) => Write,
             },
             Command::Route(c) => match c {
-                RouteCmd::List | RouteCmd::Snippet { show: true, .. } => Read,
+                RouteCmd::List | RouteCmd::Status | RouteCmd::Snippet { show: true, .. } => Read,
                 RouteCmd::Add { .. }
                 | RouteCmd::Snippet { .. }
                 | RouteCmd::Rm { .. }
@@ -220,7 +296,11 @@ impl Command {
                     | BackendCmd::Unbind { .. },
                 ) => Write,
             },
-            Command::Render | Command::Plan | Command::Status { .. } | Command::Logs { .. } => Read,
+            Command::Render
+            | Command::Plan
+            | Command::Status { .. }
+            | Command::Logs { .. }
+            | Command::Restart { .. } => Read,
             Command::Apply { .. } | Command::Destroy { .. } | Command::Up(_) => Write,
         }
     }

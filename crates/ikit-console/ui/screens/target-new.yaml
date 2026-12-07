@@ -45,7 +45,7 @@ root:
               children:
                 - type: ui-field
                   props: { description: "Targets belong to an org; its workloads deploy to them." }
-                  children: [ { type: ui-select, props: { options: "{{ orgOptions }}", bind: tOrg } } ]
+                  children: [ { type: ui-select, props: { options: "{{ orgOptions }}", bind: tOrg }, attrs: { aria-label: Org } } ]
             - type: ui-card
               props: { title: Connection }
               children:
@@ -62,16 +62,16 @@ root:
                       children:
                         - type: ui-field
                           props: { label: SSH destination, description: "An alias from ~/.ssh/config (best: it carries the key), or user@host[:port]" }
-                          children: [ { type: ui-input, props: { bind: tSsh, placeholder: ikit-app } } ]
+                          children: [ { type: ui-input, props: { bind: tSsh, placeholder: my-server } } ]
                         - type: ui-field
                           props: { label: Key file, description: "Optional with an alias" }
-                          children: [ { type: ui-input, props: { bind: tIdentity, placeholder: ~/.ssh/ikit-app.pem } } ]
+                          children: [ { type: ui-input, props: { bind: tIdentity, placeholder: ~/.ssh/my-server.pem } } ]
             - type: ui-card
               props: { title: Name }
               children:
                 - type: ui-field
-                  props: { description: "How workloads refer to it, e.g. ikit-app. Letters, digits, - and _." }
-                  children: [ { type: ui-input, props: { bind: tName, placeholder: ikit-app } } ]
+                  props: { description: "How workloads refer to it, e.g. my-server. Letters, digits and -; spaces become -.", error: "{{ replace(tName, '_', '') != tName || replace(tName, '.', '') != tName ? 'Only letters, digits and - (no _ or .)' : '' }}" }
+                  children: [ { type: ui-input, props: { bind: tName, placeholder: my-server }, attrs: { aria-label: Name } } ]
         - type: ui-card
           props: { title: Summary }
           style: { position: sticky, top: 0 }
@@ -80,10 +80,10 @@ root:
               props: { divided: true }
               children:
                 - { type: ui-description-item, props: { label: Org, value: "{{ tOrg }}" } }
-                - { type: ui-description-item, props: { label: Name, value: "{{ tName }}" } }
+                - { type: ui-description-item, props: { label: Name, value: "{{ lower(replace(trim(tName), ' ', '-')) }}" } }
                 - { type: ui-description-item, props: { label: Connection, value: "{{ tMode == 'ssh' ? 'ssh ' + tSsh : 'this machine' }}" } }
             - type: ui-button
-              props: { label: Attach and test, disabled: "{{ tName == '' || (tMode == 'ssh' && tSsh == '') }}" }
+              props: { label: Attach and test, disabled: "{{ tName == '' || replace(tName, '_', '') != tName || replace(tName, '.', '') != tName || (tMode == 'ssh' && tSsh == '') }}" }
               style: { width: 100%, margin-top: 16 }
               on:
                 click:

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO target_roles (target_id, role, params_json, updated_at)\n               VALUES (?, ?, ?, ?)\n               ON CONFLICT (target_id, role) DO UPDATE SET\n                   params_json = excluded.params_json, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "ae377144ad05f602f2a184cfe8685790c51a77c3b81b02d94f1eede40a458fe9"
+}

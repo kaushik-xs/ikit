@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use aws_sdk_s3::error::{DisplayErrorContext, ProvideErrorMetadata};
 use aws_sdk_s3::types::{
-    BucketLocationConstraint, BucketVersioningStatus, CreateBucketConfiguration, Tag, Tagging,
-    VersioningConfiguration,
+    BucketLocationConstraint, BucketVersioningStatus, CreateBucketConfiguration, Delete,
+    ObjectIdentifier, Tag, Tagging, VersioningConfiguration,
 };
 use aws_sdk_sqs::types::QueueAttributeName;
 use ikit_core::ResourceApi;
@@ -63,6 +63,13 @@ impl AwsDriver {
         }
     }
 
+    fn no_amqp(&self) -> AppError {
+        AppError::Invalid(format!(
+            "backend {}: the aws provider speaks s3 and sqs, not amqp",
+            self.backend
+        ))
+    }
+
     /// AWS's own code and message when it sent them, else the whole error chain.
     fn error(&self, what: &str, e: impl std::error::Error + ProvideErrorMetadata) -> AppError {
         let detail = match (e.code(), e.message()) {
@@ -73,6 +80,65 @@ impl AwsDriver {
     }
 
     // ---- S3 ----
+
+    /// Deletes every object version and delete marker in `name` (all of a plain bucket's
+    /// objects too), a page of up to 1000 at a time.
+    async fn empty_bucket(&self, name: &str) -> Result<()> {
+        let what = || format!("emptying bucket {name}");
+        loop {
+            let page = self
+                .s3
+                .list_object_versions()
+                .bucket(name)
+                .send()
+                .await
+                .map_err(|e| self.error(&what(), e))?;
+            let ids: Vec<ObjectIdentifier> = page
+                .versions()
+                .iter()
+                .map(|v| (v.key(), v.version_id()))
+                .chain(
+                    page.delete_markers()
+                        .iter()
+                        .map(|m| (m.key(), m.version_id())),
+                )
+                .filter_map(|(key, version)| {
+                    ObjectIdentifier::builder()
+                        .set_key(key.map(str::to_owned))
+                        .set_version_id(version.map(str::to_owned))
+                        .build()
+                        .ok()
+                })
+                .collect();
+            if ids.is_empty() {
+                return Ok(());
+            }
+            let delete = Delete::builder()
+                .set_objects(Some(ids))
+                .quiet(true)
+                .build()
+                .map_err(|e| AppError::Invalid(format!("{}: {e}", what())))?;
+            let out = self
+                .s3
+                .delete_objects()
+                .bucket(name)
+                .delete(delete)
+                .send()
+                .await
+                .map_err(|e| self.error(&what(), e))?;
+            if let Some(err) = out.errors().first() {
+                return Err(AppError::Invalid(format!(
+                    "backend {}: {}: {} of the objects were not deleted, e.g. {}: {}",
+                    self.backend,
+                    what(),
+                    out.errors().len(),
+                    err.key().unwrap_or_default(),
+                    err.message().unwrap_or_default()
+                )));
+            }
+            // Each pass deletes what the first page listed, so the next starts over.
+        }
+    }
 
     async fn ensure_bucket(&self, want: &Want<'_>) -> Result<BTreeMap<String, String>> {
         let name = want.name;
@@ -297,6 +363,7 @@ impl ResourceDriver for AwsDriver {
         match want.api {
             ResourceApi::S3 => self.ensure_bucket(want).await,
             ResourceApi::Sqs => self.ensure_queue(want).await,
+            ResourceApi::Amqp => Err(self.no_amqp()),
         }
     }
 
@@ -311,6 +378,7 @@ impl ResourceDriver for AwsDriver {
                 .await?
                 .then(|| (id.to_owned(), BTreeMap::new()))),
             ResourceApi::Sqs => self.inspect_queue(id).await,
+            ResourceApi::Amqp => Err(self.no_amqp()),
         }
     }
 
@@ -319,16 +387,20 @@ impl ResourceDriver for AwsDriver {
         api: ResourceApi,
         name: &str,
         outputs: &BTreeMap<String, String>,
+        empty: bool,
     ) -> Result<()> {
         match api {
             ResourceApi::S3 => {
+                if empty {
+                    self.empty_bucket(name).await?;
+                }
                 if let Err(e) = self.s3.delete_bucket().bucket(name).send().await {
                     if e.as_service_error()
                         .is_some_and(|s| s.meta().code() == Some("BucketNotEmpty"))
                     {
                         return Err(AppError::Invalid(format!(
-                            "backend {}: bucket {name} is not empty; empty it first (e.g. `aws s3 rm s3://{name} --recursive`), \
-                             or keep it with --keep",
+                            "backend {}: bucket {name} is not empty; empty it first (`--empty-buckets` on `ikit wl rm` \
+                             and `ikit org rm --destroy` deletes its files), or keep it",
                             self.backend
                         )));
                     }
@@ -349,6 +421,7 @@ impl ResourceDriver for AwsDriver {
                     }
                 }
             }
+            ResourceApi::Amqp => return Err(self.no_amqp()),
         }
         Ok(())
     }

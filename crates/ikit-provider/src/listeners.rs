@@ -1,6 +1,8 @@
-//! What holds ports on a target's host: listening sockets (`ss`), ports Docker publishes for
-//! containers (`docker ps`, which also covers containers published without a userland proxy,
-//! whose ports `ss` cannot see), and the ports each org has claimed on the host.
+//! What holds ports on a target's host: listening sockets (`ss`, or `lsof` where there is no
+//! `ss`, as on macOS), ports Docker publishes for containers (`docker ps`, which also covers
+//! containers published without a userland proxy, whose ports `ss` cannot see), the ports
+//! each org has claimed on the host, and the host's own addresses (what a port can be
+//! published on).
 //!
 //! Claims are one JSON file per org in [`CLAIMS_DIR`] (sticky and world-writable, like `/tmp`,
 //! created when ikit has root), or in [`HOME_CLAIMS_DIR`] under the login user's home when it
@@ -52,14 +54,25 @@ echo "claims=$d/{org}.json"
     )
 }
 
-/// The script that prints both sections. It needs neither root nor Docker: without root `ss`
-/// leaves out process names, and without Docker the second section is empty.
+/// The script that prints every section. It needs neither root nor Docker: without root `ss`
+/// leaves out process names (and `lsof` other users' sockets), and without Docker the docker
+/// section is empty.
 pub fn probe_script() -> String {
     r#"if command -v ss >/dev/null 2>&1; then
   echo '## ss'
   ss -Htulnp 2>/dev/null || ss -Htuln
+elif command -v lsof >/dev/null 2>&1; then
+  echo '## lsof'
+  lsof +c 0 -nP -iTCP -sTCP:LISTEN 2>/dev/null
+  lsof +c 0 -nP -iUDP 2>/dev/null
 else
   echo '## no-ss'
+fi
+echo '## addrs'
+if command -v ip >/dev/null 2>&1; then
+  ip -o addr show 2>/dev/null | awk '{print $4}'
+elif command -v ifconfig >/dev/null 2>&1; then
+  ifconfig 2>/dev/null | awk '$1=="inet"||$1=="inet6"{print $2}'
 fi
 if command -v docker >/dev/null 2>&1; then
   echo '## docker'
@@ -103,8 +116,11 @@ pub enum Holder {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostListeners {
     pub listeners: Vec<Listener>,
-    /// `ss` is not installed, so only container ports are known.
+    /// Neither `ss` nor `lsof` is installed, so only container ports are known.
     pub no_ss: bool,
+    /// The host's own addresses (no prefix length or `%interface`); empty when they could not
+    /// be listed.
+    pub addrs: Vec<String>,
     /// Every org's claim file found on the host (one per org; the newest file wins).
     pub claims: Vec<OrgClaims>,
     /// Claim files that could not be read: `path: error`.
@@ -118,6 +134,7 @@ pub fn parse_probe(out: &str) -> HostListeners {
     let mut sockets = Vec::new();
     let mut containers = Vec::new();
     let mut no_ss = false;
+    let mut addrs: Vec<String> = Vec::new();
     let mut files: Vec<(String, String)> = Vec::new();
     for line in out.lines() {
         let line = line.trim();
@@ -134,6 +151,15 @@ pub fn parse_probe(out: &str) -> HostListeners {
         }
         match section {
             "ss" => sockets.extend(parse_ss_line(line)),
+            "lsof" => sockets.extend(parse_lsof_line(line)),
+            "addrs" => {
+                let a = line.split('/').next().unwrap_or(line);
+                if let Some(a) = normalize_bind(a)
+                    && !addrs.contains(&a)
+                {
+                    addrs.push(a);
+                }
+            }
             "docker" => containers.extend(parse_docker_line(line)),
             "claims" => {
                 if let Some((_, body)) = files.last_mut() {
@@ -167,9 +193,29 @@ pub fn parse_probe(out: &str) -> HostListeners {
     HostListeners {
         listeners: sockets,
         no_ss,
+        addrs,
         claims,
         bad_claims,
     }
+}
+
+/// `com.docker.backend 812 me 50u IPv6 0x1 0t0 TCP *:8081 (LISTEN)`, or a UDP socket
+/// (`... UDP 127.0.0.1:5353`). Connected sockets (`a->b`) hold no port to publish on.
+fn parse_lsof_line(line: &str) -> Option<Listener> {
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    let at = cols.iter().position(|c| *c == "TCP" || *c == "UDP")?;
+    let udp = cols[at] == "UDP";
+    let local = *cols.get(at + 1)?;
+    if local.contains("->") {
+        return None;
+    }
+    let (bind, port) = split_address(local)?;
+    Some(Listener {
+        bind,
+        port,
+        udp,
+        holder: Holder::Process(cols.first().map(|c| (*c).to_owned())),
+    })
 }
 
 /// `udp UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=1,fd=13))`
@@ -308,6 +354,37 @@ wl-acme-dev-001|wl-acme-dev-001-web-1|0.0.0.0:30001->80/tcp, [::]:30001->80/tcp,
         );
         // IPv4 and IPv6 sockets on the same port are one entry each way.
         assert_eq!(l.listeners.iter().filter(|x| x.port == 22).count(), 1);
+    }
+
+    #[test]
+    fn reads_lsof_and_addresses() {
+        let out = r#"## lsof
+COMMAND            PID USER FD   TYPE DEVICE SIZE/OFF NODE NAME
+com.docker.backend 812 me   50u  IPv6 0x1    0t0      TCP *:8081 (LISTEN)
+postgres           90  me   7u   IPv4 0x2    0t0      TCP 127.0.0.1:5432 (LISTEN)
+mDNSResponder      91  me   8u   IPv4 0x3    0t0      UDP *:5353
+curl               92  me   9u   IPv4 0x4    0t0      UDP 10.0.0.2:5000->1.1.1.1:53
+## addrs
+127.0.0.1
+::1
+fe80::1%lo0
+192.168.1.20
+## claims
+"#;
+        let l = parse_probe(out);
+        assert!(!l.no_ss);
+        assert_eq!(
+            holder(&l, 8081, false),
+            Some(&Holder::Process(Some("com.docker.backend".into())))
+        );
+        let pg = l.listeners.iter().find(|x| x.port == 5432).unwrap();
+        assert_eq!(pg.bind.as_deref(), Some("127.0.0.1"));
+        assert!(holder(&l, 5353, true).is_some());
+        assert!(l.listeners.iter().all(|x| x.port != 5000), "connected");
+        assert_eq!(l.addrs, ["127.0.0.1", "::1", "fe80::1", "192.168.1.20"]);
+        // `ip -o addr` prints a prefix length.
+        let l = parse_probe("## addrs\n172.17.0.1/16\n");
+        assert_eq!(l.addrs, ["172.17.0.1"]);
     }
 
     #[test]

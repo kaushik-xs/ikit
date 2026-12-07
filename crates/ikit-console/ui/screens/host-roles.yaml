@@ -1,0 +1,240 @@
+# A target's host roles (src/host_roles.rs, `ikit target roles` / `ikit target prepare`): the
+# roles built into ikit, which ones this org picked for the target and what the host has now.
+# Pick roles in the table, set their values, check what would run, then set the host up; each
+# role runs as root over SSH in the catalog's order (ufw last) and its run is kept.
+# Data: org, target, error, problem, os, loginUser, root, rows [{ name, description, state,
+# picked, removable, last, lastBad }], selected [name], values [{ key, role, label,
+# description, default, value, choice, options }], valueCount, init0…init9 (each field's starting value), history [{ id, role, action, result, by, when,
+# error, output }], crumbs.
+version: 1
+state:
+  picked: "{{ selected }}"
+  mode: install
+  resp: null
+  v0: "{{ init0 }}"
+  v1: "{{ init1 }}"
+  v2: "{{ init2 }}"
+  v3: "{{ init3 }}"
+  v4: "{{ init4 }}"
+  v5: "{{ init5 }}"
+  v6: "{{ init6 }}"
+  v7: "{{ init7 }}"
+  v8: "{{ init8 }}"
+  v9: "{{ init9 }}"
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: element
+      style: { display: flex, gap: 12, align-items: flex-start, flex-wrap: wrap }
+      children:
+        - { type: element, style: { flex: 1, min-width: 280 }, children: [ { type: include, props: { name: head-text, with: { title: "{{ 'Host roles on ' + target }}", text: "{{ os != '' ? os + ', reached as ' + loginUser + (root ? ' with root' : ' without root') + '. ' : '' }}Pick what the host gets, check what would run, then set it up. Roles the host already has are skipped." } } } ] }
+        - { type: ui-button, props: { label: Check again, icon: refresh, variant: outline, href: "{{ '/targets/roles?org=' + org + '&name=' + target }}" } }
+    - type: if
+      props: { when: "{{ error }}" }
+      children: [ { type: ui-alert, props: { variant: destructive, title: "{{ error }}", description: "Is the target reachable? Test it from Targets." } } ]
+    - type: if
+      props: { when: "{{ problem }}" }
+      children: [ { type: ui-alert, props: { variant: warning, title: "Can't set this host up", description: "{{ problem }}" } } ]
+    - type: if
+      props: { when: "{{ os != '' && !root }}" }
+      children: [ { type: ui-alert, props: { variant: warning, title: Needs root, description: "{{ 'Roles run as root: log in as root or allow passwordless sudo for ' + loginUser + '.' }}" } } ]
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 340px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ rows }}", rowKey: name, pageSize: 25, title: Roles, emptyText: "No roles.", selectable: true, bindSelection: picked }
+          children:
+            - type: ui-data-table-column
+              props: { field: name, label: Role }
+              children:
+                - type: stack
+                  props: { gap: 0 }
+                  children:
+                    - { type: text, props: { value: "{{ row.name }}" }, style: { font-weight: 500 } }
+                    - { type: text, props: { value: "{{ row.description }}" }, style: { font-size: 12, color: $color.muted } }
+            - type: ui-data-table-column
+              props: { field: state, label: On the host, filter: select, width: 130 }
+              children: [ { type: ui-status-badge, props: { status: "{{ row.state }}", tones: { Installed: success, Missing: neutral, Unknown: warning } } } ]
+            - { type: ui-data-table-column, props: { field: picked, label: Picked, filter: select, width: 100 } }
+            - type: ui-data-table-column
+              props: { field: last, label: Last run }
+              children: [ { type: text, props: { value: "{{ row.last }}" }, style: { font-size: 12, color: "{{ row.lastBad ? 'var(--color-danger, #c0392b)' : 'inherit' }}" } } ]
+        - type: ui-card
+          props: { title: Set it up }
+          children:
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - { type: text, props: { value: "{{ picked.length == 0 ? 'Pick roles in the table.' : 'Picked: ' + join(picked, ', ') }}" }, style: { font-size: 13 } }
+                - type: ui-field
+                  props: { label: Do, description: "Roles run in a fixed order, ufw last" }
+                  children:
+                    - { type: ui-select, props: { bind: mode, options: [ { value: install, label: "Install what's missing" }, { value: force, label: "Run them all again (new values)" }, { value: remove, label: "Remove them" } ] } }
+                - type: if
+                  props: { when: "{{ valueCount > 0 && includes(picked, values[0].role) }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ values[0].label }}", description: "{{ values[0].description + (values[0].default != '' ? ' (default ' + values[0].default + ')' : '') }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ values[0].choice }}" }
+                          children: [ { type: ui-select, props: { bind: v0, options: "{{ values[0].options }}" } } ]
+                        - type: if
+                          props: { when: "{{ !values[0].choice }}" }
+                          children: [ { type: ui-input, props: { bind: v0, placeholder: "{{ values[0].default != '' ? values[0].default : 'blank' }}" } } ]
+                - type: if
+                  props: { when: "{{ valueCount > 1 && includes(picked, values[1].role) }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ values[1].label }}", description: "{{ values[1].description + (values[1].default != '' ? ' (default ' + values[1].default + ')' : '') }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ values[1].choice }}" }
+                          children: [ { type: ui-select, props: { bind: v1, options: "{{ values[1].options }}" } } ]
+                        - type: if
+                          props: { when: "{{ !values[1].choice }}" }
+                          children: [ { type: ui-input, props: { bind: v1, placeholder: "{{ values[1].default != '' ? values[1].default : 'blank' }}" } } ]
+                - type: if
+                  props: { when: "{{ valueCount > 2 && includes(picked, values[2].role) }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ values[2].label }}", description: "{{ values[2].description + (values[2].default != '' ? ' (default ' + values[2].default + ')' : '') }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ values[2].choice }}" }
+                          children: [ { type: ui-select, props: { bind: v2, options: "{{ values[2].options }}" } } ]
+                        - type: if
+                          props: { when: "{{ !values[2].choice }}" }
+                          children: [ { type: ui-input, props: { bind: v2, placeholder: "{{ values[2].default != '' ? values[2].default : 'blank' }}" } } ]
+                - type: if
+                  props: { when: "{{ valueCount > 3 && includes(picked, values[3].role) }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ values[3].label }}", description: "{{ values[3].description + (values[3].default != '' ? ' (default ' + values[3].default + ')' : '') }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ values[3].choice }}" }
+                          children: [ { type: ui-select, props: { bind: v3, options: "{{ values[3].options }}" } } ]
+                        - type: if
+                          props: { when: "{{ !values[3].choice }}" }
+                          children: [ { type: ui-input, props: { bind: v3, placeholder: "{{ values[3].default != '' ? values[3].default : 'blank' }}" } } ]
+                - type: if
+                  props: { when: "{{ valueCount > 4 && includes(picked, values[4].role) }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ values[4].label }}", description: "{{ values[4].description + (values[4].default != '' ? ' (default ' + values[4].default + ')' : '') }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ values[4].choice }}" }
+                          children: [ { type: ui-select, props: { bind: v4, options: "{{ values[4].options }}" } } ]
+                        - type: if
+                          props: { when: "{{ !values[4].choice }}" }
+                          children: [ { type: ui-input, props: { bind: v4, placeholder: "{{ values[4].default != '' ? values[4].default : 'blank' }}" } } ]
+                - type: if
+                  props: { when: "{{ valueCount > 5 && includes(picked, values[5].role) }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ values[5].label }}", description: "{{ values[5].description + (values[5].default != '' ? ' (default ' + values[5].default + ')' : '') }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ values[5].choice }}" }
+                          children: [ { type: ui-select, props: { bind: v5, options: "{{ values[5].options }}" } } ]
+                        - type: if
+                          props: { when: "{{ !values[5].choice }}" }
+                          children: [ { type: ui-input, props: { bind: v5, placeholder: "{{ values[5].default != '' ? values[5].default : 'blank' }}" } } ]
+                - type: if
+                  props: { when: "{{ valueCount > 6 && includes(picked, values[6].role) }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ values[6].label }}", description: "{{ values[6].description + (values[6].default != '' ? ' (default ' + values[6].default + ')' : '') }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ values[6].choice }}" }
+                          children: [ { type: ui-select, props: { bind: v6, options: "{{ values[6].options }}" } } ]
+                        - type: if
+                          props: { when: "{{ !values[6].choice }}" }
+                          children: [ { type: ui-input, props: { bind: v6, placeholder: "{{ values[6].default != '' ? values[6].default : 'blank' }}" } } ]
+                - type: if
+                  props: { when: "{{ valueCount > 7 && includes(picked, values[7].role) }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ values[7].label }}", description: "{{ values[7].description + (values[7].default != '' ? ' (default ' + values[7].default + ')' : '') }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ values[7].choice }}" }
+                          children: [ { type: ui-select, props: { bind: v7, options: "{{ values[7].options }}" } } ]
+                        - type: if
+                          props: { when: "{{ !values[7].choice }}" }
+                          children: [ { type: ui-input, props: { bind: v7, placeholder: "{{ values[7].default != '' ? values[7].default : 'blank' }}" } } ]
+                - type: if
+                  props: { when: "{{ valueCount > 8 && includes(picked, values[8].role) }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ values[8].label }}", description: "{{ values[8].description + (values[8].default != '' ? ' (default ' + values[8].default + ')' : '') }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ values[8].choice }}" }
+                          children: [ { type: ui-select, props: { bind: v8, options: "{{ values[8].options }}" } } ]
+                        - type: if
+                          props: { when: "{{ !values[8].choice }}" }
+                          children: [ { type: ui-input, props: { bind: v8, placeholder: "{{ values[8].default != '' ? values[8].default : 'blank' }}" } } ]
+                - type: if
+                  props: { when: "{{ valueCount > 9 && includes(picked, values[9].role) }}" }
+                  children:
+                    - type: ui-field
+                      props: { label: "{{ values[9].label }}", description: "{{ values[9].description + (values[9].default != '' ? ' (default ' + values[9].default + ')' : '') }}" }
+                      children:
+                        - type: if
+                          props: { when: "{{ values[9].choice }}" }
+                          children: [ { type: ui-select, props: { bind: v9, options: "{{ values[9].options }}" } } ]
+                        - type: if
+                          props: { when: "{{ !values[9].choice }}" }
+                          children: [ { type: ui-input, props: { bind: v9, placeholder: "{{ values[9].default != '' ? values[9].default : 'blank' }}" } } ]
+                - type: element
+                  style: { display: flex, gap: 8, justify-content: flex-end }
+                  children:
+                    - type: ui-button
+                      props: { label: Check, variant: outline, disabled: "{{ picked.length == 0 || readOnly }}" }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/targets/roles, body: { org: "{{ org }}", target: "{{ target }}", roles: "{{ join(picked, ',') }}", mode: "{{ mode }}", keys: ["{{ valueCount > 0 ? values[0].key : '' }}", "{{ valueCount > 1 ? values[1].key : '' }}", "{{ valueCount > 2 ? values[2].key : '' }}", "{{ valueCount > 3 ? values[3].key : '' }}", "{{ valueCount > 4 ? values[4].key : '' }}", "{{ valueCount > 5 ? values[5].key : '' }}", "{{ valueCount > 6 ? values[6].key : '' }}", "{{ valueCount > 7 ? values[7].key : '' }}", "{{ valueCount > 8 ? values[8].key : '' }}", "{{ valueCount > 9 ? values[9].key : '' }}"], values: ["{{ v0 }}", "{{ v1 }}", "{{ v2 }}", "{{ v3 }}", "{{ v4 }}", "{{ v5 }}", "{{ v6 }}", "{{ v7 }}", "{{ v8 }}", "{{ v9 }}"], dry: true }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                    - type: ui-button
+                      props: { label: "{{ mode == 'remove' ? 'Remove…' : 'Set up…' }}", variant: "{{ mode == 'remove' ? 'destructive' : 'default' }}", disabled: "{{ picked.length == 0 || readOnly }}" }
+                      attrs: { command: show-modal, commandfor: roles-confirm }
+                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" } ] }
+    - type: ui-card
+      props: { title: History }
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ history }}", rowKey: id, pageSize: 10, title: History, emptyText: "No role has run on this target yet." }
+          children:
+            - type: ui-data-table-column
+              props: { field: result, label: Result, filter: select, width: 120 }
+              children: [ { type: ui-status-badge, props: { status: "{{ row.result }}", tones: { Ok: success, Failed: danger } } } ]
+            - { type: ui-data-table-column, props: { field: role, label: Role, filter: select } }
+            - { type: ui-data-table-column, props: { field: action, label: Action, filter: select } }
+            - { type: ui-data-table-column, props: { field: by, label: By } }
+            - { type: ui-data-table-column, props: { field: when, label: When } }
+            - { type: ui-data-table-column, props: { field: error, label: Error } }
+            - type: ui-data-table-detail
+              children:
+                - { type: ui-code-block, props: { code: "{{ row.output != '' ? row.output : '(no output kept)' }}", language: text, title: Output (the end) } }
+    - type: ui-dialog
+      props: { id: roles-confirm, title: "{{ (mode == 'remove' ? 'Remove ' : 'Set up ') + join(picked, ', ') + ' on ' + target + '?' }}", description: "Each runs as root over SSH. The job first shows what would run, then runs them in order and stops at the first failure." }
+      children:
+        - type: if
+          props: { when: "{{ resp && resp.error }}" }
+          children:
+            - { type: ui-alert, props: { variant: destructive, title: Not started, description: "{{ resp.error }}" } }
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: "{{ mode == 'remove' ? 'Remove them' : 'Set it up' }}", variant: "{{ mode == 'remove' ? 'destructive' : 'default' }}" }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/targets/roles, body: { org: "{{ org }}", target: "{{ target }}", roles: "{{ join(picked, ',') }}", mode: "{{ mode }}", keys: ["{{ valueCount > 0 ? values[0].key : '' }}", "{{ valueCount > 1 ? values[1].key : '' }}", "{{ valueCount > 2 ? values[2].key : '' }}", "{{ valueCount > 3 ? values[3].key : '' }}", "{{ valueCount > 4 ? values[4].key : '' }}", "{{ valueCount > 5 ? values[5].key : '' }}", "{{ valueCount > 6 ? values[6].key : '' }}", "{{ valueCount > 7 ? values[7].key : '' }}", "{{ valueCount > 8 ? values[8].key : '' }}", "{{ valueCount > 9 ? values[9].key : '' }}"], values: ["{{ v0 }}", "{{ v1 }}", "{{ v2 }}", "{{ v3 }}", "{{ v4 }}", "{{ v5 }}", "{{ v6 }}", "{{ v7 }}", "{{ v8 }}", "{{ v9 }}"], dry: false }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

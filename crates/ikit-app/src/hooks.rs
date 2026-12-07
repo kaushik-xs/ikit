@@ -299,7 +299,11 @@ impl App {
                 })
             }
             HookRequest::Script { script, params } => {
-                let action = ScriptAction { script, params };
+                let action = ScriptAction {
+                    script,
+                    params,
+                    on: None,
+                };
                 self.script_hook_check(&action).await?;
                 HookAction::Script(action)
             }
@@ -312,6 +316,7 @@ impl App {
             phase: req.phase,
             fail_on_error,
             action: &action,
+            auto: None,
         };
         let hook =
             self.store
@@ -324,6 +329,11 @@ impl App {
                     }
                     e => e,
                 })?;
+        // Added by hand: a removal of the attached one no longer stands.
+        self.store
+            .hooks()
+            .set_optout(wl.id, &req.name, false)
+            .await?;
         if let Some(url) = url_secret
             && let Err(e) = self
                 .secrets
@@ -353,6 +363,10 @@ impl App {
             .find(|h| h.name == name)
             .ok_or_else(|| AppError::NotFound(format!("hook `{name}` in {workload}")))?;
         self.store.hooks().delete(wl.id, name).await?;
+        // Taken off by someone: ikit doesn't attach it again.
+        if hook.auto.is_some() {
+            self.store.hooks().set_optout(wl.id, name, true).await?;
+        }
         if has_secret(&hook.action) {
             self.secrets.delete(&self.hook_secret_key(workload, name))?;
         }
@@ -540,6 +554,17 @@ impl App {
                         continue;
                     }
                     let result = self.run_script_hook(wl, hook, action, phase, run_id).await;
+                    if let Ok(Some(why)) = &result {
+                        out.push(HookOutcome {
+                            hook: hook.name.clone(),
+                            phase,
+                            step,
+                            reason: None,
+                            warning: Some(format!("skipped: {why}")),
+                        });
+                        continue;
+                    }
+                    let result = result.map(|_| ());
                     out.extend(self.finish_step(hook, phase, run_id, &step, result).await?);
                 }
             }
@@ -746,7 +771,7 @@ impl App {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| {
                 format!(
-                    "the keychain has no URL for hook `{}`; add the hook again",
+                    "the org's secrets have no URL for hook `{}`; add the hook again",
                     hook.name
                 )
             })?;
@@ -813,11 +838,11 @@ impl App {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| {
                     format!(
-                        "the keychain has no secrets for hook `{}`; add the hook again",
+                        "the org's secrets have none for hook `{}`; add the hook again",
                         hook.name
                     )
                 })?;
-            serde_json::from_str(&json).map_err(|e| format!("bad keychain entry: {e}"))?
+            serde_json::from_str(&json).map_err(|e| format!("bad secret: {e}"))?
         };
         let program = &action.command[0];
         let mut cmd = tokio::process::Command::new(program);
@@ -966,7 +991,11 @@ for line in sys.stdin:
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
-        let wl = app.workload_create("dev", "laptop").await.unwrap().name;
+        let wl = app
+            .workload_create("dev", "laptop", None)
+            .await
+            .unwrap()
+            .name;
         let add = |name: &str, arguments: serde_json::Value| NewHookRequest {
             name: name.into(),
             phase: HookPhase::PostApply,

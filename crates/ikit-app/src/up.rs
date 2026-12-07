@@ -102,6 +102,9 @@ pub struct UpQuestion {
     pub prompt: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    /// A hint only, never the answer: e.g. what the env the stack was saved from had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
 }
@@ -148,7 +151,7 @@ struct Values<'a> {
 
 /// Reads a recipe: a file, or a folder with a `recipe.yaml`.
 pub fn load_recipe(path: &Path) -> Result<(PathBuf, Recipe)> {
-    // Typed into a prompt (the TUI's), no shell has expanded it.
+    // Typed into a prompt or a console form, no shell has expanded it.
     let expanded = path
         .strip_prefix("~")
         .ok()
@@ -174,20 +177,30 @@ fn read_registry(path: &Path) -> Result<RegistryFile> {
     serde_yaml_ng::from_str(&yaml).map_err(|e| bad(e.to_string()))
 }
 
-/// The APIs (s3, sqs) the recipe's services need resources from.
-fn needed_apis(recipe: &Recipe, registry: &RegistryFile) -> Vec<ResourceApi> {
-    let mut apis = Vec::new();
+/// What the recipe's services need resources from: per need, the APIs it can be on (one of
+/// them is enough), without repeats.
+fn needed_apis(recipe: &Recipe, registry: &RegistryFile) -> Vec<Vec<ResourceApi>> {
+    let mut sets: Vec<Vec<ResourceApi>> = Vec::new();
     for (_, s) in recipe.workloads.iter().flat_map(Recipe::services) {
         let def = registry.services.iter().find(|x| x.name == s);
         for v in def.into_iter().flat_map(|d| &d.versions) {
-            for api in v.spec().needs.iter().filter_map(|n| n.api) {
-                if !apis.contains(&api) {
-                    apis.push(api);
+            for apis in v.spec().needs.iter().map(|n| n.apis()) {
+                if !apis.is_empty() && !sets.contains(&apis) {
+                    sets.push(apis);
                 }
             }
         }
     }
-    apis
+    sets
+}
+
+/// The API to set a backend up for, for a need that speaks `apis`: one the org already has
+/// a backend for, else the first the aws provider can create (not amqp).
+fn api_to_set_up(apis: &[ResourceApi], backends: &[ikit_core::Backend]) -> Option<ResourceApi> {
+    apis.iter()
+        .find(|a| backends.iter().any(|b| b.api == **a))
+        .or_else(|| apis.iter().find(|a| **a != ResourceApi::Amqp))
+        .copied()
 }
 
 fn is_public(ip: Ipv4Addr) -> bool {
@@ -389,6 +402,7 @@ impl App {
                 kind: UpQuestionKind::Target,
                 prompt: format!("VM for the {role} services"),
                 suggestion,
+                example: None,
                 options: targets,
             }));
         }
@@ -413,6 +427,7 @@ impl App {
                 },
                 prompt: ask.prompt.clone(),
                 suggestion: self.up_suggest(recipe, a, &ask.name)?,
+                example: ask.example.clone(),
                 options: Vec::new(),
             }));
         }
@@ -425,6 +440,7 @@ impl App {
                     kind: UpQuestionKind::Login,
                     prompt: format!("Login for {host} (private images)"),
                     suggestion: None,
+                    example: None,
                     options: Vec::new(),
                 }));
             }
@@ -435,6 +451,7 @@ impl App {
                 kind: UpQuestionKind::Aws,
                 prompt: "AWS profile for buckets and queues".into(),
                 suggestion: None,
+                example: None,
                 options: crate::aws_shared::names(),
             }));
         }
@@ -451,6 +468,7 @@ impl App {
                         kind: UpQuestionKind::Text,
                         prompt: "Email for HTTPS certificates (expiry notices)".into(),
                         suggestion: None,
+                        example: None,
                         options: Vec::new(),
                     }));
                 }
@@ -471,9 +489,11 @@ impl App {
         };
         let bound = self.resource_bindings().await?;
         let backends = self.resource_backend_list().await?;
-        Ok(needed_apis(recipe, &registry).into_iter().any(|api| {
-            !bound.iter().any(|b| b.env == a.env && b.api == api)
-                && !backends.iter().any(|b| b.api == api)
+        Ok(needed_apis(recipe, &registry).into_iter().any(|apis| {
+            !apis.iter().any(|api| {
+                bound.iter().any(|b| b.env == a.env && b.api == *api)
+                    || backends.iter().any(|b| b.api == *api)
+            })
         }) && self.profile_list(Some(ProfileKind::Aws)).await?.is_empty())
     }
 
@@ -607,7 +627,7 @@ impl App {
         Ok(out)
     }
 
-    async fn up_probe(&self, target: &str) -> Result<UpHost> {
+    pub(crate) async fn up_probe(&self, target: &str) -> Result<UpHost> {
         let t = self.target_show(target).await?;
         // Addresses on the default route's interface only: not Docker's bridges.
         let script = "ip -4 -o addr show dev \"$(ip -4 route show default | \
@@ -714,7 +734,7 @@ impl App {
             }
             let target = &hosts[&w.role].target;
             if run.change(format!("create the {} workload on {target}", w.role)) {
-                let wl = self.workload_create(&a.env, target).await?;
+                let wl = self.workload_create(&a.env, target, None).await?;
                 a.saved.workloads.insert(w.role.clone(), wl.name);
                 self.up_save(a)?;
             }
@@ -833,11 +853,25 @@ impl App {
     ) -> Result<()> {
         let bound = self.resource_bindings().await?;
         let backends = self.resource_backend_list().await?;
-        for api in needed_apis(recipe, registry) {
-            let name = api.as_str();
-            if bound.iter().any(|b| b.env == a.env && b.api == api) {
+        // APIs set up earlier in this loop: `bound` and `backends` were read before it.
+        let mut done: Vec<ResourceApi> = Vec::new();
+        for apis in needed_apis(recipe, registry) {
+            if apis.iter().any(|api| {
+                done.contains(api) || bound.iter().any(|b| b.env == a.env && b.api == *api)
+            }) {
                 continue;
             }
+            let Some(api) = api_to_set_up(&apis, &backends) else {
+                let list: Vec<&str> = apis.iter().map(|a| a.as_str()).collect();
+                run.todo.push(format!(
+                    "say where {} resources go in {}: ikit res backend add, then ikit res backend bind {}",
+                    list.join("|"),
+                    a.env,
+                    a.env
+                ));
+                continue;
+            };
+            let name = api.as_str();
             let of_api: Vec<&str> = backends
                 .iter()
                 .filter(|b| b.api == api)
@@ -880,6 +914,7 @@ impl App {
             if run.change(format!("{} uses backend {backend}", a.env)) {
                 self.resource_bind_env(&a.env, &backend).await?;
             }
+            done.push(api);
         }
         Ok(())
     }
@@ -1000,7 +1035,14 @@ impl App {
             None => Vec::new(),
         };
         let mut add: BTreeMap<Category, Vec<ServiceRequest>> = BTreeMap::new();
-        for (group, service) in Recipe::services(w) {
+        for (group, service, pin) in Recipe::pinned(w) {
+            let constraint: Option<VersionConstraint> =
+                match pin {
+                    Some(v) => Some(v.parse().map_err(|e| {
+                        AppError::Invalid(format!("{}: {service}@{v}: {e}", w.role))
+                    })?),
+                    None => None,
+                };
             let mut wanted = BTreeMap::new();
             for (var, template) in w.env.get(service).into_iter().flatten() {
                 if let Some(v) = self.up_ready(template, values, run.dry).await? {
@@ -1011,13 +1053,27 @@ impl App {
                 add.entry(group).or_default().push(ServiceRequest {
                     name: None,
                     registry: service.to_owned(),
-                    constraint: VersionConstraint::Latest,
+                    constraint: constraint.unwrap_or(VersionConstraint::Latest),
                     group,
                     env: wanted,
+                    backends: Vec::new(),
                 });
                 continue;
             };
             let wl = workload.expect("it has services");
+            // A pinned service moves to its pin when the workload runs another version.
+            if let Some(c) = constraint
+                && (s.constraint != c || !c.matches(&s.version))
+                && run.change(format!(
+                    "{}: pin {service} to {} (now {} on {})",
+                    w.role,
+                    pin.unwrap_or_default(),
+                    s.version,
+                    s.constraint
+                ))
+            {
+                self.service_upgrade(wl, service, Some(c)).await?;
+            }
             let mut set = BTreeMap::new();
             for (var, v) in wanted {
                 if self.up_current(wl, s, &var).await?.as_deref() != Some(v.as_str()) {
@@ -1393,7 +1449,7 @@ impl App {
     }
 }
 
-async fn resolve(host: &str) -> Vec<Ipv4Addr> {
+pub(crate) async fn resolve(host: &str) -> Vec<Ipv4Addr> {
     match tokio::net::lookup_host((host, 80)).await {
         Ok(addrs) => addrs
             .filter_map(|a| match a.ip() {
@@ -1407,6 +1463,26 @@ async fn resolve(host: &str) -> Vec<Ipv4Addr> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_need_with_several_apis_sets_up_one() {
+        use ikit_core::ResourceApi::{Amqp, S3, Sqs};
+        let backend = |api| ikit_core::Backend {
+            id: 1,
+            name: "b".into(),
+            api,
+            provider: ikit_core::ResourceProvider::Aws,
+            profile: None,
+            options: Default::default(),
+            created_at: chrono::Utc::now(),
+        };
+        // amqp first, but nothing can create it: sqs.
+        assert_eq!(super::api_to_set_up(&[Amqp, Sqs], &[]), Some(Sqs));
+        // One the org already has a backend for wins.
+        assert_eq!(super::api_to_set_up(&[S3], &[backend(S3)]), Some(S3));
+        assert_eq!(super::api_to_set_up(&[Amqp], &[]), None);
+        assert_eq!(super::api_to_set_up(&[Amqp], &[backend(Amqp)]), Some(Amqp));
+    }
+
     use std::io;
 
     use async_trait::async_trait;

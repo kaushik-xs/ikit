@@ -354,7 +354,7 @@ mod tests {
             .unwrap();
         let wl = store
             .workloads()
-            .create("wl", "dev", target.id)
+            .create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
             .await
             .unwrap();
         store.networks().link(wl.id, n.id, false).await.unwrap();
@@ -414,7 +414,7 @@ mod tests {
             .unwrap();
         let wl = store
             .workloads()
-            .create("wl", "dev", target.id)
+            .create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
             .await
             .unwrap();
         let nets = store.networks();

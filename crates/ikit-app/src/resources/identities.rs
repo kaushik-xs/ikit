@@ -207,10 +207,7 @@ impl App {
                 let Some(r) = rows.iter().find(|r| r.service == o && r.name == res) else {
                     continue;
                 };
-                let name = match &r.backend {
-                    Some(b) => Some(b.clone()),
-                    None => self.bound_backend(&wl.env, r.api).await?,
-                };
+                let name = self.backend_for(wl, r, &specs).await?.map(|(_, b)| b);
                 let Some(backend) = name.and_then(|n| backends.get(&n)) else {
                     continue;
                 };
@@ -702,11 +699,11 @@ mod tests {
 
     #[test]
     fn long_user_names_are_cut_with_a_hash() {
-        let short = identity_user_name("wl-acme-dev-002", "simulation-service", short_hash);
-        assert_eq!(short, "wl-acme-dev-002-simulation-service");
-        let a = identity_user_name("wl-acme-dev-002", &"a".repeat(60), short_hash);
+        let short = identity_user_name("dev-wl-acme-00002", "simulation-service", short_hash);
+        assert_eq!(short, "dev-wl-acme-00002-simulation-service");
+        let a = identity_user_name("dev-wl-acme-00002", &"a".repeat(60), short_hash);
         let b = identity_user_name(
-            "wl-acme-dev-002",
+            "dev-wl-acme-00002",
             &format!("{}b", "a".repeat(59)),
             short_hash,
         );

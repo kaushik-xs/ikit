@@ -167,6 +167,9 @@ pub enum ServiceField {
     Host,
     /// `http://<host>:<first registry port>`.
     InternalUrl,
+    /// Where browsers reach it: its browser-facing port (`public: true`, else its first)
+    /// where it is published (`ikit open`).
+    PublicUrl,
     Image,
     Version,
     /// A value of the service's env: registry default, instance value or keychain secret.
@@ -216,6 +219,7 @@ impl fmt::Display for SourcePath {
                     ServiceField::Container => f.write_str("container"),
                     ServiceField::Host => f.write_str("host"),
                     ServiceField::InternalUrl => f.write_str("internal_url"),
+                    ServiceField::PublicUrl => f.write_str("public_url"),
                     ServiceField::Image => f.write_str("image"),
                     ServiceField::Version => f.write_str("version"),
                     ServiceField::Env(v) => write!(f, "env.{v}"),
@@ -262,6 +266,7 @@ impl FromStr for SourcePath {
                     ["container"] => ServiceField::Container,
                     ["host"] => ServiceField::Host,
                     ["internal_url"] => ServiceField::InternalUrl,
+                    ["public_url"] => ServiceField::PublicUrl,
                     ["image"] => ServiceField::Image,
                     ["version"] => ServiceField::Version,
                     ["env", var] if is_env_name(var) => ServiceField::Env((*var).to_owned()),
@@ -372,6 +377,41 @@ pub struct ScriptSpec {
     /// SQL scripts: run the whole script in one transaction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transaction: bool,
+    /// Attach the script to every workload that needs it, as a hook (`attach:` in its
+    /// header): one that has the service it runs on and, for a CSV script, a service that
+    /// gives it a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<ScriptAttach>,
+    /// A shell snippet run where the script runs, with its env: exit 0 means the work is
+    /// already done, so a run or hook skips (`check:` in its header).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    /// Safe to run again (the default). `false`: once it has succeeded on a workload, hooks
+    /// skip it and a run needs `--force`.
+    #[serde(default = "yes_idempotent", skip_serializing_if = "is_true")]
+    pub idempotent: bool,
+    /// The script honours `IKIT_DRY_RUN=1`: it then says what it would do and changes
+    /// nothing, so a dry run runs it that way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+}
+
+fn yes_idempotent() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+/// Where a script attaches itself: the hook's name and the phase it runs in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptAttach {
+    pub hook: String,
+    pub phase: crate::hook::HookPhase,
+    /// Only workloads with every one of these services (instance or registry names).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<String>,
 }
 
 fn default_timeout() -> u64 {
@@ -387,6 +427,10 @@ impl Default for ScriptSpec {
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             database: None,
             transaction: false,
+            attach: None,
+            check: None,
+            idempotent: true,
+            dry_run: false,
         }
     }
 }
@@ -423,6 +467,20 @@ impl Script {
     pub fn file_name(&self) -> String {
         format!("{}.{}", self.name, self.interpreter.extension())
     }
+}
+
+/// A saved version of a script: the whole file as it was added then. The newest is the
+/// script as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScriptVersion {
+    pub id: i64,
+    pub checksum: String,
+    pub body: String,
+    /// The path it was added from.
+    pub source: Option<String>,
+    /// Who added it, e.g. `cli:alice@laptop`; empty when unknown.
+    pub saved_by: String,
+    pub saved_at: DateTime<Utc>,
 }
 
 /// One execution of a script, on demand or by a hook.

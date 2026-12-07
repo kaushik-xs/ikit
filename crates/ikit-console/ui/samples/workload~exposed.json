@@ -1,0 +1,384 @@
+{
+ "org": "acme",
+ "wl": {
+  "name": "dev-wl-demo-00001",
+  "env": "dev",
+  "target": "this-machine",
+  "status": "Applied",
+  "created": "1 d ago",
+  "updated": "3 min ago"
+ },
+ "services": [
+  {
+   "name": "web",
+   "group": "app",
+   "version": "1.27.3",
+   "image": "nginx:1.27.3-alpine",
+   "state": "Running",
+   "uptime": "Up 2 days",
+   "publish": "*:18080\u219280",
+   "secrets": [],
+   "sec": {
+    "name": "web",
+    "scoreNow": "0%",
+    "scoreNext": "44%",
+    "toneNow": "destructive",
+    "toneNext": "destructive",
+    "root": true,
+    "exposed": true,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "inherits the profile",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=web"
+   }
+  },
+  {
+   "name": "api",
+   "group": "app",
+   "version": "2.4.1",
+   "image": "ghcr.io/acme/api:2.4.1",
+   "state": "Running (healthy)",
+   "uptime": "Up 2 days",
+   "publish": "127.0.0.1:18081\u21928080",
+   "secrets": [
+    "DB_PASS"
+   ],
+   "sec": {
+    "name": "api",
+    "scoreNow": "11%",
+    "scoreNext": "55%",
+    "toneNow": "destructive",
+    "toneNext": "warning",
+    "root": false,
+    "exposed": false,
+    "runs": "user 101, rw fs, default caps, no NNP, no limits",
+    "from": "1 set on api",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=api"
+   }
+  },
+  {
+   "name": "postgres",
+   "group": "data",
+   "version": "18.4.0",
+   "image": "postgres:18.4-alpine",
+   "state": "Running (healthy)",
+   "uptime": "Up 2 days",
+   "publish": "",
+   "secrets": [
+    "POSTGRES_PASSWORD"
+   ],
+   "sec": {
+    "name": "postgres",
+    "scoreNow": "11%",
+    "scoreNext": "44%",
+    "toneNow": "destructive",
+    "toneNext": "destructive",
+    "root": true,
+    "exposed": false,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "inherits the profile",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=postgres"
+   }
+  }
+ ],
+ "running": 3,
+ "serviceCount": 3,
+ "secrets": [
+  {
+   "service": "postgres",
+   "key": "POSTGRES_PASSWORD",
+   "id": "postgres/POSTGRES_PASSWORD"
+  }
+ ],
+ "hooks": [
+  {
+   "name": "service-dbs",
+   "phase": "post-data",
+   "kind": "script",
+   "what": "create-service-dbs",
+   "params": ""
+  }
+ ],
+ "routes": [
+  {
+   "url": "https://a.example.com",
+   "to": "web",
+   "tls": "acme"
+  }
+ ],
+ "runs": [
+  {
+   "id": 1,
+   "action": "Apply",
+   "result": "Ok",
+   "actor": "cli:me",
+   "changes": 3,
+   "error": "",
+   "when": "3 min ago"
+  }
+ ],
+ "crumbs": [
+  {
+   "label": "Workloads",
+   "href": "/workloads"
+  },
+  {
+   "label": "acme",
+   "href": "/workloads?org=acme"
+  },
+  {
+   "label": "dev-wl-demo-00001"
+  }
+ ],
+ "ports": [
+  {
+   "id": "web-18080",
+   "service": "web",
+   "address": "0.0.0.0:18080 + [::]:18080",
+   "container": 80,
+   "scope": "All interfaces \u00b7 exposed",
+   "tone": "destructive",
+   "exposure": "all",
+   "key": "web:18080:80"
+  },
+  {
+   "id": "api-18081",
+   "service": "api",
+   "address": "127.0.0.1:18081",
+   "container": 8080,
+   "scope": "This machine only",
+   "tone": "success",
+   "exposure": "loopback",
+   "key": "api:18081:8080"
+  },
+  {
+   "id": "adm-18090",
+   "service": "api",
+   "address": "10.147.20.5:18090",
+   "container": 9090,
+   "scope": "Private network",
+   "tone": "warning",
+   "exposure": "private",
+   "key": "api:18090:9090"
+  }
+ ],
+ "activity": [
+  {
+   "id": 1,
+   "title": "Deploy wl",
+   "kind": "workload",
+   "status": "Succeeded",
+   "started": "1 min ago",
+   "href": "/jobs/1"
+  }
+ ],
+ "summary": [
+  {
+   "label": "Status",
+   "value": "Applied"
+  }
+ ],
+ "search": {
+  "workloads": [
+   {
+    "label": "wl-acme-qa-001",
+    "href": "/workloads/wl-acme-qa-001",
+    "keywords": "acme qa"
+   }
+  ],
+  "targets": [],
+  "orgs": [
+   {
+    "label": "acme",
+    "href": "/targets?org=acme",
+    "keywords": "wl-acme"
+   }
+  ]
+ },
+ "notifications": [
+  {
+   "id": 1,
+   "title": "Launch qa",
+   "body": "Finished",
+   "when": "1 min ago",
+   "tone": "success",
+   "read": true
+  }
+ ],
+ "orgSwitch": [
+  {
+   "value": "acme",
+   "label": "acme"
+  }
+ ],
+ "runningJobs": 1,
+ "orgMenu": [
+  {
+   "name": "acme",
+   "label": "Acme Corp",
+   "sub": "acme \u00b7 2 workloads \u00b7 dev, qa",
+   "initial": "A",
+   "color": "#22c55e",
+   "logo": "",
+   "active": true
+  },
+  {
+   "name": "globex",
+   "label": "globex",
+   "sub": "0 workloads \u00b7 dev",
+   "initial": "G",
+   "color": "",
+   "logo": "https://example.com/l.png",
+   "active": false
+  }
+ ],
+ "orgLabel": "Acme Corp",
+ "orgInitial": "A",
+ "orgColor": "",
+ "orgLogo": "",
+ "storages": {
+  "names": [
+   "backups"
+  ],
+  "options": [
+   {
+    "value": "",
+    "label": "Don't back up"
+   },
+   {
+    "value": "backups",
+    "label": "Back up to backups"
+   }
+  ]
+ },
+ "databases": 1,
+ "backupWhy": "",
+ "needStorage": false,
+ "open": {
+  "any": false,
+  "urls": [],
+  "missing": 0
+ },
+ "firstLogin": {
+  "asks": [
+   {
+    "service": "authrs",
+    "key": "SEED_ADMIN_EMAIL",
+    "label": "First login: the admin's email",
+    "secret": false,
+    "value": "tech@regere.ai"
+   },
+   {
+    "service": "authrs",
+    "key": "SEED_ADMIN_PASSWORD",
+    "label": "First login: the admin's password",
+    "secret": true,
+    "value": ""
+   }
+  ],
+  "seed": "seed"
+ },
+ "exposed": [
+  "web:18080:80"
+ ],
+ "privateAddrs": [
+  {
+   "value": "10.147.20.5",
+   "label": "10.147.20.5"
+  }
+ ],
+ "refuseAll": false,
+ "publishOptions": [
+  {
+   "value": "web",
+   "label": "web"
+  },
+  {
+   "value": "api",
+   "label": "api"
+  },
+  {
+   "value": "postgres",
+   "label": "postgres"
+  }
+ ],
+ "reachOptions": [
+  {
+   "value": "loopback",
+   "label": "This machine only \u00b7 127.0.0.1 (recommended)"
+  },
+  {
+   "value": "private",
+   "label": "A private address \u00b7 LAN, ZeroTier or Tailscale",
+   "disabled": false
+  },
+  {
+   "value": "all",
+   "label": "All interfaces \u00b7 0.0.0.0 and ::",
+   "disabled": false
+  }
+ ],
+ "security": {
+  "known": true,
+  "env": "dev",
+  "profile": "baseline",
+  "profileLabel": "Baseline",
+  "settings": {},
+  "recommended": [
+   "no-new-privileges, so a process can't gain privileges",
+   "a limit of 512 processes",
+   "log rotation: 10 MB \u00d7 3 files",
+   "every capability dropped",
+   "a read-only root with /tmp in memory",
+   "512 MB memory and 1 CPU"
+  ],
+  "now": "7%",
+  "next": "48%",
+  "toneNow": "destructive",
+  "toneNext": "warning",
+  "nowValue": 7,
+  "nextValue": 48,
+  "rootNow": 2,
+  "rootNext": 2,
+  "count": 3,
+  "exposed": 1,
+  "needsAttention": true,
+  "services": [
+   {
+    "name": "web",
+    "scoreNow": "0%",
+    "scoreNext": "44%",
+    "toneNow": "destructive",
+    "toneNext": "destructive",
+    "root": true,
+    "exposed": true,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "inherits the profile",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=web"
+   },
+   {
+    "name": "api",
+    "scoreNow": "11%",
+    "scoreNext": "55%",
+    "toneNow": "destructive",
+    "toneNext": "warning",
+    "root": false,
+    "exposed": false,
+    "runs": "user 101, rw fs, default caps, no NNP, no limits",
+    "from": "1 set on api",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=api"
+   },
+   {
+    "name": "postgres",
+    "scoreNow": "11%",
+    "scoreNext": "44%",
+    "toneNow": "destructive",
+    "toneNext": "destructive",
+    "root": true,
+    "exposed": false,
+    "runs": "root, rw fs, default caps, no NNP, no limits",
+    "from": "inherits the profile",
+    "href": "/services/security?org=acme&wl=dev-wl-demo-00001&svc=postgres"
+   }
+  ]
+ }
+}

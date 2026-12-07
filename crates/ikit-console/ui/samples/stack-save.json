@@ -1,0 +1,140 @@
+{
+  "org": "acme",
+  "wl": "dev-wl-acme-00001",
+  "wlOptions": [
+    {
+      "value": "dev-wl-acme-00001",
+      "label": "dev-wl-acme-00001"
+    }
+  ],
+  "dir": "/srv/ikit/deploy",
+  "existingCsv": ",regere,regere-app,",
+  "crumbs": [
+    {
+      "label": "Workloads",
+      "href": "/workloads"
+    },
+    {
+      "label": "Launch a stack",
+      "href": "/stacks?org=acme"
+    },
+    {
+      "label": "Save as stack"
+    }
+  ],
+  "name": "wl-acme-00001",
+  "hasLinks": true,
+  "linksTo": "dev-wl-acme-00002",
+  "withLinks": true,
+  "rows": [
+    {
+      "key": "platform/postgres",
+      "role": "platform",
+      "group": "data",
+      "service": "postgres",
+      "version": "18.4.0+spec.1",
+      "moving": false
+    },
+    {
+      "key": "app/orders",
+      "role": "app",
+      "group": "app",
+      "service": "orders",
+      "version": "1.4.2",
+      "moving": true
+    }
+  ],
+  "asks": "orders DB_PASSWORD",
+  "files": [
+    {
+      "file": "recipe.yaml",
+      "text": "name: wl-acme-00001\nworkloads:\n- role: app\n  groups:\n    app: [orders@1.4.2]\n"
+    },
+    {
+      "file": "scripts/create-service-dbs.sh",
+      "text": "#!/bin/sh\necho ok\n"
+    }
+  ],
+  "skipped": [
+    "dev-wl-acme-00001: core2 (an instance of core: stacks run each service once)"
+  ],
+  "error": null,
+  "moving": "orders@1.4.2",
+  "movingCount": 1,
+  "questions": [
+    {
+      "name": "ui_domain",
+      "kind": "Domain",
+      "prompt": "Domain for web",
+      "scope": "env",
+      "uses": [
+        "route web"
+      ],
+      "hint": "dev-ui.acme.io"
+    },
+    {
+      "name": "api_domain",
+      "kind": "Domain",
+      "prompt": "Domain for api",
+      "scope": "env",
+      "uses": [
+        "route api"
+      ],
+      "hint": "dev-api.acme.io"
+    },
+    {
+      "name": "api_gw_url",
+      "kind": "Value",
+      "prompt": "api GW_URL",
+      "scope": "env",
+      "uses": [
+        "api.GW_URL"
+      ],
+      "hint": "https://gw.dev.acme.io"
+    },
+    {
+      "name": "smtp_pass",
+      "kind": "Secret",
+      "prompt": "SMTP password",
+      "scope": "org",
+      "uses": [
+        "web.SMTP_PASS",
+        "mail.MAIL_PASSWORD"
+      ],
+      "hint": ""
+    },
+    {
+      "name": "api_smtp_pass",
+      "kind": "Secret",
+      "prompt": "api SMTP_PASS",
+      "scope": "env",
+      "uses": [
+        "api.SMTP_PASS"
+      ],
+      "hint": ""
+    },
+    {
+      "name": "api_gw_key",
+      "kind": "Secret",
+      "prompt": "Gateway key",
+      "scope": "env",
+      "uses": [
+        "api.GW_KEY"
+      ],
+      "hint": ""
+    }
+  ],
+  "tooManyQuestions": false,
+  "ip0": "Domain for web",
+  "is0": "env",
+  "ip1": "Domain for api",
+  "is1": "env",
+  "ip2": "api GW_URL",
+  "is2": "env",
+  "ip3": "SMTP password",
+  "is3": "org",
+  "ip4": "api SMTP_PASS",
+  "is4": "env",
+  "ip5": "Gateway key",
+  "is5": "env"
+}

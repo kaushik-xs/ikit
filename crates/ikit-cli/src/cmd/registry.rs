@@ -33,6 +33,31 @@ pub enum RegistryCmd {
     Add(AddArgs),
     /// Change a service's details: description, tags, category, owner, homepage.
     Set(SetArgs),
+    /// Let ikit set the values it can supply itself, so creating a workload asks only for
+    /// what needs a person: a database URL gets the service its own database user (a
+    /// generated password; the org gets the create-service-dbs script) and is built from the
+    /// org's postgres; Redis/Valkey URLs are read from the key-value service; internal keys
+    /// (`*_ENCRYPTION_KEY`, `JWT_SECRET`, ...) and data services' own passwords are
+    /// generated; a frontend URL reads the public URL of the one service tagged `frontend`.
+    /// Third-party passwords and keys (SMTP, API keys) stay asked. Changes every version in
+    /// place.
+    Wire {
+        /// Services to wire.
+        #[arg(required_unless_present = "all")]
+        names: Vec<String>,
+        /// Every service in the registry.
+        #[arg(long, conflicts_with = "names")]
+        all: bool,
+        /// Leave this var asked (repeatable).
+        #[arg(long = "keep", value_name = "VAR")]
+        keep: Vec<String>,
+        /// Only say what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip the confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Manage versions of a service.
     #[command(subcommand)]
     Version(VersionCmd),
@@ -43,6 +68,10 @@ pub enum RegistryCmd {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Ready-made services with full specs (postgres, valkey). A new
+    /// org's registry starts empty; add the ones you want.
+    #[command(subcommand)]
+    Builtin(BuiltinCmd),
     /// Import services from a registry.yaml file.
     Import {
         file: PathBuf,
@@ -55,8 +84,36 @@ pub enum RegistryCmd {
         #[arg(long, short)]
         file: Option<PathBuf>,
     },
+    /// What changed in a service's env: its versions' declarations (the image) and the
+    /// values environments set, newest first, with who and when. Secrets by name only.
+    #[command(name = "env-history")]
+    EnvHistory {
+        name: String,
+        /// Only this var's changes.
+        #[arg(long, value_name = "NAME")]
+        var: Option<String>,
+        /// Only the image's changes, no environment's.
+        #[arg(long)]
+        image_only: bool,
+        /// At most this many.
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// A service's env side by side in every environment running it: each var's value (set
+    /// there, or the image's default) per environment, the ones that differ marked. Secrets
+    /// show only whether they are set.
+    #[command(name = "env-compare")]
+    EnvCompare {
+        name: String,
+        /// Only the vars whose values differ.
+        #[arg(long)]
+        differences: bool,
+    },
     /// Show which workload services use a registry service.
-    Usage { name: String },
+    Usage {
+        /// Leave out to list what uses every service.
+        name: Option<String>,
+    },
     /// Workload services on older or deprecated versions (run `registry sync` first to
     /// learn about new upstream tags). Exits 2 when any are found.
     Outdated {
@@ -64,6 +121,34 @@ pub enum RegistryCmd {
         #[arg(long)]
         current: bool,
     },
+    /// Search the public image catalog (Docker Hub) for images to add, with their logos.
+    /// Without a query, lists the official images of --category (or all of them).
+    ///
+    /// e.g. `ikit registry search postgres`, `ikit registry search --category data`.
+    Search {
+        query: Option<String>,
+        /// Only images that fit this category: app, platform or data.
+        #[arg(long)]
+        category: Option<Category>,
+        /// How many to show.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// List an image's version tags, newest first: from Docker Hub, GHCR or any registry
+    /// (private ones with `ikit registry login`). e.g. `ikit registry tags postgres`.
+    Tags {
+        /// Image without a tag, e.g. postgres or ghcr.io/acme/orders-api.
+        image: String,
+        /// Include prerelease tags (e.g. 2.0.0-rc.1).
+        #[arg(long)]
+        pre: bool,
+        /// Only the newest N (default: all).
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
+    /// Fill in the icon of every service that has none, from the catalog logo of its image
+    /// (Docker Hub images only).
+    Icons,
     /// Find image tags newer than a service's newest version (and add them with --add).
     Sync {
         name: String,
@@ -84,7 +169,15 @@ pub enum RegistryCmd {
     },
     /// List stored registry logins.
     Logins,
-    /// Remove a registry login and its keychain entry.
+    /// List the container packages on GHCR that the ghcr.io login can see, private ones
+    /// included: its user's, those of every owner of a GHCR image in the registry, and those
+    /// of the owners added with `ghcr add-owner`. Needs a classic token with read:packages
+    /// (`ikit registry login ghcr.io`).
+    Ghcr {
+        #[command(subcommand)]
+        cmd: Option<GhcrCmd>,
+    },
+    /// Remove a registry login and its stored password.
     Logout { host: String },
 }
 
@@ -112,6 +205,18 @@ pub struct AddArgs {
     owner: Option<String>,
     #[arg(long)]
     homepage: Option<String>,
+    /// Logo shown next to the service: an image URL (see `ikit registry search`).
+    #[arg(long, value_name = "URL")]
+    icon: Option<String>,
+    /// Don't let ikit set the values it can supply itself (see `ikit registry wire`).
+    #[arg(long)]
+    no_wire: bool,
+    /// Don't read the ports the image declares when no --port is given.
+    #[arg(long)]
+    no_image_ports: bool,
+    /// Leave this var asked when wiring (repeatable).
+    #[arg(long = "keep", value_name = "VAR")]
+    keep: Vec<String>,
 }
 
 /// Spec fields that can be given as flags. Anything richer goes through `registry import`.
@@ -120,6 +225,10 @@ pub struct SpecArgs {
     /// Container port: PORT[:NAME][/udp] (repeatable).
     #[arg(long = "port", value_name = "PORT[:NAME][/udp]", value_parser = parse_port)]
     ports: Vec<Port>,
+    /// Container port browsers use (a UI, its API): `ikit open` publishes it and
+    /// `service:<name>.public_url` points at it. PORT[:NAME] (repeatable).
+    #[arg(long = "public-port", value_name = "PORT[:NAME]", value_parser = parse_public_port)]
+    public_ports: Vec<Port>,
     /// Env var: NAME (required) or NAME=DEFAULT (optional) (repeatable).
     #[arg(long = "env", value_name = "NAME[=DEFAULT]")]
     env: Vec<String>,
@@ -132,14 +241,16 @@ pub struct SpecArgs {
     /// Dependency: SERVICE[@CONSTRAINT], e.g. postgres@^16 (repeatable).
     #[arg(long = "depends-on", value_name = "SERVICE[@CONSTRAINT]")]
     depends_on: Vec<Dependency>,
-    /// Resource the service needs, created per workload: NAME:API[:OPTION,...] with API s3 or
-    /// sqs, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10 or assets:s3:versioning;
-    /// or NAME=SERVICE.RESOURCE to share another service's (repeatable).
+    /// Resource the service needs, created per workload: NAME:API[|API...][:OPTION,...] with
+    /// APIs s3, sqs or amqp, e.g. jobs:sqs:visibility_timeout=300,dead_letter=10,
+    /// jobs:sqs|amqp (the code speaks either; each workload service picks one) or
+    /// assets:s3:versioning; or NAME=SERVICE.RESOURCE to share another service's (repeatable).
     #[arg(long = "need", value_name = "NAME:API[:OPTIONS]", value_parser = parse_need)]
     needs: Vec<Need>,
-    /// Env var filled from a reference: NAME=resource:<name>.<field> (or service:…), e.g.
-    /// SQS_QUEUE_URL=resource:jobs.url (repeatable).
-    #[arg(long = "env-from", value_name = "NAME=REFERENCE")]
+    /// Env var filled from a reference: NAME[@API]=resource:<name>.<field> (or service:…),
+    /// e.g. SQS_QUEUE_URL=resource:jobs.url. With @API it is set only when the resource is
+    /// on that API, e.g. AMQP_URL@amqp=resource:jobs.url (repeatable).
+    #[arg(long = "env-from", value_name = "NAME[@API]=REFERENCE")]
     env_from: Vec<String>,
     /// Command that replaces the image's, split on whitespace, e.g. "python /app/worker.py".
     /// Arguments containing spaces need `registry import`. With `version set`, "" clears it.
@@ -165,6 +276,9 @@ pub struct SetArgs {
     /// Pass "" to clear.
     #[arg(long)]
     homepage: Option<String>,
+    /// Logo URL; pass "" to clear.
+    #[arg(long, value_name = "URL")]
+    icon: Option<String>,
     #[arg(long)]
     category: Option<Category>,
     /// Replace all tags (repeatable).
@@ -207,6 +321,25 @@ pub struct VersionSetArgs {
     remove_depends_on: Vec<String>,
     #[arg(long = "remove-need", value_name = "NAME")]
     remove_needs: Vec<String>,
+    /// Optional env var without a default: set per workload, or left out (repeatable).
+    #[arg(long = "optional-env", value_name = "NAME")]
+    optional_env: Vec<String>,
+    /// Optional secret env var: set per workload in the keychain, or left out (repeatable).
+    #[arg(long = "optional-secret-env", value_name = "NAME")]
+    optional_secret_env: Vec<String>,
+    /// An env var's description, shown where its value is set; "" clears it (repeatable).
+    #[arg(long = "env-description", value_name = "NAME=TEXT")]
+    env_descriptions: Vec<String>,
+    /// Declare the vars of a .env file: NAME=VALUE becomes optional with that default,
+    /// NAME= optional without one. Names also given to --secret-env or
+    /// --optional-secret-env are declared secret and their value in the file is ignored:
+    /// set it per workload (`ikit svc set --env-file`).
+    #[arg(long = "env-file", value_name = "FILE")]
+    env_file: Option<std::path::PathBuf>,
+    /// Make the env var changes to this version and every later one, so they aren't lost
+    /// on the next upgrade. Only env var changes can go with it.
+    #[arg(long)]
+    onward: bool,
     /// Skip the confirmation when workloads use this version.
     #[arg(long, short)]
     yes: bool,
@@ -215,6 +348,7 @@ pub struct VersionSetArgs {
 impl SpecArgs {
     fn is_empty(&self) -> bool {
         self.ports.is_empty()
+            && self.public_ports.is_empty()
             && self.env.is_empty()
             && self.secret_env.is_empty()
             && self.volumes.is_empty()
@@ -259,16 +393,23 @@ impl SpecArgs {
         }));
         for e in self.env_from {
             let Some((name, reference)) = e.split_once('=') else {
-                bail!("--env-from takes NAME=REFERENCE, e.g. SQS_QUEUE_URL=resource:jobs.url");
+                bail!(
+                    "--env-from takes NAME[@API]=REFERENCE, e.g. SQS_QUEUE_URL=resource:jobs.url"
+                );
+            };
+            let (name, when) = match name.split_once('@') {
+                Some((name, api)) => (name, Some(api.parse::<ResourceApi>()?)),
+                None => (name, None),
             };
             env.push(EnvVar {
                 name: name.to_owned(),
                 from: Some(reference.to_owned()),
+                when,
                 ..Default::default()
             });
         }
         Ok(ServiceSpec {
-            ports: self.ports,
+            ports: self.ports.into_iter().chain(self.public_ports).collect(),
             env,
             volumes: self.volumes,
             depends_on: self.depends_on,
@@ -278,6 +419,32 @@ impl SpecArgs {
             ..Default::default()
         })
     }
+}
+
+/// The built-in services: ready-made specs to add to the registry.
+#[derive(Debug, Subcommand)]
+pub enum BuiltinCmd {
+    /// List them, and whether each is in the registry already.
+    #[command(alias = "ls")]
+    List,
+    /// Add them to the registry with their healthchecks, volumes and env, e.g.
+    /// `ikit registry builtin add postgres valkey`. Ones already there are left as they are.
+    Add {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+}
+
+/// The GitHub users and orgs `ikit registry ghcr` lists besides the login's own user.
+#[derive(Debug, Subcommand)]
+pub enum GhcrCmd {
+    /// List the added owners.
+    Owners,
+    /// Also list a GitHub user's or org's packages, with the org's one ghcr.io login (its
+    /// private ones show when the token can see them).
+    AddOwner { owner: String },
+    /// Stop listing an added owner's packages.
+    RmOwner { owner: String },
 }
 
 // Parsed once per run, so variant size does not matter.
@@ -380,6 +547,26 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
         RegistryCmd::Show { name } => render_entry(ctx, &app.registry_show(&name).await?)?,
         RegistryCmd::Add(args) => {
             warn_moving_tag(&args.image);
+            let (name, no_wire, keep) = (args.name.clone(), args.no_wire, args.keep.clone());
+            let mut spec = args.spec.into_spec()?;
+            // The ports the image declares, unless given: without one nothing can reach it.
+            if spec.ports.is_empty() && !args.no_image_ports {
+                match app.registry_image_ports(&args.image, &spec.env).await {
+                    Ok(ports) if !ports.is_empty() => {
+                        let list: Vec<String> =
+                            ports.iter().map(|p| p.container.to_string()).collect();
+                        if ctx.output != Output::Json {
+                            eprintln!("Ports from the image: {}", list.join(", "));
+                        }
+                        spec.ports = ports;
+                    }
+                    Ok(_) => {}
+                    Err(e) => warn(format!(
+                        "couldn't read the image's ports ({e}); add them with `ikit registry version set {} {} --port <port>`",
+                        args.name, args.version
+                    )),
+                }
+            }
             let def = ServiceDef {
                 name: args.name,
                 display_name: args.display_name,
@@ -388,13 +575,85 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 tags: args.tags,
                 owner: args.owner,
                 homepage: args.homepage,
-                versions: vec![VersionDef::new(
-                    args.version,
-                    args.image,
-                    args.spec.into_spec()?,
-                )],
+                icon: args.icon.filter(|i| !i.is_empty()),
+                versions: vec![VersionDef::new(args.version, args.image, spec)],
             };
-            render_entry(ctx, &app.registry_add(def).await?)?;
+            app.registry_add(def).await?;
+            if !no_wire {
+                let r = app.registry_wire(&name, &keep, false).await?;
+                if ctx.output != Output::Json && (!r.set.is_empty() || !r.hints.is_empty()) {
+                    eprintln!("{}", wire_text(&r));
+                }
+                // Services added before this one (their database, cache or broker) get wired too.
+                for r in app.registry_wire_dependents(&name).await? {
+                    if ctx.output != Output::Json {
+                        eprintln!("{}", wire_text(&r));
+                    }
+                }
+            }
+            render_entry(ctx, &app.registry_show(&name).await?)?;
+        }
+        RegistryCmd::Wire {
+            names,
+            all,
+            keep,
+            dry_run,
+            yes,
+        } => {
+            let names = if all {
+                app.registry_list(&RegistryFilter::default())
+                    .await?
+                    .into_iter()
+                    .map(|e| e.service.name)
+                    .collect()
+            } else {
+                names
+            };
+            let mut plans = Vec::new();
+            for n in &names {
+                plans.push(app.registry_wire(n, &keep, true).await?);
+            }
+            let changing: Vec<String> = plans
+                .iter()
+                .filter(|r| !r.versions.is_empty())
+                .map(|r| r.service.clone())
+                .collect();
+            if ctx.output != Output::Json {
+                for r in &plans {
+                    println!("{}", wire_text(r));
+                }
+                if changing.is_empty() {
+                    println!("Nothing to change.");
+                }
+            }
+            let apply = !dry_run
+                && !changing.is_empty()
+                && (ctx.output == Output::Json
+                    || ctx.confirm(&format!("Change {} in place?", changing.join(", ")), yes)?);
+            let mut reports = Vec::new();
+            for r in plans {
+                reports.push(if apply && !r.versions.is_empty() {
+                    app.registry_wire(&r.service, &keep, false).await?
+                } else {
+                    r
+                });
+            }
+            if ctx.output == Output::Json {
+                return print_json(&reports);
+            }
+            if apply {
+                for r in &reports {
+                    if !r.affected.is_empty() {
+                        println!("{}: rewrote {}", r.service, r.affected.join(", "));
+                    }
+                    if r.script_added {
+                        println!(
+                            "Added the create-service-dbs script: it creates each service's database before it starts."
+                        );
+                    }
+                }
+                println!("Done: {}.", changing.join(", "));
+            }
         }
         RegistryCmd::Version(VersionCmd::Add {
             name,
@@ -494,6 +753,7 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 description: clearable(args.description),
                 owner: clearable(args.owner),
                 homepage: clearable(args.homepage),
+                icon: clearable(args.icon),
                 category: args.category,
                 tags: args.tags,
                 add_tags: args.add_tags,
@@ -516,6 +776,11 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 remove_volumes,
                 remove_depends_on,
                 remove_needs,
+                optional_env,
+                optional_secret_env,
+                env_descriptions,
+                env_file,
+                onward,
                 yes,
             } = args;
             if let Some(image) = &image {
@@ -525,13 +790,14 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 .registry_usage(&name)
                 .await?
                 .into_iter()
-                .filter(|u| u.version == version)
-                .map(|u| format!("{}/{}", u.workload, u.service))
+                .filter(|u| u.version == version || (onward && u.version > version))
+                .map(|u| format!("{}/{} ({})", u.workload, u.service, u.version))
                 .collect();
             if !users.is_empty()
                 && !ctx.confirm(
                     &format!(
-                        "{name}@{version} is used by {}. Change it in place?",
+                        "{name}@{version}{} is used by {}. Change it in place?",
+                        if onward { " and later" } else { "" },
                         users.join(", ")
                     ),
                     yes,
@@ -541,7 +807,48 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             }
             let command = spec.command_argv();
             let replicas = spec.replicas.map(Some);
-            let spec = spec.into_spec()?;
+            let secret_names: Vec<String> = spec
+                .secret_env
+                .iter()
+                .chain(&optional_secret_env)
+                .cloned()
+                .collect();
+            let mut spec = spec.into_spec()?;
+            if let Some(file) = &env_file {
+                let text = fs::read_to_string(file)
+                    .with_context(|| format!("reading {}", file.display()))?;
+                let pairs = ikit_core::dotenv::parse(&text)
+                    .with_context(|| format!("reading {}", file.display()))?;
+                for (n, value) in pairs {
+                    if secret_names.contains(&n) || spec.env.iter().any(|e| e.name == n) {
+                        continue;
+                    }
+                    spec.env.push(EnvVar {
+                        name: n,
+                        default: (!value.is_empty()).then_some(value),
+                        ..Default::default()
+                    });
+                }
+            }
+            spec.env.extend(optional_env.into_iter().map(|name| EnvVar {
+                name,
+                ..Default::default()
+            }));
+            spec.env
+                .extend(optional_secret_env.into_iter().map(|name| EnvVar {
+                    name,
+                    secret: true,
+                    ..Default::default()
+                }));
+            let mut descriptions = std::collections::BTreeMap::new();
+            for d in env_descriptions {
+                let Some((n, text)) = d.split_once('=') else {
+                    bail!(
+                        "--env-description takes NAME=TEXT, e.g. LOG_LEVEL=\"trace, debug, info\""
+                    );
+                };
+                descriptions.insert(n.trim().to_owned(), text.to_owned());
+            }
             let changes = VersionChanges {
                 command,
                 replicas,
@@ -559,16 +866,35 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 remove_volumes,
                 remove_depends_on,
                 remove_needs,
+                env_descriptions: descriptions,
             };
-            let update = app
-                .registry_version_update(&name, &version, changes)
-                .await?;
+            let updates = if onward {
+                app.registry_env_update(&name, &version, changes, true)
+                    .await?
+            } else {
+                vec![
+                    app.registry_version_update(&name, &version, changes)
+                        .await?,
+                ]
+            };
             if ctx.output == Output::Json {
-                return print_json(&update);
+                return if onward {
+                    print_json(&updates)
+                } else {
+                    print_json(&updates[0])
+                };
             }
-            println!("Updated {name}@{version}.");
-            if !update.affected.is_empty() {
-                println!("Specs rewritten for: {}.", update.affected.join(", "));
+            let affected: Vec<&str> = updates
+                .iter()
+                .flat_map(|u| u.affected.iter().map(String::as_str))
+                .collect();
+            let versions: Vec<String> = updates
+                .iter()
+                .map(|u| u.version.version.to_string())
+                .collect();
+            println!("Updated {name}@{}.", versions.join(", "));
+            if !affected.is_empty() {
+                println!("Specs rewritten for: {}.", affected.join(", "));
             }
             render_entry(ctx, &app.registry_show(&name).await?)?;
         }
@@ -625,6 +951,68 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 );
             }
             println!("Pinned {name}@{version} to {digest}.");
+        }
+        RegistryCmd::Search {
+            query,
+            category,
+            limit,
+        } => {
+            let found = app
+                .catalog_search(query.as_deref().unwrap_or(""), category, limit)
+                .await?;
+            if ctx.output == Output::Json {
+                return print_json(&found);
+            }
+            if found.is_empty() {
+                println!("Nothing found.");
+                return Ok(());
+            }
+            let mut t = table(&["IMAGE", "CATEGORY", "STARS", "", "DESCRIPTION"]);
+            for i in &found {
+                let badge = if i.official {
+                    "official"
+                } else if i.verified {
+                    "verified"
+                } else {
+                    ""
+                };
+                t.add_row(vec![
+                    i.image.clone(),
+                    i.category.to_string(),
+                    i.stars.to_string(),
+                    badge.to_owned(),
+                    i.description.clone(),
+                ]);
+            }
+            println!("{t}");
+            println!("See its versions with `ikit registry tags <image>`.");
+        }
+        RegistryCmd::Tags { image, pre, limit } => {
+            let tags = app.image_tags(&image, pre, limit).await?;
+            if ctx.output == Output::Json {
+                return print_json(&tags);
+            }
+            if tags.is_empty() {
+                println!("{image} has no version tags.");
+                return Ok(());
+            }
+            let mut t = table(&["VERSION", "IMAGE"]);
+            for tag in &tags {
+                t.add_row(vec![tag.version.to_string(), tag.image.clone()]);
+            }
+            println!("{t}");
+        }
+        RegistryCmd::Icons => {
+            let set = app.registry_fill_icons().await?;
+            if ctx.output == Output::Json {
+                return print_json(&set);
+            }
+            if set.is_empty() {
+                println!("No new icons: services without one have no Docker Hub logo.");
+            }
+            for (name, icon) in &set {
+                println!("{name}: {icon}");
+            }
         }
         RegistryCmd::Sync { name, add, pre } => {
             let report = app.registry_sync(&name, add, pre).await?;
@@ -683,6 +1071,128 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             }
             println!("{t}");
         }
+        RegistryCmd::Builtin(BuiltinCmd::List) => {
+            let have: Vec<String> = app
+                .registry_list(&RegistryFilter::default())
+                .await?
+                .into_iter()
+                .map(|e| e.service.name)
+                .collect();
+            let rows: Vec<serde_json::Value> = app
+                .registry_builtins()
+                .into_iter()
+                .map(|s| {
+                    let newest = s.versions.iter().max_by(|a, b| a.version.cmp(&b.version));
+                    serde_json::json!({
+                        "name": s.name,
+                        "display_name": s.display_name,
+                        "description": s.description,
+                        "category": s.category,
+                        "icon": s.icon,
+                        "version": newest.map(|v| v.version.to_string()),
+                        "image": newest.map(|v| v.image.clone()),
+                        "in_registry": have.contains(&s.name),
+                    })
+                })
+                .collect();
+            if ctx.output == Output::Json {
+                return print_json(&rows);
+            }
+            let mut t = table(&["NAME", "CATEGORY", "NEWEST", "IN REGISTRY", "DESCRIPTION"]);
+            for r in &rows {
+                t.add_row(vec![
+                    r["name"].as_str().unwrap_or("").to_owned(),
+                    r["category"].as_str().unwrap_or("").to_owned(),
+                    r["image"].as_str().unwrap_or("").to_owned(),
+                    if r["in_registry"] == true { "yes" } else { "" }.to_owned(),
+                    r["description"].as_str().unwrap_or("").to_owned(),
+                ]);
+            }
+            println!("{t}");
+        }
+        RegistryCmd::Builtin(BuiltinCmd::Add { names }) => {
+            let report = app.registry_add_builtins(&names).await?;
+            if ctx.output == Output::Json {
+                return print_json(&report);
+            }
+            if report.versions_added.is_empty() {
+                println!("Already in the registry: {}.", names.join(", "));
+            } else {
+                println!("Added {}.", report.versions_added.join(", "));
+            }
+        }
+        RegistryCmd::Ghcr {
+            cmd: Some(GhcrCmd::Owners),
+        } => {
+            let owners = app.ghcr_owners().await?;
+            if ctx.output == Output::Json {
+                return print_json(&owners);
+            }
+            if owners.is_empty() {
+                println!(
+                    "No added GHCR owners. Add one with `ikit registry ghcr add-owner <owner>`."
+                );
+            }
+            for o in &owners {
+                println!("{o}");
+            }
+        }
+        RegistryCmd::Ghcr {
+            cmd: Some(GhcrCmd::AddOwner { owner }),
+        } => {
+            let (owner, added) = app.ghcr_add_owner(&owner).await?;
+            if ctx.output == Output::Json {
+                return print_json(&serde_json::json!({ "owner": owner, "added": added }));
+            }
+            if added {
+                println!("`ikit registry ghcr` now lists {owner}'s packages too.");
+            } else {
+                println!("{owner} is already listed.");
+            }
+        }
+        RegistryCmd::Ghcr {
+            cmd: Some(GhcrCmd::RmOwner { owner }),
+        } => {
+            let owner = app.ghcr_remove_owner(&owner).await?;
+            if ctx.output == Output::Table {
+                println!(
+                    "Stopped listing {owner}'s packages (still shown if a registry image or the login is theirs)."
+                );
+            }
+        }
+        RegistryCmd::Ghcr { cmd: None } => {
+            let report = app.ghcr_packages().await?;
+            if ctx.output == Output::Json {
+                return print_json(&report);
+            }
+            for p in &report.problems {
+                eprintln!("warning: {p}");
+            }
+            if report.packages.is_empty() {
+                if report.problems.is_empty() {
+                    println!(
+                        "No GHCR packages. Log in with `ikit registry login ghcr.io` to see yours."
+                    );
+                }
+                return Ok(());
+            }
+            let mut t = table(&["IMAGE", "VISIBILITY", "UPDATED", "SERVICE"]);
+            for p in &report.packages {
+                t.add_row(vec![
+                    p.image.clone(),
+                    p.visibility.clone(),
+                    p.updated_at
+                        .as_deref()
+                        .unwrap_or("")
+                        .chars()
+                        .take(10)
+                        .collect(),
+                    p.service.clone().unwrap_or_else(|| "-".into()),
+                ]);
+            }
+            println!("{t}");
+            println!("Add one with `ikit registry tags <image>`, then `ikit registry add`.");
+        }
         RegistryCmd::Logout { host } => {
             app.registry_logout(&host).await?;
             if ctx.output == Output::Table {
@@ -737,19 +1247,111 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 std::process::exit(2);
             }
         }
-        RegistryCmd::Usage { name } => {
+        RegistryCmd::EnvHistory {
+            name,
+            var,
+            image_only,
+            limit,
+        } => {
             app.registry_show(&name).await?;
-            let usage = app.registry_usage(&name).await?;
+            let rows = app
+                .env_history(&ikit_core::env_history::EnvHistoryQuery {
+                    registry: Some(&name),
+                    image_only,
+                    name: var.as_deref(),
+                    limit,
+                    ..Default::default()
+                })
+                .await?;
+            if ctx.output == Output::Json {
+                return print_json(&rows);
+            }
+            if rows.is_empty() {
+                println!("No env changes recorded for {name}.");
+                return Ok(());
+            }
+            let mut t = table(&["ID", "When", "Who", "Where", "Var", "Change"]);
+            for r in &rows {
+                let place = match (&r.workload, &r.service) {
+                    (Some(w), Some(s)) => format!("{w}/{s}"),
+                    _ => format!("image {}", r.version),
+                };
+                t.add_row(vec![
+                    r.id.to_string(),
+                    r.at.format("%Y-%m-%d %H:%M").to_string(),
+                    r.actor.clone(),
+                    place,
+                    r.name.clone(),
+                    super::service::describe_change(r),
+                ]);
+            }
+            println!("{t}");
+        }
+        RegistryCmd::EnvCompare { name, differences } => {
+            let mut c = app.env_compare(&name).await?;
+            if differences {
+                c.rows.retain(|r| r.differs);
+            }
+            if ctx.output == Output::Json {
+                return print_json(&c);
+            }
+            if c.columns.is_empty() {
+                println!("No environment runs {name}.");
+                return Ok(());
+            }
+            let heads: Vec<String> = std::iter::once("Var".to_owned())
+                .chain(c.columns.iter().map(|col| {
+                    format!(
+                        "{} ({})\n{} {}",
+                        col.env, col.workload, col.service, col.version
+                    )
+                }))
+                .chain(std::iter::once(String::new()))
+                .collect();
+            let refs: Vec<&str> = heads.iter().map(String::as_str).collect();
+            let mut t = table(&refs);
+            for r in &c.rows {
+                let mut row = vec![r.name.clone()];
+                row.extend(r.cells.iter().map(|cell| match (cell.source, &cell.value) {
+                    ("set", Some(v)) => v.clone(),
+                    ("default", Some(v)) => format!("{v} (default)"),
+                    ("from", Some(v)) => format!("from {v}"),
+                    ("secret-set", _) => "set (secret)".to_owned(),
+                    ("generated", _) => "generated at deploy".to_owned(),
+                    ("undeclared", _) => "not declared".to_owned(),
+                    _ => "—".to_owned(),
+                }));
+                row.push(if r.differs {
+                    "differs".into()
+                } else {
+                    String::new()
+                });
+                t.add_row(row);
+            }
+            println!("{t}");
+        }
+        RegistryCmd::Usage { name } => {
+            let usage = match &name {
+                Some(name) => {
+                    app.registry_show(name).await?;
+                    app.registry_usage(name).await?
+                }
+                None => app.registry_usage_all().await?,
+            };
             if ctx.output == Output::Json {
                 return print_json(&usage);
             }
             if usage.is_empty() {
-                println!("No workload uses {name}.");
+                match &name {
+                    Some(name) => println!("No workload uses {name}."),
+                    None => println!("No workload uses a registry service."),
+                }
                 return Ok(());
             }
-            let mut t = table(&["WORKLOAD", "SERVICE", "VERSION"]);
+            let mut t = table(&["REGISTRY", "WORKLOAD", "SERVICE", "VERSION"]);
             for u in &usage {
                 t.add_row(vec![
+                    u.registry.clone(),
                     u.workload.clone(),
                     u.service.clone(),
                     u.version.to_string(),
@@ -774,6 +1376,24 @@ fn warn_moving_tag(image: &str) {
     }
 }
 
+/// One service's wiring, for people: what ikit sets and what is still asked.
+fn wire_text(r: &ikit_app::WireReport) -> String {
+    let mut out = format!("{}:", r.service);
+    if r.set.is_empty() {
+        out.push_str(" nothing ikit can set");
+    }
+    for w in &r.set {
+        out.push_str(&format!("\n  ikit sets {}: {}", w.name, w.how));
+    }
+    if !r.asked.is_empty() {
+        out.push_str(&format!("\n  still asked: {}", r.asked.join(", ")));
+    }
+    for h in &r.hints {
+        out.push_str(&format!("\n  hint: {h}"));
+    }
+    out
+}
+
 fn render_entry(ctx: &Ctx, e: &RegistryEntry) -> anyhow::Result<()> {
     if ctx.output == Output::Json {
         return print_json(e);
@@ -786,6 +1406,7 @@ fn render_entry(ctx: &Ctx, e: &RegistryEntry) -> anyhow::Result<()> {
         ("description", &s.description),
         ("owner", &s.owner),
         ("homepage", &s.homepage),
+        ("icon", &s.icon),
     ] {
         if let Some(v) = v {
             t.add_row(vec![k.to_owned(), v.clone()]);
@@ -853,10 +1474,9 @@ fn render_entry(ctx: &Ctx, e: &RegistryEntry) -> anyhow::Result<()> {
                 .spec
                 .needs
                 .iter()
-                .map(|n| match (&n.uses, n.api) {
-                    (Some(u), _) => format!("{} = {u}", n.name),
-                    (None, Some(api)) => format!("{} ({api})", n.name),
-                    (None, None) => n.name.clone(),
+                .map(|n| match &n.uses {
+                    Some(u) => format!("{} = {u}", n.name),
+                    None => format!("{} ({})", n.name, n.apis_label()),
                 })
                 .collect();
             row.insert(5, needs.join("\n"));
@@ -916,6 +1536,14 @@ fn parse_port(s: &str) -> Result<Port, String> {
         container,
         name,
         protocol,
+        public: false,
+    })
+}
+
+fn parse_public_port(s: &str) -> Result<Port, String> {
+    Ok(Port {
+        public: true,
+        ..parse_port(s)?
     })
 }
 
@@ -928,6 +1556,7 @@ fn parse_need(s: &str) -> Result<Need, String> {
             name: name.to_owned(),
             kind: None,
             api: None,
+            apis: Vec::new(),
             uses: Some(uses.to_owned()),
             options: NeedOptions::default(),
         };
@@ -936,11 +1565,13 @@ fn parse_need(s: &str) -> Result<Need, String> {
     }
     let mut parts = s.splitn(3, ':');
     let name = parts.next().unwrap_or_default();
-    let api: ResourceApi = parts
+    let apis = parts
         .next()
-        .ok_or("expected NAME:API[:OPTIONS] or NAME=SERVICE.RESOURCE")?
-        .parse()
-        .map_err(|e: ikit_core::UnknownVariant| e.to_string())?;
+        .ok_or("expected NAME:API[|API...][:OPTIONS] or NAME=SERVICE.RESOURCE")?
+        .split('|')
+        .map(|a| a.parse::<ResourceApi>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     let mut options = NeedOptions::default();
     for opt in parts
         .next()
@@ -970,13 +1601,7 @@ fn parse_need(s: &str) -> Result<Need, String> {
             }
         }
     }
-    let need = Need {
-        name: name.to_owned(),
-        kind: None,
-        api: Some(api),
-        uses: None,
-        options,
-    };
+    let need = Need::own(name, apis, options);
     need.validate()?;
     Ok(need)
 }
@@ -1001,11 +1626,16 @@ mod tests {
         assert_eq!(n.options.dead_letter.unwrap().max_receive, 10);
         let n = parse_need("assets:s3:versioning").unwrap();
         assert!(n.options.versioning);
+        let n = parse_need("jobs:sqs|amqp:dead_letter=3").unwrap();
+        assert_eq!(n.apis, [ResourceApi::Sqs, ResourceApi::Amqp]);
+        assert_eq!(n.api, None);
         let n = parse_need("jobs=simulation-service.jobs").unwrap();
         assert_eq!(n.uses.as_deref(), Some("simulation-service.jobs"));
         for bad in [
             "jobs",
             "jobs:kafka",
+            "jobs:sqs|s3",
+            "jobs:sqs|kafka",
             "assets:s3:dead_letter=3",
             "jobs:sqs:retention=x",
             "jobs=nodot",

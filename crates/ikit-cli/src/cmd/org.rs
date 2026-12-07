@@ -9,17 +9,38 @@ use crate::output::{Output, print_json, table};
 
 #[derive(Debug, Subcommand)]
 pub enum OrgCmd {
-    /// Create an org with its own state database, seeded registry and config.
+    /// Create an org with its own state database, an empty registry and config.
     Create {
         name: String,
         #[arg(long)]
         display_name: Option<String>,
-        /// Workload name prefix (default: wl-<name>, giving wl-<name>-<env>-<nnn>).
+        /// Workload name prefix (default: wl-<name>, giving <env>-wl-<name>-<nnnnn>).
         #[arg(long)]
         prefix: Option<String>,
         /// Environments, comma-separated (default: dev,qa,stg,prod).
         #[arg(long, value_delimiter = ',')]
         envs: Option<Vec<String>>,
+        /// The org's color, #rrggbb: the console's accent while it shows this org.
+        #[arg(long, value_name = "#RRGGBB")]
+        color: Option<String>,
+        /// The org's logo, an https:// image URL, shown by the console.
+        #[arg(long, value_name = "URL")]
+        logo: Option<String>,
+    },
+    /// Change an org's display name, color or logo (default: the active org).
+    ///
+    /// e.g. `ikit org set --color '#22c55e'`, `ikit org set globex --color ""` (clears it).
+    Set {
+        name: Option<String>,
+        /// Pass "" to clear.
+        #[arg(long)]
+        display_name: Option<String>,
+        /// #rrggbb, the console's accent for this org; pass "" to clear.
+        #[arg(long, value_name = "#RRGGBB")]
+        color: Option<String>,
+        /// https:// image URL shown by the console; pass "" to clear.
+        #[arg(long, value_name = "URL")]
+        logo: Option<String>,
     },
     /// List orgs; * marks the active one.
     #[command(alias = "ls")]
@@ -31,12 +52,20 @@ pub enum OrgCmd {
     /// Add an environment to the active org, so workloads can be created in it.
     AddEnv { name: String },
     /// Delete an org's folder (database, registry, targets, profiles) and its keychain
-    /// entries. Refused while it has workloads.
+    /// entries. Refused while it has workloads, unless --destroy takes them down first.
     #[command(alias = "remove")]
     Rm {
         name: String,
         #[arg(long, short)]
         yes: bool,
+        /// First take every workload down: destroy its containers and volumes (all data),
+        /// then remove it with the buckets, queues and IAM users ikit created for it.
+        #[arg(long)]
+        destroy: bool,
+        /// With --destroy: delete the files in those buckets first (permanently), so
+        /// buckets that still hold files don't stop it.
+        #[arg(long, requires = "destroy")]
+        empty_buckets: bool,
     },
     /// Keep the org's state in object storage, so a team shares one copy.
     #[command(subcommand)]
@@ -103,8 +132,10 @@ pub enum OrgCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum SecretsCmd {
-    /// Move the org's secrets from the keychain into secrets/org.age, readable by this
-    /// machine's key and any --recipient. Keychain copies stay until `forget-keychain`.
+    /// Start the org's encrypted secrets file, secrets/org.age, readable by this machine's key
+    /// (created if needed) and any --recipient, moving in what older versions kept in the
+    /// keychain (deleted from it once read back). Any command that changes an org does this
+    /// too; run it first to add --recipients such as a recovery key.
     Init {
         /// Another public key that can read the secrets, e.g. a recovery key (repeatable).
         #[arg(long = "recipient", value_name = "KEY")]
@@ -154,10 +185,36 @@ pub enum SecretsCmd {
         #[arg(long, default_value_t = 2)]
         min_people: usize,
     },
-    /// Delete the keychain copies of secrets the encrypted file now holds.
+    /// Delete keychain copies, left by older versions, of secrets the encrypted file holds.
     ForgetKeychain {
         #[arg(long, short)]
         yes: bool,
+    },
+    /// Keep the secrets of an ikit-console draft (Create a workload, saved partway) in the
+    /// env's secrets file, as `org/<org>/draft/<env>/<id>`. They come as a JSON object in
+    /// IKIT_DRAFT_SECRETS, never as arguments; an empty one forgets them.
+    #[command(hide = true)]
+    DraftPut {
+        #[arg(long)]
+        env: String,
+        #[arg(long)]
+        id: String,
+    },
+    /// Print a console draft's secrets as a JSON object (`{}` when there are none).
+    #[command(hide = true)]
+    DraftGet {
+        #[arg(long)]
+        env: String,
+        #[arg(long)]
+        id: String,
+    },
+    /// Forget a console draft's secrets.
+    #[command(hide = true)]
+    DraftRm {
+        #[arg(long)]
+        env: String,
+        #[arg(long)]
+        id: String,
     },
 }
 
@@ -207,6 +264,8 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
             display_name,
             prefix,
             envs,
+            color,
+            logo,
         } => {
             let org = ikit_app::org_create(
                 &ctx.paths,
@@ -215,7 +274,19 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
                     display_name,
                     prefix,
                     envs,
+                    color,
+                    logo,
                 },
+            )
+            .await?;
+            // A new org keeps its secrets in its encrypted file from the start. It has nothing
+            // in the keychain, so the file starts empty without looking there.
+            ikit_app::org_secrets_migrate(
+                &ctx.paths,
+                &org.name,
+                &ctx.identity,
+                std::sync::Arc::new(ikit_app::MemorySecretStore::default()),
+                vec![],
             )
             .await?;
             if ctx.output == Output::Json {
@@ -227,7 +298,10 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
             } else {
                 format!("Switch to it with `ikit org use {}`.", org.name)
             };
-            println!("{next} Workloads will be named {}-<env>-<nnn>.", org.prefix);
+            println!(
+                "{next} Workloads will be named <env>-{}-<nnnnn>.",
+                org.prefix
+            );
         }
         OrgCmd::List => {
             let orgs = ikit_app::org_list(&ctx.paths).await?;
@@ -238,18 +312,40 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
                 println!("No orgs yet. Create one with `ikit org create <name>`.");
                 return Ok(());
             }
-            let mut t = table(&["", "ORG", "NAME", "PREFIX", "ENVS", "WORKLOADS"]);
+            let mut t = table(&["", "ORG", "NAME", "COLOR", "PREFIX", "ENVS", "WORKLOADS"]);
             for o in &orgs {
                 t.add_row(vec![
                     if o.active { "*" } else { "" }.to_owned(),
                     o.name.clone(),
                     o.display_name.clone().unwrap_or_default(),
+                    o.color.clone().unwrap_or_default(),
                     o.prefix.clone(),
                     o.envs.join(", "),
                     o.workloads.to_string(),
                 ]);
             }
             println!("{t}");
+        }
+        OrgCmd::Set {
+            name,
+            display_name,
+            color,
+            logo,
+        } => {
+            let name = match name {
+                Some(n) => n,
+                None => ikit_app::resolve_org(&ctx.paths, ctx.org.as_deref())?,
+            };
+            let changes = ikit_app::OrgChanges {
+                display_name: display_name.map(|d| Some(d).filter(|d| !d.is_empty())),
+                color: color.map(|c| Some(c).filter(|c| !c.is_empty())),
+                logo: logo.map(|l| Some(l).filter(|l| !l.is_empty())),
+            };
+            let org = ikit_app::org_set(&ctx.paths, &name, changes).await?;
+            if ctx.output == Output::Json {
+                return print_json(&org);
+            }
+            render(&org);
         }
         OrgCmd::Show { name } => {
             let name = match name {
@@ -268,11 +364,63 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
                 println!("Now using org `{name}`.");
             }
         }
-        OrgCmd::Rm { name, yes } => {
-            let question = format!(
-                "Delete org `{name}`: its state database, registry, targets, profiles and keychain entries?"
+        OrgCmd::Rm {
+            name,
+            yes,
+            destroy,
+            empty_buckets,
+        } => {
+            let mut question = format!(
+                "Delete org `{name}`: its state database, registry, targets, profiles and secrets?"
             );
+            let app = if destroy {
+                // Taking workloads down changes state other machines share; that needs the
+                // remote lock and a push, which deleting the org's folder would then lose.
+                if let Some(spec) = ikit_app::remote_spec(&ctx.paths, &name)? {
+                    anyhow::bail!(
+                        "org `{name}` keeps its state at {}: take its workloads down with \
+                         `ikit --org {name} destroy` and `ikit --org {name} wl rm`, then make it \
+                         local-only with `ikit --org {name} org remote rm` and delete it",
+                        spec.describe()
+                    );
+                }
+                let app = ikit_app::App::open(&ctx.paths, &name, ctx.secrets(&name)?)
+                    .await?
+                    .with_actor(super::deploy::actor());
+                let wls: Vec<String> = app
+                    .workload_list(None)
+                    .await?
+                    .into_iter()
+                    .map(|w| w.name)
+                    .collect();
+                if !wls.is_empty() {
+                    let files = if empty_buckets {
+                        " (with every file in them)"
+                    } else {
+                        ""
+                    };
+                    question = format!(
+                        "Take down {}: destroy their containers and volumes (all data) and delete the buckets{files}, queues and IAM users ikit created for them; then delete org `{name}`: its state database, registry, targets, profiles and secrets?",
+                        wls.join(", ")
+                    );
+                }
+                Some(app)
+            } else {
+                None
+            };
             if ctx.confirm(&question, yes)? {
+                if let Some(app) = app {
+                    let policy = if empty_buckets {
+                        ikit_app::ResourcePolicy::DeleteEmptyingBuckets
+                    } else {
+                        ikit_app::ResourcePolicy::Delete
+                    };
+                    for wl in app.workloads_take_down(policy).await? {
+                        if ctx.output == Output::Table {
+                            println!("Took down {wl}.");
+                        }
+                    }
+                }
                 ikit_app::org_remove(&ctx.paths, &name, &KeyringStore).await?;
                 if ctx.output == Output::Table {
                     println!("Deleted org `{name}`.");
@@ -424,6 +572,16 @@ async fn remote(ctx: &Ctx, cmd: RemoteCmd) -> anyhow::Result<()> {
             aws_profile,
             region,
         } => {
+            // Start the secrets file before the first push, so it goes up with the state.
+            // There's no remote yet, so no other machine can be doing the same.
+            let migrated = ikit_app::org_secrets_migrate(
+                &ctx.paths,
+                &org,
+                &ctx.identity,
+                std::sync::Arc::new(KeyringStore),
+                vec![],
+            )
+            .await?;
             let app = ctx.app().await?;
             let overrides = RemoteOverrides {
                 aws_profile,
@@ -435,7 +593,7 @@ async fn remote(ctx: &Ctx, cmd: RemoteCmd) -> anyhow::Result<()> {
             if ctx.output == Output::Json {
                 return print_json(&head);
             }
-            if let Some(report) = moved {
+            if let Some(report) = migrated.or(moved) {
                 println!(
                     "Moved {} secret(s) from the keychain into {}, readable by your key.",
                     report.moved.len(),
@@ -513,7 +671,20 @@ async fn secrets(ctx: &Ctx, cmd: SecretsCmd) -> anyhow::Result<()> {
                 .iter()
                 .map(|k| ikit_app::SecretsRecipient::parse(k))
                 .collect::<Result<Vec<_>, _>>()?;
-            let report = ctx.app().await?.secrets_init(&ctx.identity, extra).await?;
+            let Some(report) = ikit_app::org_secrets_migrate(
+                &ctx.paths,
+                &org,
+                &ctx.identity,
+                std::sync::Arc::new(KeyringStore),
+                extra,
+            )
+            .await?
+            else {
+                anyhow::bail!(
+                    "org `{org}` already keeps its secrets in an encrypted file; add readers with \
+                     `ikit org secrets grant`"
+                );
+            };
             if ctx.output == Output::Json {
                 return print_json(&report);
             }
@@ -529,10 +700,6 @@ async fn secrets(ctx: &Ctx, cmd: SecretsCmd) -> anyhow::Result<()> {
                     report.missing.join(", ")
                 ));
             }
-            println!(
-                "Keychain copies are kept; remove them with `ikit org secrets forget-keychain` once \
-                 a second machine has read the file."
-            );
         }
         SecretsCmd::List => {
             let info = ikit_app::secrets_info(&ctx.paths, &org, &ctx.identity)?;
@@ -541,8 +708,9 @@ async fn secrets(ctx: &Ctx, cmd: SecretsCmd) -> anyhow::Result<()> {
             }
             if info.store == "keychain" {
                 println!(
-                    "Org `{org}` keeps its secrets in this machine's keychain (not shared). Move \
-                     them into an encrypted file with `ikit org secrets init`."
+                    "Org `{org}` still has its secrets in this machine's keychain, from an older \
+                     ikit. Move them into its encrypted file with `ikit org secrets init` (any \
+                     command that changes the org does it too)."
                 );
                 return Ok(());
             }
@@ -651,6 +819,39 @@ async fn secrets(ctx: &Ctx, cmd: SecretsCmd) -> anyhow::Result<()> {
                 std::process::exit(1);
             }
         }
+        SecretsCmd::DraftPut { env, id } => {
+            let key = draft_key(&org, &env, &id)?;
+            let text = std::env::var("IKIT_DRAFT_SECRETS").unwrap_or_default();
+            let values: std::collections::BTreeMap<String, String> = if text.trim().is_empty() {
+                Default::default()
+            } else {
+                serde_json::from_str(&text).map_err(|e| {
+                    anyhow::anyhow!("IKIT_DRAFT_SECRETS is not a JSON object of strings: {e}")
+                })?
+            };
+            let store = ctx.secrets(&org)?;
+            if values.is_empty() {
+                store.delete(&key)?;
+            } else {
+                store.set(&key, &serde_json::to_string(&values)?)?;
+            }
+            if ctx.output == Output::Json {
+                return print_json(&serde_json::json!({ "saved": values.len() }));
+            }
+            println!("Kept {} draft secret(s) for {env}.", values.len());
+        }
+        SecretsCmd::DraftGet { env, id } => {
+            let key = draft_key(&org, &env, &id)?;
+            let values: serde_json::Value = match ctx.secrets(&org)?.get(&key)? {
+                Some(text) => serde_json::from_str(&text)?,
+                None => serde_json::json!({}),
+            };
+            print_json(&values)?;
+        }
+        SecretsCmd::DraftRm { env, id } => {
+            let key = draft_key(&org, &env, &id)?;
+            ctx.secrets(&org)?.delete(&key)?;
+        }
         SecretsCmd::ForgetKeychain { yes } => {
             let question = format!(
                 "Delete this machine's keychain copies of org `{org}`'s secrets? The encrypted file keeps them."
@@ -670,6 +871,17 @@ async fn secrets(ctx: &Ctx, cmd: SecretsCmd) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Where a console draft's secrets are kept (see [`SecretsCmd::DraftPut`]).
+fn draft_key(org: &str, env: &str, id: &str) -> anyhow::Result<String> {
+    if !ikit_core::is_slug(env) {
+        anyhow::bail!("`{env}` is not an environment name");
+    }
+    if !(8..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        anyhow::bail!("a draft id is 8 to 64 hex digits");
+    }
+    Ok(format!("org/{org}/draft/{env}/{id}"))
 }
 
 /// "org `x`'s secrets" or "org `x`'s prod secrets".
@@ -724,7 +936,7 @@ fn render_status(s: &RemoteStatus, secrets_file: bool) {
         if secrets_file {
             "encrypted file, shared (see `ikit org secrets list`)".to_owned()
         } else {
-            "this machine's keychain, not shared (`ikit org secrets init` to share)".to_owned()
+            "still in this machine's keychain, from an older ikit (`ikit org secrets init` moves them)".to_owned()
         },
     ]);
     println!("{t}");
@@ -738,6 +950,12 @@ fn render(o: &OrgSummary) {
     ]);
     if let Some(d) = &o.display_name {
         t.add_row(vec!["name".to_owned(), d.clone()]);
+    }
+    if let Some(c) = &o.color {
+        t.add_row(vec!["color".to_owned(), c.clone()]);
+    }
+    if let Some(l) = &o.logo {
+        t.add_row(vec!["logo".to_owned(), l.clone()]);
     }
     t.add_row(vec!["prefix".to_owned(), o.prefix.clone()]);
     t.add_row(vec!["envs".to_owned(), o.envs.join(", ")]);

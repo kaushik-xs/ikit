@@ -18,7 +18,8 @@ use crate::{Ctx, warn};
 
 #[derive(Debug, Args)]
 pub struct UpArgs {
-    /// A recipe file, or a folder with a recipe.yaml (default: the last one used in the org).
+    /// A recipe file, a folder with a recipe.yaml, or the name of a stack saved in the org
+    /// (`ikit stack list`) (default: the last one used in the org).
     recipe: Option<PathBuf>,
     /// Env to bring up (default: the org's only one, else asked).
     #[arg(long)]
@@ -41,6 +42,17 @@ pub struct UpArgs {
     yes: bool,
 }
 
+/// `path`, or the org's saved stack of that name when no such file or folder is here.
+fn org_stack(app: &ikit_app::App, path: PathBuf) -> PathBuf {
+    if path.exists() {
+        return path;
+    }
+    match path.to_str().map(|n| app.stack_dir(n)) {
+        Some(Ok(dir)) if dir.join("recipe.yaml").is_file() => dir,
+        _ => path,
+    }
+}
+
 fn parse_pair(s: &str) -> Result<(String, String), String> {
     match s.split_once('=') {
         Some((k, v)) if !k.is_empty() => Ok((k.to_owned(), v.to_owned())),
@@ -56,6 +68,7 @@ pub async fn run(ctx: &Ctx, args: UpArgs) -> anyhow::Result<()> {
         Some(p) => p,
         None => bail!("which recipe? e.g. `ikit up deploy/regere` (ikit remembers it)"),
     };
+    let path = org_stack(&app, path);
     let (file, recipe) = load_recipe(&path)?;
     a.shared.recipe = Some(file.clone());
     if args.tls.is_some() {
@@ -145,7 +158,7 @@ pub async fn run(ctx: &Ctx, args: UpArgs) -> anyhow::Result<()> {
     // Containers of a running env are only replaced after a look at which.
     let mut replaces = Vec::new();
     for wl in &made.workloads {
-        let p = app.deploy_plan(wl).await?;
+        let p = app.deploy_plan_for_apply(wl).await?;
         if replaces_running(&p) {
             replaces.push(p);
         }
@@ -160,7 +173,7 @@ pub async fn run(ctx: &Ctx, args: UpArgs) -> anyhow::Result<()> {
     }
     let mut applied = Vec::new();
     for wl in &made.workloads {
-        let p = app.deploy_plan(wl).await?;
+        let p = app.deploy_plan_for_apply(wl).await?;
         if let Some(b) = p.blockers.first() {
             bail!("{wl} cannot be deployed: {b}");
         }
@@ -340,6 +353,9 @@ async fn ask(app: &App, q: &UpQuestion) -> anyhow::Result<String> {
             let mut t = Text::new(&prompt);
             if let Some(s) = &q.suggestion {
                 t = t.with_default(s);
+            }
+            if let Some(e) = &q.example {
+                t = t.with_placeholder(e);
             }
             t.prompt()?
         }

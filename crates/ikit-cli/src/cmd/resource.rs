@@ -17,9 +17,16 @@ pub enum ResourceCmd {
     },
     /// Show one resource: <service>.<resource>.
     Show { resource: String },
-    /// Create a resource on this backend instead of the one bound to the workload's env.
-    /// Only before it exists.
-    Bind { resource: String, backend: String },
+    /// Put a resource on this backend instead of the one bound to the workload's env; the
+    /// backend must speak one of the APIs the service's need lists. Before it exists it just
+    /// moves. Once it exists it is replaced: the next `ikit apply` creates a new one there and
+    /// leaves the old one (nothing is copied) for `ikit res rm <resource> --replaced`.
+    Bind {
+        resource: String,
+        backend: String,
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Use an existing bucket or queue for the resource instead of creating one. ikit never
     /// deletes adopted resources, only forgets them.
     Adopt {
@@ -35,6 +42,9 @@ pub enum ResourceCmd {
         /// Forget it but leave it at the backend.
         #[arg(long)]
         keep: bool,
+        /// Remove the ones it replaced when it was put on another backend, not it.
+        #[arg(long)]
+        replaced: bool,
         #[arg(long, short)]
         yes: bool,
     },
@@ -210,16 +220,55 @@ pub async fn run(ctx: &Ctx, cmd: ResourceCmd) -> anyhow::Result<()> {
             }
             println!("{t}");
         }
-        ResourceCmd::Bind { resource, backend } => {
+        ResourceCmd::Bind {
+            resource,
+            backend,
+            yes,
+        } => {
             let wl = workload()?;
+            let before = app.resource_show(&wl, &resource).await?.resource;
+            let exists = before.status == ikit_core::ResourceStatus::Ready;
+            if exists
+                && before.backend.as_deref() != Some(backend.as_str())
+                && !ctx.confirm(
+                    &format!(
+                        "{resource} exists as {} on {}. Replace it with a new one on {backend}? \
+                         The next apply creates it and restarts the services using it; the old one \
+                         is kept, and nothing in it is copied.",
+                        before.external_id,
+                        before.backend.as_deref().unwrap_or("its backend"),
+                    ),
+                    yes,
+                )?
+            {
+                return Ok(());
+            }
             let r = app.resource_bind(&wl, &resource, &backend).await?;
             if ctx.output == Output::Json {
                 return print_json(&r);
             }
-            println!(
-                "{} will be created on {backend} by the next `ikit apply`.",
-                r.address()
-            );
+            if r.status == ikit_core::ResourceStatus::Ready {
+                println!(
+                    "{} is {} on {backend} again; the next `ikit apply` points its services back at it.",
+                    r.address(),
+                    r.external_id
+                );
+            } else if exists {
+                println!(
+                    "{} will be created on {backend} ({}) by the next `ikit apply`. {} stays on {}: \
+                     drain or copy it, then `ikit res rm {resource} --replaced`.",
+                    r.address(),
+                    r.api,
+                    before.external_id,
+                    before.backend.as_deref().unwrap_or("its backend")
+                );
+            } else {
+                println!(
+                    "{} will be created on {backend} ({}) by the next `ikit apply`.",
+                    r.address(),
+                    r.api
+                );
+            }
         }
         ResourceCmd::Adopt { resource, id } => {
             let wl = workload()?;
@@ -237,6 +286,61 @@ pub async fn run(ctx: &Ctx, cmd: ResourceCmd) -> anyhow::Result<()> {
         ResourceCmd::Rm {
             resource,
             keep,
+            replaced: true,
+            yes,
+        } => {
+            let wl = workload()?;
+            let (service, name) = ikit_app::parse_address(&resource)?;
+            let old: Vec<ResourceInfo> = app
+                .resources_list(Some(&wl))
+                .await?
+                .into_iter()
+                .filter(|r| {
+                    !r.resource.is_current()
+                        && r.resource.service == service
+                        && r.resource.name == name
+                })
+                .collect();
+            if old.is_empty() {
+                anyhow::bail!("{resource} hasn't replaced anything in {wl}");
+            }
+            let list: Vec<String> = old
+                .iter()
+                .map(|r| format!("{} on {}", r.resource.external_id, backend_label(r)))
+                .collect();
+            let deletes = !keep
+                && old.iter().any(|r| {
+                    r.resource.origin == ikit_core::ResourceOrigin::Created
+                        && r.resource.status == ikit_core::ResourceStatus::Ready
+                });
+            let question = if deletes {
+                format!(
+                    "Delete what {resource} replaced ({})? Their data is lost; adopted ones are only forgotten.",
+                    list.join(", ")
+                )
+            } else {
+                format!(
+                    "Forget what {resource} replaced ({})? They stay at their backends.",
+                    list.join(", ")
+                )
+            };
+            if ctx.confirm(&question, yes)? {
+                let deleted = app.resource_remove(&wl, &resource, keep, true).await?;
+                if ctx.output == Output::Json {
+                    return print_json(
+                        &serde_json::json!({ "resource": resource, "replaced": list, "deleted": deleted }),
+                    );
+                }
+                println!(
+                    "Removed {} replaced by {resource}; {deleted} deleted at their backend.",
+                    old.len()
+                );
+            }
+        }
+        ResourceCmd::Rm {
+            resource,
+            keep,
+            replaced: false,
             yes,
         } => {
             let wl = workload()?;
@@ -255,7 +359,7 @@ pub async fn run(ctx: &Ctx, cmd: ResourceCmd) -> anyhow::Result<()> {
                 )
             };
             if ctx.confirm(&question, yes)? {
-                let deleted = app.resource_remove(&wl, &resource, keep).await?;
+                let deleted = app.resource_remove(&wl, &resource, keep, false).await? > 0;
                 if ctx.output == Output::Json {
                     return print_json(
                         &serde_json::json!({ "resource": resource, "deleted": deleted }),
@@ -380,7 +484,9 @@ fn status_label(r: &ResourceInfo) -> String {
     if r.resource.origin == ikit_core::ResourceOrigin::Adopted {
         s.push_str(", adopted");
     }
-    if r.resource.orphaned {
+    if !r.resource.is_current() {
+        s.push_str(", replaced");
+    } else if r.resource.orphaned {
         s.push_str(", orphaned");
     }
     s

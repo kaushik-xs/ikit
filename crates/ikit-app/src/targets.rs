@@ -149,6 +149,20 @@ impl App {
                 self.probe_k8s(&base).await
             }
         });
+        // A fresh VM has no Docker yet: say how ikit installs it.
+        if matches!(target.connection, Connection::Ssh { .. }) {
+            for c in checks.iter_mut().filter(|c| {
+                !c.ok
+                    && c.name.starts_with("docker")
+                    && (c.detail.contains("not found")
+                        || c.detail.contains("is not a docker command"))
+            }) {
+                c.detail = format!(
+                    "{}; install it with `ikit target prepare {name} --roles docker`",
+                    c.detail.trim_end()
+                );
+            }
+        }
         if checks.iter().all(|c| c.ok)
             && let Some(check) = self.edge_check(&target).await
         {
@@ -529,6 +543,35 @@ mod tests {
             "{}",
             calls[1]
         );
+    }
+
+    #[tokio::test]
+    async fn a_vm_without_docker_is_told_how_to_get_it() {
+        let (_dir, app, _) = app().await;
+        let missing = "bash: line 1: docker: command not found";
+        let exec = FakeExec::new(vec![ok(""), fail(missing), fail(missing)]);
+        let app = app.with_exec(exec);
+        let conn = Connection::Ssh {
+            host: "10.0.0.5".into(),
+            user: None,
+            port: None,
+            identity_file: None,
+            zerotier: None,
+        };
+        app.target_attach("fresh", conn).await.unwrap();
+
+        let target = app.target_test("fresh").await.unwrap();
+        assert_eq!(target.status, TargetStatus::Failed);
+        for c in target
+            .last_checks
+            .iter()
+            .filter(|c| c.name.starts_with("docker"))
+        {
+            assert_eq!(
+                c.detail,
+                format!("{missing}; install it with `ikit target prepare fresh --roles docker`")
+            );
+        }
     }
 
     #[tokio::test]

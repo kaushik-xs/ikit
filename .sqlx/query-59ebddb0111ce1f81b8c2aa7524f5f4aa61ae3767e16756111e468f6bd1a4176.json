@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM ghcr_owners WHERE owner = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "59ebddb0111ce1f81b8c2aa7524f5f4aa61ae3767e16756111e468f6bd1a4176"
+}

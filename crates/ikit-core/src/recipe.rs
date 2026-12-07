@@ -23,24 +23,27 @@ pub struct Recipe {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// The workload it was saved from (`ikit wl save-stack`), to save it again from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_from: Option<String>,
     /// A `registry.yaml` to merge into the org's registry, relative to the recipe.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<String>,
     /// Library scripts to add, relative to the recipe.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<String>,
     /// Private image registries the targets must be able to pull from.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub logins: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<Ask>,
     /// Key pairs ikit makes once per env and keeps.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generate: Vec<Generated>,
     /// In deploy order.
     pub workloads: Vec<RecipeWorkload>,
     /// Requests made after the deploy to prove it works.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<Check>,
 }
 
@@ -71,18 +74,22 @@ pub struct Ask {
     #[serde(default)]
     pub scope: AskScope,
     /// Used without asking; change it with `--set`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
     /// Domains: the role whose host it points to.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     /// Domains: the word that stands for it in a name, e.g. `ui` in `qa-ui.acme.dev`; used
     /// to suggest the others once one is known.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// Secrets: `service.VAR`s that may already hold it in one of the org's workloads.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reuse: Vec<String>,
+    /// Shown as a hint, never used as the answer: e.g. the value the workload a stack was
+    /// saved from had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,11 +115,11 @@ pub struct RecipeWorkload {
     pub role: String,
     pub groups: BTreeMap<Category, Vec<String>>,
     /// `service -> VAR -> value`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, BTreeMap<String, String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<RecipeHook>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<RecipeRoute>,
 }
 
@@ -122,7 +129,7 @@ pub struct RecipeHook {
     pub name: String,
     pub script: String,
     pub phase: HookPhase,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
 }
 
@@ -132,9 +139,9 @@ pub struct RecipeRoute {
     pub service: String,
     pub host: String,
     /// Passed on to the service, not stripped.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
 }
 
@@ -205,13 +212,24 @@ impl Recipe {
         self.asks.iter().find(|a| a.name == name)
     }
 
+    /// Each service's group and registry name; a pinned entry (`core@1.4.2`) without its version.
     pub fn services(w: &RecipeWorkload) -> impl Iterator<Item = (Category, &str)> {
-        w.groups
-            .iter()
-            .flat_map(|(g, s)| s.iter().map(|s| (*g, s.as_str())))
+        Self::pinned(w).map(|(g, s, _)| (g, s))
+    }
+
+    /// [`Recipe::services`] with each entry's version: `core@1.4.2` (or `core@^1.4`) runs that
+    /// version, so a stack deploys the same versions every time; plain `core` takes the newest.
+    pub fn pinned(w: &RecipeWorkload) -> impl Iterator<Item = (Category, &str, Option<&str>)> {
+        w.groups.iter().flat_map(|(g, s)| {
+            s.iter().map(|s| match s.split_once('@') {
+                Some((name, v)) => (*g, name, Some(v)),
+                None => (*g, s.as_str(), None),
+            })
+        })
     }
 
     /// Services that only `role` runs: what an existing workload of that role is known by.
+    /// Data services (postgres, redis, ...) run in most workloads, so they never tell one apart.
     pub fn distinctive(&self, role: &str) -> BTreeSet<&str> {
         let others: BTreeSet<&str> = self
             .workloads
@@ -222,8 +240,9 @@ impl Recipe {
         self.workloads
             .iter()
             .filter(|w| w.role == role)
-            .flat_map(|w| Self::services(w).map(|(_, s)| s))
-            .filter(|s| !others.contains(s))
+            .flat_map(Self::services)
+            .filter(|(c, s)| *c != Category::Data && !others.contains(s))
+            .map(|(_, s)| s)
             .collect()
     }
 
@@ -259,6 +278,16 @@ impl Recipe {
         for w in &self.workloads {
             if !crate::is_slug(&w.role) || roles.contains(&w.role.as_str()) {
                 return Err(format!("role `{}` is listed twice or not a slug", w.role));
+            }
+            for (_, s, v) in Self::pinned(w) {
+                if let Some(v) = v
+                    && v.parse::<crate::VersionConstraint>().is_err()
+                {
+                    return Err(format!(
+                        "role `{}`: `{s}@{v}`: give a version such as {s}@1.4.2",
+                        w.role
+                    ));
+                }
             }
             // Values may read roles before this one, and none of its own.
             let services: BTreeSet<&str> = Self::services(w).map(|(_, s)| s).collect();
@@ -356,6 +385,44 @@ workloads:
   routes: [{service: web, host: '{{ui}}'}]
 checks: [{name: UI, url: '{{scheme}}://{{ui}}/', expect: [200]}]
 ";
+
+    /// Every predefined stack in the repo's `deploy/` folder parses.
+    #[test]
+    fn repo_stacks_parse() {
+        let deploy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
+        let mut seen = 0;
+        for dir in std::fs::read_dir(&deploy).unwrap().flatten() {
+            let file = dir.path().join("recipe.yaml");
+            if let Ok(yaml) = std::fs::read_to_string(&file) {
+                Recipe::parse(&yaml).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+                seen += 1;
+            }
+        }
+        assert!(seen >= 2, "expected deploy/regere and deploy/regere-app");
+    }
+
+    #[test]
+    fn services_can_be_pinned_to_a_version() {
+        let r = Recipe::parse(&OK.replace("app: [web]", "app: [web@1.4.2]")).unwrap();
+        let app = &r.workloads[1];
+        assert!(Recipe::services(app).any(|(_, s)| s == "web"), "bare name");
+        assert!(Recipe::pinned(app).any(|(_, s, v)| s == "web" && v == Some("1.4.2")));
+        let bad = Recipe::parse(&OK.replace("app: [web]", "app: [web@nope]")).unwrap_err();
+        assert!(bad.contains("web@nope"), "{bad}");
+    }
+
+    /// A one-role stack is not mistaken for any workload that runs postgres.
+    #[test]
+    fn data_services_tell_no_workload_apart() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../deploy/regere-app/recipe.yaml");
+        let r = Recipe::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let known = r.distinctive("app");
+        assert!(known.contains("launchpad") && known.contains("dwigital-shell"));
+        assert!(
+            !known.contains("postgres") && !known.contains("redis") && !known.contains("rabbitmq")
+        );
+    }
 
     #[test]
     fn parses_and_tells_roles_apart() {

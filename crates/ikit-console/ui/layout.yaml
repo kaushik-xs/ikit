@@ -3,28 +3,60 @@
 # console.css; icons in icons.json (`I`).
 # Forms navigate to `#notice` when the server refuses: navigating to '' would reload the page
 # and lose everything typed.
-# Data on every page: nav, title, sys, today, I, org, loadError, search, runningJobs, envCount.
+# Data on every page: nav, title, sys, today, I, org, loadError, search, runningJobs, envCount
+# (the number of workloads, shown beside Workloads).
+# The sidebar is grouped by what people do (Home; Build; Run; Settings); every create
+# action is in the top bar's + Create menu and in the search palette.
 version: 1
 theme:
+  # After vercel.com/design.md (signed off 2026-12-05): light and dark follow the OS, or the
+  # top bar's Auto / Light / Dark switch (ui-theme-toggle).
   tokens:
-    color: &id001
-      primary: '#0d8af0'
-      primary-hover: '#2a9bf7'
+    color:
+      primary: '#171717'
+      primary-hover: '#383838'
       on-primary: '#ffffff'
-      ring: '#3fa4ff'
-      surface: '#061623'
-      text: '#e8f1fa'
-      muted: '#8aa0b5'
-      border: '#0f2a40'
-      destructive: '#ff5563'
+      ring: '#0068d6'
+      surface: '#ffffff'
+      text: '#171717'
+      muted: '#4d4d4d'
+      border: '#eaeaea'
+      destructive: '#d0201d'
       on-destructive: '#ffffff'
-      secondary: '#0a1f31'
-      on-secondary: '#cfe3f5'
-      accent: '#0a2b47'
-      subtle: '#0a1f31'
+      secondary: '#f2f2f2'
+      on-secondary: '#171717'
+      accent: '#f2f2f2'
+      subtle: '#fafafa'
+    radius:
+      sm: 6px
+      md: 6px
+      lg: 8px
+    font:
+      body: '"Geist", system-ui, sans-serif'
+      heading: '"Geist", system-ui, sans-serif'
+      sans: '"Geist", system-ui, sans-serif'
+      mono: '"Geist Mono", ui-monospace, monospace'
+      weight:
+        medium: 500
+        semibold: 600
+        bold: 600
   modes:
     dark:
-      color: *id001
+      color:
+        primary: '#ededed'
+        primary-hover: '#cccccc'
+        on-primary: '#000000'
+        ring: '#52a8ff'
+        surface: '#000000'
+        text: '#ededed'
+        muted: '#a1a1a1'
+        border: '#2e2e2e'
+        destructive: '#ff6166'
+        on-destructive: '#000000'
+        secondary: '#1a1a1a'
+        on-secondary: '#ededed'
+        accent: '#1a1a1a'
+        subtle: '#0a0a0a'
 state:
   toast: null
   resp: null
@@ -32,6 +64,214 @@ state:
   opened: null
   switchOrg: '{{ currentOrg }}'
 fragments:
+  # An org's look, for the org forms: preset color swatches, a custom color and a logo
+  # URL, with a preview. Uses the screen's state keys `color` and `logo`, and `palette`.
+  org-look:
+    type: stack
+    props:
+      gap: 14
+    children:
+    - type: ui-field
+      props:
+        label: Color
+        description: The console's accent while it shows this org, so orgs are told apart at a glance.
+      children:
+      - type: element
+        style:
+          display: flex
+          gap: 8
+          flex-wrap: wrap
+          align-items: center
+        children:
+        - type: list
+          props:
+            items: '{{ palette }}'
+            as: p
+          style:
+            display: contents
+          children:
+          - type: element
+            props:
+              tag: button
+            class: ['{{ color == p ? ''k-swatch-btn on'' : ''k-swatch-btn'' }}']
+            attrs:
+              type: button
+              aria-label: '{{ p }}'
+              aria-pressed: '{{ color == p }}'
+              title: '{{ p }}'
+            style:
+              background: '{{ p }}'
+            'on':
+              click:
+              - action: set_state
+                key: color
+                value: '{{ p }}'
+        - type: ui-input
+          props:
+            bind: color
+            type: color
+          attrs:
+            aria-label: Pick any color
+          style:
+            width: 44px
+            height: 32px
+            padding: 2px
+        - type: ui-input
+          props:
+            bind: color
+            placeholder: '#171717'
+          style:
+            width: 110px
+            font-family: ui-monospace, monospace
+        - type: ui-button
+          props:
+            label: No color
+            variant: ghost
+            size: sm
+            disabled: '{{ color == '''' }}'
+          'on':
+            click:
+            - action: set_state
+              key: color
+              value: ''
+    - type: ui-field
+      props:
+        label: Logo
+        description: An https:// image address (a square PNG or SVG works best). Shown in the org switcher.
+      children:
+      - type: ui-input
+        props:
+          bind: logo
+          placeholder: https://acme.com/logo.svg
+    - type: element
+      class: [k-org-preview]
+      style:
+        border-color: '{{ color == '''' ? ''#eaeaea'' : color }}'
+      children:
+      - type: element
+        class: [k-ico, lg]
+        style:
+          background: '{{ color == '''' ? ''#f2f2f2'' : color }}'
+        children:
+        - type: if
+          props:
+            when: '{{ logo != '''' }}'
+          children:
+          - type: element
+            props:
+              tag: img
+            attrs:
+              src: '{{ logo }}'
+              alt: ''
+              referrerpolicy: no-referrer
+      - type: stack
+        props:
+          gap: 2
+        children:
+        - type: text
+          props:
+            value: '{{ previewName }}'
+            tag: b
+        - type: text
+          props:
+            value: '{{ color == '''' ? ''Default blue'' : color }}'
+          attrs:
+            class: mut
+  # A service's icon: its logo (`src`, an image URL) or, without one, an icon kit glyph:
+  # `glyph` is it:database, it:network-switch or (anything else) it:app-container (icons
+  # are drawn on the server, so the name can't come from data). `cls` sizes it: k-ico
+  # (32px) or "k-ico lg" (48px).
+  svc-icon:
+    type: element
+    attrs:
+      class: "{{ cls ? cls : 'k-ico' }}"
+    children:
+    - type: if
+      props:
+        when: "{{ src && src != '' }}"
+      children:
+      - type: element
+        props:
+          tag: img
+        attrs:
+          src: "{{ src }}"
+          alt: ""
+          loading: lazy
+          referrerpolicy: no-referrer
+    - type: if
+      props:
+        when: "{{ (!src || src == '') && glyph == 'it:database' }}"
+      children:
+      - type: ui-icon
+        props:
+          name: it:database
+          size: 18
+    - type: if
+      props:
+        when: "{{ (!src || src == '') && glyph == 'it:network-switch' }}"
+      children:
+      - type: ui-icon
+        props:
+          name: it:network-switch
+          size: 18
+    - type: if
+      props:
+        when: "{{ (!src || src == '') && glyph != 'it:database' && glyph != 'it:network-switch' }}"
+      children:
+      - type: ui-icon
+        props:
+          name: it:app-container
+          size: 18
+  # Named instances of registry services, for Create a workload and Add services: a
+  # service run under a name of its own, on a version of its own, as often as wanted
+  # (`ikit svc add SERVICE@VERSION --name NAME`), e.g. service-kit as core1 and core2.
+  # State: inst [{ id, service, name, version }], instSvc, instN. Data: serviceOptions,
+  # services [{ name, versionOptions }].
+  named-instances:
+    type: stack
+    props: { gap: 10 }
+    style: { border-top: 1px solid $color.border, padding-top: 14, margin-top: 6 }
+    children:
+      - { type: text, props: { value: "Named instances", tag: div }, attrs: { class: k-cat } }
+      - { type: text, props: { value: "Run a service more than once, or under a name of its own, each on its own version: e.g. service-kit as core1 and core2. Each one is asked for its own values." }, attrs: { class: mut } }
+      - type: list
+        props: { items: "{{ inst }}", as: x, index: i }
+        children:
+          - type: element
+            style: { display: grid, gap: 10, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto", align-items: end, "@media (max-width: 800px)": { grid-template-columns: "minmax(0, 1fr)" } }
+            children:
+              - type: ui-field
+                props: { label: Service }
+                children:
+                  - type: element
+                    style: { display: flex, gap: 8, align-items: center, min-height: 36 }
+                    children:
+                      - { type: include, props: { name: svc-icon, with: { src: "{{ find(services, 'name', x.service).icon }}", glyph: "{{ find(services, 'name', x.service).glyph }}", cls: "k-ico sm" } } }
+                      - { type: text, props: { value: "{{ find(services, 'name', x.service).label }}", tag: b } }
+              - type: ui-field
+                props: { label: Name, description: "Lowercase letters, digits and dashes" }
+                children: [ { type: ui-input, props: { bind: "inst[{{ i }}].name", placeholder: "e.g. core1" } } ]
+              - type: ui-field
+                props: { label: Version }
+                children: [ { type: ui-select, props: { options: "{{ find(services, 'name', x.service).versionOptions }}", bind: "inst[{{ i }}].version" } } ]
+              - type: ui-button
+                props: { label: Remove, variant: ghost, size: sm }
+                on: { click: { action: set_state, key: inst, value: "{{ filter(inst, 'id', x.id, '!=') }}" } }
+      - type: element
+        style: { display: flex, gap: 10, align-items: end, flex-wrap: wrap }
+        children:
+          - type: ui-field
+            props: { label: Add an instance of }
+            style: { min-width: 260 }
+            children: [ { type: ui-select, props: { options: "{{ serviceOptions }}", bind: instSvc, placeholder: "Pick a service…" } } ]
+          - type: ui-button
+            props: { label: Add an instance, variant: outline, disabled: "{{ instSvc == '' || instSvc == null }}" }
+            on:
+              click:
+                - action: set_state
+                  key: "inst[{{ inst.length }}]"
+                  value: { id: "{{ instN }}", service: "{{ instSvc }}", name: "{{ instSvc + '-' + (count(inst, 'service', instSvc) + 2) }}", version: latest }
+                - { action: set_state, key: instN, value: "{{ instN + 1 }}" }
   head-text:
     type: stack
     props:
@@ -116,58 +356,193 @@ root:
           props:
             value: Infrastructure console
             tag: small
+    # The org switcher: the shown org (logo, or its initial on its color) and a menu of
+    # every org with its look and what's in it.
     - type: if
       props:
-        when: '{{ search.orgs.length > 0 }}'
+        when: '{{ orgMenu && orgMenu.length > 0 }}'
       children:
       - type: element
         props:
-          tag: div
+          tag: button
         attrs:
+          type: button
           class: k-org
+          popovertarget: k-org-menu
+          aria-label: 'Org: {{ orgLabel }}. Switch org'
+          title: Switch org
         children:
+        - type: element
+          class: [k-org-ico]
+          style:
+            background: '{{ orgColor != "" ? orgColor : "#f2f2f2" }}'
+          children:
+          - type: if
+            props:
+              when: '{{ orgLogo != "" }}'
+            children:
+            - type: element
+              props:
+                tag: img
+              attrs:
+                src: '{{ orgLogo }}'
+                alt: ''
+                referrerpolicy: no-referrer
+          - type: if
+            props:
+              when: '{{ orgLogo == "" }}'
+            children:
+            - type: text
+              props:
+                value: '{{ orgInitial }}'
+        - type: element
+          attrs:
+            class: k-org-name
+          children:
+          - type: text
+            props:
+              value: '{{ orgLabel }}'
+              tag: b
+          - type: text
+            props:
+              value: '{{ orgMenu.length }} org{{ orgMenu.length == 1 ? "" : "s" }} · switch'
+              tag: small
         - type: element
           props:
             tag: svg
           attrs:
-            width: '15'
-            height: '15'
+            width: '14'
+            height: '14'
             viewBox: 0 0 24 24
             fill: none
             stroke: currentColor
-            stroke-width: '1.8'
+            stroke-width: '2'
             stroke-linecap: round
             stroke-linejoin: round
             aria-hidden: 'true'
+            class: chev
           children:
           - type: element
             props:
               tag: path
             attrs:
-              d: '{{ I[''org''] }}'
-        - type: ui-select
+              d: m6 9 6 6 6-6
+      - type: element
+        attrs:
+          id: k-org-menu
+          popover: auto
+          class: k-org-menu
+        children:
+        - type: text
           props:
-            options: '{{ orgSwitch }}'
-            bind: switchOrg
+            value: Switch org
+            tag: div
           attrs:
-            aria-label: Current org
+            class: k-cat
+        - type: list
+          props:
+            items: '{{ orgMenu }}'
+            as: o
           style:
-            background: transparent
-            color: inherit
-            border: 0
-            height: 32px
-            min-width: 120px
-            font-size: 13px
-            box-shadow: 0 0 0 transparent
-          'on':
-            change:
-            - action: submit
-              endpoint: /api/orgs/use
-              body:
-                name: '{{ switchOrg }}'
-              into: resp
-            - action: navigate
-              url: '{{ resp.ok ? ''/'' : ''#notice'' }}'
+            display: contents
+          children:
+          - type: element
+            props:
+              tag: button
+            attrs:
+              type: button
+              class: '{{ o.name == org ? "k-orgrow on" : "k-orgrow" }}'
+              aria-current: '{{ o.name == org }}'
+            'on':
+              click:
+              - action: submit
+                endpoint: /api/orgs/use
+                body:
+                  name: '{{ o.name }}'
+                into: resp
+              - action: navigate
+                url: '{{ resp.ok ? "/" : "#notice" }}'
+            children:
+            - type: element
+              class: [k-org-ico]
+              style:
+                background: '{{ o.color != "" ? o.color : "#f2f2f2" }}'
+              children:
+              - type: if
+                props:
+                  when: '{{ o.logo != "" }}'
+                children:
+                - type: element
+                  props:
+                    tag: img
+                  attrs:
+                    src: '{{ o.logo }}'
+                    alt: ''
+                    loading: lazy
+                    referrerpolicy: no-referrer
+              - type: if
+                props:
+                  when: '{{ o.logo == "" }}'
+                children:
+                - type: text
+                  props:
+                    value: '{{ o.initial }}'
+            - type: element
+              attrs:
+                class: k-org-name
+              children:
+              - type: text
+                props:
+                  value: '{{ o.label }}'
+                  tag: b
+              - type: text
+                props:
+                  value: '{{ o.sub }}'
+                  tag: small
+            - type: if
+              props:
+                when: '{{ o.active }}'
+              children:
+              - type: element
+                props:
+                  tag: span
+                attrs:
+                  class: k-org-tag
+                children:
+                - type: text
+                  props:
+                    value: Active
+        - type: element
+          attrs:
+            class: k-org-foot
+          children:
+          - type: element
+            props:
+              tag: a
+            attrs:
+              href: /orgs/edit?name={{ org }}
+            children:
+            - type: text
+              props:
+                value: Edit {{ orgLabel }}
+          - type: element
+            props:
+              tag: a
+            attrs:
+              href: /orgs
+            children:
+            - type: text
+              props:
+                value: All orgs
+          - type: element
+            props:
+              tag: a
+            attrs:
+              href: /orgs/new
+            children:
+            - type: text
+              props:
+                value: + Create org
     - type: element
       props:
         tag: button
@@ -229,6 +604,21 @@ root:
         - type: text
           props:
             value: ● {{ sys.text }}
+      # This console's build and the ikit it runs (src/version.rs); amber when they differ.
+      - type: if
+        props:
+          when: '{{ buildInfo }}'
+        children:
+        - type: element
+          props:
+            tag: div
+          attrs:
+            class: '{{ buildInfo.mismatch ? ''warn k-build'' : ''mut k-build'' }}'
+            title: '{{ buildInfo.title }}'
+          children:
+          - type: text
+            props:
+              value: '{{ buildInfo.mismatch ? ''⚠ '' : '''' }}{{ buildInfo.text }}'
     - type: if
       props:
         when: '{{ runningJobs > 0 }}'
@@ -243,35 +633,73 @@ root:
         - type: text
           props:
             value: '{{ runningJobs }} running'
-    - type: element
+    # Light / dark: System follows the OS; a pick is kept in the browser (localStorage) and
+    # rewrites the prefers-color-scheme rules, console.css's included.
+    - type: ui-theme-toggle
       props:
-        tag: a
-      attrs:
-        href: /new
-        class: k-btn
+        size: sm
+        labels:
+          system: Auto
+          light: Light
+          dark: Dark
+      class: [k-scheme]
+    - type: ui-dropdown-menu
+      props:
+        trigger: + Create
+        triggerVariant: default
+        align: end
+      class: [k-quick]
       children:
-      - type: element
+      - type: ui-menu-label
         props:
-          tag: svg
-        attrs:
-          width: '16'
-          height: '16'
-          viewBox: 0 0 24 24
-          fill: none
-          stroke: currentColor
-          stroke-width: '1.8'
-          stroke-linecap: round
-          stroke-linejoin: round
-          aria-hidden: 'true'
-        children:
-        - type: element
-          props:
-            tag: path
-          attrs:
-            d: '{{ I[''plus''] }}'
-      - type: text
+          text: Quick actions
+      - type: ui-menu-item
         props:
-          value: New environment
+          label: Create a workload
+          href: /workloads/new
+      - type: ui-menu-item
+        props:
+          label: New environment
+          href: /environments/new
+      - type: ui-menu-item
+        props:
+          label: Launch a stack
+          href: /stacks
+      - type: ui-menu-item
+        props:
+          label: Set a secret or value
+          href: /secrets/new
+      - type: ui-menu-separator
+      - type: ui-menu-item
+        props:
+          label: Attach a target
+          href: /targets/new
+      - type: ui-menu-item
+        props:
+          label: Import a registry
+          href: /registry/import
+      - type: ui-menu-item
+        props:
+          label: Create an org
+          href: /orgs/new
+      - type: ui-menu-separator
+      - type: ui-menu-item
+        props:
+          label: Write a script
+          href: /scripts/edit
+      - type: ui-menu-item
+        props:
+          label: Back up a database
+          href: /manage/backups
+      - type: ui-menu-item
+        props:
+          label: Everything else (Manage)
+          href: /manage
+      - type: ui-menu-separator
+      - type: ui-menu-item
+        props:
+          label: Getting started
+          href: /#start
   - type: element
     props:
       tag: div
@@ -287,10 +715,43 @@ root:
       children:
       - type: element
         props:
+          tag: button
+        attrs:
+          type: button
+          class: k-fold
+          data-k-fold: ''
+          aria-label: Collapse the menu
+          data-tip: Collapse or expand the menu ([)
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: M15 18l-6-6 6-6M20 4v16
+        - type: text
+          props:
+            value: Collapse
+      - type: element
+        props:
           tag: a
         attrs:
           href: /
-          title: Overview
+          title: Home
+          data-tip: "Home: what's wrong first, the map, and getting started"
           aria-current: '{{ nav == ''overview'' ? ''page'' : ''false'' }}'
           class: '{{ nav == ''overview'' ? ''on'' : '''' }}'
         children:
@@ -315,15 +776,23 @@ root:
               d: '{{ I[''home''] }}'
         - type: text
           props:
-            value: Overview
+            value: Home
+      - type: text
+        props:
+          value: Operate
+          tag: div
+        attrs:
+          class: k-sec
       - type: element
         props:
           tag: a
         attrs:
-          href: /new
-          title: New environment
-          aria-current: '{{ nav == ''new'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''new'' ? ''on'' : '''' }}'
+          href: /ops
+          title: Operations
+          data-tip: '{{ noOrg ? ''Operations needs an org: create one first (Orgs, or + Create)'' : ''Operations: every service, worst first; restart, roll back, logs'' }}'
+          aria-current: '{{ nav == ''ops'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''ops'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -343,18 +812,124 @@ root:
             props:
               tag: path
             attrs:
-              d: '{{ I[''rocket''] }}'
+              d: '{{ I[''shield''] }}'
         - type: text
           props:
-            value: New environment
+            value: Operations
       - type: element
         props:
           tag: a
         attrs:
-          href: /workloads
+          href: /runbooks
+          title: Runbooks
+          data-tip: '{{ noOrg ? ''Runbooks needs an org: create one first (Orgs, or + Create)'' : ''Runbooks: the org’s scripts as forms; preview, then run'' }}'
+          aria-current: '{{ nav == ''runbooks'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''runbooks'' ? ''on'' : noOrg ? ''off'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''check''] }}'
+        - type: text
+          props:
+            value: Runbooks
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /timeline
+          title: Timeline
+          data-tip: '{{ noOrg ? ''Timeline needs an org: create one first (Orgs, or + Create)'' : ''Timeline: what changed, when, and who did it'' }}'
+          aria-current: '{{ nav == ''timeline'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''timeline'' ? ''on'' : noOrg ? ''off'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''chart''] }}'
+        - type: text
+          props:
+            value: Timeline
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /alerts
+          title: Alerts
+          data-tip: "Alerts: post to Slack when something breaks or gets fixed"
+          aria-current: '{{ nav == ''alerts'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''alerts'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''bell''] }}'
+        - type: text
+          props:
+            value: Alerts
+      - type: text
+        props:
+          value: Build
+          tag: div
+        attrs:
+          class: k-sec
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /environments
           title: Environments
-          aria-current: '{{ nav == ''workloads'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''workloads'' ? ''on'' : '''' }}'
+          data-tip: '{{ noOrg ? ''Environments needs an org: create one first (Orgs, or + Create)'' : ''Environments: the stages of each org (dev, qa, prod…) and what runs in each'' }}'
+          aria-current: '{{ nav == ''environments'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''environments'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -378,18 +953,16 @@ root:
         - type: text
           props:
             value: Environments
-        - type: text
-          props:
-            value: '{{ envCount }}'
-            tag: i
       - type: element
         props:
           tag: a
         attrs:
-          href: /targets
-          title: Targets
-          aria-current: '{{ nav == ''targets'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''targets'' ? ''on'' : '''' }}'
+          href: /workloads
+          title: Workloads
+          data-tip: '{{ noOrg ? ''Workloads needs an org: create one first (Orgs, or + Create)'' : ''Workloads: what runs on your targets, its services, secrets and settings'' }}'
+          aria-current: '{{ nav == ''workloads'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''workloads'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -409,22 +982,57 @@ root:
             props:
               tag: path
             attrs:
-              d: '{{ I[''server''] }}'
+              d: '{{ I[''box''] }}'
         - type: text
           props:
-            value: Targets
+            value: Workloads
         - type: text
           props:
-            value: '{{ search.targets.length }}'
+            value: '{{ envCount }}'
             tag: i
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /stacks
+          title: Stacks
+          data-tip: '{{ noOrg ? ''Stacks needs an org: create one first (Orgs, or + Create)'' : ''Stacks: workloads saved with their versions pinned, to launch again in any environment'' }}'
+          aria-current: '{{ nav == ''stacks'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''stacks'' ? ''on'' : noOrg ? ''off'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''rocket''] }}'
+        - type: text
+          props:
+            value: Stacks
       - type: element
         props:
           tag: a
         attrs:
           href: /registry
           title: Services
+          data-tip: '{{ noOrg ? ''Services needs an org: create one first (Orgs, or + Create)'' : ''Services: the registry of what can run, with versions'' }}'
           aria-current: '{{ nav == ''registry'' ? ''page'' : ''false'' }}'
-          class: '{{ nav == ''registry'' ? ''on'' : '''' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''registry'' ? ''on'' : noOrg ? ''off'' : '''' }}'
         children:
         - type: element
           props:
@@ -452,8 +1060,52 @@ root:
         props:
           tag: a
         attrs:
+          href: /targets
+          title: Targets
+          data-tip: '{{ noOrg ? ''Targets needs an org: create one first (Orgs, or + Create)'' : ''Targets: the machines workloads run on'' }}'
+          aria-current: '{{ nav == ''targets'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''targets'' ? ''on'' : noOrg ? ''off'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''server''] }}'
+        - type: text
+          props:
+            value: Targets
+        - type: text
+          props:
+            value: '{{ search.targets.length }}'
+            tag: i
+      - type: text
+        props:
+          value: Run
+          tag: div
+        attrs:
+          class: k-sec
+      - type: element
+        props:
+          tag: a
+        attrs:
           href: /activity
           title: Activity
+          data-tip: "Activity: every job the console ran, with its log"
           aria-current: '{{ nav == ''jobs'' ? ''page'' : ''false'' }}'
           class: '{{ nav == ''jobs'' ? ''on'' : '''' }}'
         children:
@@ -483,8 +1135,81 @@ root:
         props:
           tag: a
         attrs:
+          href: /manage/backups
+          title: Backups
+          data-tip: '{{ noOrg ? ''Backups needs an org: create one first (Orgs, or + Create)'' : ''Backups: back up, restore and prune databases'' }}'
+          aria-current: '{{ nav == ''backups'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''backups'' ? ''on'' : noOrg ? ''off'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''db''] }}'
+        - type: text
+          props:
+            value: Backups
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /manage/scripts
+          title: Scripts
+          data-tip: '{{ noOrg ? ''Scripts needs an org: create one first (Orgs, or + Create)'' : ''Scripts: edit the org’s script library'' }}'
+          aria-current: '{{ nav == ''scripts'' ? ''page'' : ''false'' }}'
+          aria-disabled: '{{ noOrg ? ''true'' : ''false'' }}'
+          class: '{{ nav == ''scripts'' ? ''on'' : noOrg ? ''off'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''code''] }}'
+        - type: text
+          props:
+            value: Scripts
+      - type: text
+        props:
+          value: Settings
+          tag: div
+        attrs:
+          class: k-sec
+      - type: element
+        props:
+          tag: a
+        attrs:
           href: /orgs
           title: Orgs
+          data-tip: "Orgs: each with its own registry, targets and secrets"
           aria-current: '{{ nav == ''orgs'' ? ''page'' : ''false'' }}'
           class: '{{ nav == ''orgs'' ? ''on'' : '''' }}'
         children:
@@ -516,6 +1241,102 @@ root:
             tag: i
       - type: element
         props:
+          tag: a
+        attrs:
+          href: /manage
+          title: Manage
+          data-tip: "Manage: every other ikit command, by area"
+          aria-current: '{{ nav == ''manage'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''manage'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''sliders''] }}'
+        - type: text
+          props:
+            value: Manage
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /access
+          title: Access
+          data-tip: "Access: read-only links for whoever is on call"
+          aria-current: '{{ nav == ''access'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''access'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''lock''] }}'
+        - type: text
+          props:
+            value: Access
+      - type: element
+        props:
+          tag: a
+        attrs:
+          href: /credentials
+          title: Credentials
+          data-tip: "Credentials: every secret ikit keeps, where it's used, and rotation"
+          aria-current: '{{ nav == ''credentials'' ? ''page'' : ''false'' }}'
+          class: '{{ nav == ''credentials'' ? ''on'' : '''' }}'
+        children:
+        - type: element
+          props:
+            tag: svg
+          attrs:
+            width: '18'
+            height: '18'
+            viewBox: 0 0 24 24
+            fill: none
+            stroke: currentColor
+            stroke-width: '1.8'
+            stroke-linecap: round
+            stroke-linejoin: round
+            aria-hidden: 'true'
+          children:
+          - type: element
+            props:
+              tag: path
+            attrs:
+              d: '{{ I[''shield''] }}'
+        - type: text
+          props:
+            value: Credentials
+      - type: element
+        props:
           tag: div
         attrs:
           title: 'ikit home: {{ ikitHome }}'
@@ -534,6 +1355,14 @@ root:
       attrs:
         class: k-main
       children:
+      - type: if
+        props:
+          when: '{{ readOnly }}'
+        children:
+        - type: ui-alert
+          props:
+            title: Read-only view
+            description: This link shows everything but can't change, run or reveal anything. Ask whoever runs the console to act.
       - type: if
         props:
           when: '{{ loadError }}'
@@ -700,7 +1529,7 @@ root:
     children:
     - type: ui-command-group
       props:
-        heading: Environments
+        heading: Workloads
       children:
       - type: list
         props:
@@ -752,19 +1581,31 @@ root:
       children:
       - type: ui-command-item
         props:
-          label: Overview
+          label: Home
           href: /
           icon: grid
-          keywords: ''
+          keywords: overview dashboard getting started
+      - type: ui-command-item
+        props:
+          label: Launch a stack
+          href: /stacks
+          icon: space:rocket
+          keywords: create launch deploy guided new environment
       - type: ui-command-item
         props:
           label: New environment
-          href: /new
-          icon: space:rocket
-          keywords: create launch deploy
+          href: /environments/new
+          icon: add
+          keywords: add env stage
       - type: ui-command-item
         props:
           label: Environments
+          href: /environments
+          icon: building
+          keywords: envs stages dev qa prod
+      - type: ui-command-item
+        props:
+          label: Workloads
           href: /workloads
           icon: it:microservices
           keywords: workloads
@@ -792,10 +1633,73 @@ root:
           href: /orgs
           icon: building
           keywords: ''
+      - type: ui-command-item
+        props:
+          label: Operations
+          href: /ops
+          icon: settings
+          keywords: incident on-call restart rollback down broken health sre
+      - type: ui-command-item
+        props:
+          label: Search logs
+          href: /ops/logs
+          icon: search
+          keywords: logs errors grep
+      - type: ui-command-item
+        props:
+          label: Runbooks
+          href: /runbooks
+          icon: settings
+          keywords: scripts run procedures
+      - type: ui-command-item
+        props:
+          label: Timeline
+          href: /timeline
+          icon: settings
+          keywords: changes history audit who deployed
+      - type: ui-command-item
+        props:
+          label: Alerts
+          href: /alerts
+          icon: settings
+          keywords: slack webhook notify
+      - type: ui-command-item
+        props:
+          label: Manage
+          href: /manage
+          icon: settings
+          keywords: cli commands tools all
+    - type: ui-command-group
+      props:
+        heading: Manage
+      children:
+      - type: list
+        props:
+          items: '{{ manageNav }}'
+          as: m
+        children:
+        - type: ui-command-item
+          props:
+            label: '{{ m.title }}'
+            href: '{{ m.href }}'
+            icon: settings
+            keywords: '{{ m.keywords }}'
     - type: ui-command-group
       props:
         heading: Create
       children:
+      - type: ui-command-item
+        props:
+          label: Create a workload
+          href: /workloads/new
+          icon: add
+          keywords: new workload services
+      - type: ui-command-item
+        props:
+          label: Set a secret or value
+          href: /secrets/new
+          icon: add
+          keywords: env secret password key
       - type: ui-command-item
         props:
           label: Attach a target

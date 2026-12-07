@@ -1,0 +1,74 @@
+{
+ "org": "acme",
+ "wl": {
+  "name": "uat-wl-acme-00001",
+  "target": "this-machine"
+ },
+ "crumbs": [
+  {
+   "label": "Workloads",
+   "href": "/workloads"
+  },
+  {
+   "label": "acme",
+   "href": "/workloads?org=acme"
+  },
+  {
+   "label": "uat-wl-acme-00001",
+   "href": "/workloads/uat-wl-acme-00001?org=acme"
+  },
+  {
+   "label": "Plan"
+  }
+ ],
+ "locked": false,
+ "lockedBy": null,
+ "services": [],
+ "fieldsChanging": 0,
+ "recreated": 0,
+ "warnings": [],
+ "blockers": [],
+ "drift": [
+  {
+   "service": "api",
+   "kind": "modified",
+   "detail": "container runs nginx:1.27.3-alpine with a config that differs from the applied files",
+   "modified": true,
+   "fields": [
+    {
+     "id": "user",
+     "field": "user",
+     "ikit": "101",
+     "running": "\u2014",
+     "why": "Changed on the target by hand, or the files were written without recreating it",
+     "next": "Recreated with ikit's value"
+    },
+    {
+     "id": "cap_drop",
+     "field": "cap_drop",
+     "ikit": "ALL",
+     "running": "\u2014",
+     "why": "Changed on the target by hand, or the files were written without recreating it",
+     "next": "Recreated with ikit's value"
+    },
+    {
+     "id": "env LOG_LEVEL",
+     "field": "env LOG_LEVEL",
+     "ikit": "info",
+     "running": "debug",
+     "why": "Changed on the target by hand, or the files were written without recreating it",
+     "next": "Recreated with ikit's value"
+    }
+   ]
+  },
+  {
+   "service": "worker",
+   "kind": "extra",
+   "detail": "ghcr.io/acme/worker:1.2 is not in the applied files",
+   "modified": false,
+   "fields": []
+  }
+ ],
+ "upToDate": true,
+ "openTab": "drift"
+}

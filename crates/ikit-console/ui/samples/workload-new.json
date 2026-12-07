@@ -1,0 +1,681 @@
+{
+  "org": "acme",
+  "orgCount": 1,
+  "search": {
+    "workloads": [
+      {
+        "label": "wl-acme-qa-001",
+        "href": "/workloads/wl-acme-qa-001",
+        "keywords": "acme qa"
+      }
+    ],
+    "targets": [],
+    "orgs": [
+      {
+        "label": "acme",
+        "href": "/targets?org=acme",
+        "keywords": "wl-acme"
+      }
+    ]
+  },
+  "notifications": [
+    {
+      "id": 1,
+      "title": "Launch qa",
+      "body": "Finished",
+      "when": "1 min ago",
+      "tone": "success",
+      "read": true
+    }
+  ],
+  "orgSwitch": [
+    {
+      "value": "acme",
+      "label": "acme"
+    }
+  ],
+  "runningJobs": 1,
+  "orgOptions": [
+    {
+      "value": "acme",
+      "label": "acme"
+    }
+  ],
+  "envOptions": [
+    {
+      "value": "dev",
+      "label": "dev"
+    }
+  ],
+  "targetOptions": [
+    {
+      "value": "laptop",
+      "label": "laptop · local"
+    }
+  ],
+  "firstEnv": "dev",
+  "firstTarget": "laptop",
+  "services": [
+    {
+      "name": "postgres",
+      "label": "PostgreSQL",
+      "category": "data",
+      "description": "Relational database",
+      "version": "18.4.0",
+      "needs": [],
+      "icon": "https://example.com/logo.png",
+      "glyph": "it:database",
+      "versionOptions": [
+        {
+          "value": "latest",
+          "label": "latest"
+        }
+      ]
+    },
+    {
+      "name": "authrs",
+      "label": "Authrs",
+      "category": "app",
+      "description": "Multi-tenant auth service",
+      "version": "0.1.11",
+      "needs": [
+        {
+          "service": "authrs",
+          "key": "SMTP_PASS",
+          "secret": true,
+          "description": "",
+          "id": "authrs.SMTP_PASS"
+        },
+        {
+          "service": "authrs",
+          "key": "FRONTEND_URL",
+          "secret": false,
+          "description": "Where the app is opened",
+          "id": "authrs.FRONTEND_URL"
+        }
+      ],
+      "icon": "",
+      "glyph": "it:database",
+      "versionOptions": [
+        {
+          "value": "latest",
+          "label": "latest"
+        }
+      ]
+    }
+  ],
+  "chosen": [
+    {
+      "name": "postgres",
+      "label": "PostgreSQL",
+      "category": "data",
+      "description": "Relational database",
+      "version": "18.4.0",
+      "needs": [],
+      "added": true
+    },
+    {
+      "name": "authrs",
+      "label": "Authrs",
+      "category": "app",
+      "description": "Multi-tenant auth service",
+      "version": "0.1.11",
+      "needs": [
+        {
+          "service": "authrs",
+          "key": "SMTP_PASS",
+          "secret": true,
+          "description": "",
+          "id": "authrs.SMTP_PASS"
+        },
+        {
+          "service": "authrs",
+          "key": "FRONTEND_URL",
+          "secret": false,
+          "description": "Where the app is opened",
+          "id": "authrs.FRONTEND_URL"
+        }
+      ],
+      "added": false
+    },
+    {
+      "name": "core2",
+      "service": "postgres",
+      "constraint": "latest",
+      "instance": true,
+      "added": false,
+      "label": "core2 (postgres latest)",
+      "category": "data",
+      "group": "data",
+      "needs": []
+    }
+  ],
+  "needs": [
+    {
+      "service": "authrs",
+      "key": "SMTP_PASS",
+      "secret": true,
+      "description": "",
+      "id": "authrs.SMTP_PASS",
+      "first": true,
+      "count": 2,
+      "last": false,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:dwigital-shell.internal_url}}",
+          "label": "dwigital-shell · http://dwigital-shell:3000"
+        },
+        {
+          "value": "template:{{service:launchpad.internal_url}}",
+          "label": "launchpad · http://launchpad:3100"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
+    },
+    {
+      "service": "authrs",
+      "key": "TENANT",
+      "secret": false,
+      "description": "",
+      "id": "authrs.TENANT",
+      "first": false,
+      "count": 2,
+      "last": true,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:dwigital-shell.internal_url}}",
+          "label": "dwigital-shell · http://dwigital-shell:3000"
+        },
+        {
+          "value": "template:{{service:launchpad.internal_url}}",
+          "label": "launchpad · http://launchpad:3100"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
+    },
+    {
+      "service": "dwigital-shell",
+      "key": "BASE_URL",
+      "secret": false,
+      "description": "",
+      "id": "dwigital-shell.BASE_URL",
+      "first": true,
+      "count": 2,
+      "last": false,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:authrs.internal_url}}",
+          "label": "authrs · http://authrs:8000"
+        },
+        {
+          "value": "template:{{service:launchpad.internal_url}}",
+          "label": "launchpad · http://launchpad:3100"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
+    },
+    {
+      "service": "dwigital-shell",
+      "key": "TENANT",
+      "secret": false,
+      "description": "",
+      "id": "dwigital-shell.TENANT",
+      "first": false,
+      "count": 2,
+      "last": true,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:authrs.internal_url}}",
+          "label": "authrs · http://authrs:8000"
+        },
+        {
+          "value": "template:{{service:launchpad.internal_url}}",
+          "label": "launchpad · http://launchpad:3100"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
+    },
+    {
+      "service": "launchpad",
+      "key": "PLATFORM_GW_URL",
+      "secret": false,
+      "description": "",
+      "id": "launchpad.PLATFORM_GW_URL",
+      "first": true,
+      "count": 2,
+      "last": false,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:authrs.internal_url}}",
+          "label": "authrs · http://authrs:8000"
+        },
+        {
+          "value": "template:{{service:dwigital-shell.internal_url}}",
+          "label": "dwigital-shell · http://dwigital-shell:3000"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
+    },
+    {
+      "service": "launchpad",
+      "key": "PLATFORM_GW_API_KEY",
+      "secret": true,
+      "description": "",
+      "id": "launchpad.PLATFORM_GW_API_KEY",
+      "first": false,
+      "count": 2,
+      "last": true,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:authrs.internal_url}}",
+          "label": "authrs · http://authrs:8000"
+        },
+        {
+          "value": "template:{{service:dwigital-shell.internal_url}}",
+          "label": "dwigital-shell · http://dwigital-shell:3000"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
+    }
+  ],
+  "servicesCsv": "authrs",
+  "depsAdded": 1,
+  "orgMenu": [
+    {
+      "name": "acme",
+      "label": "Acme Corp",
+      "sub": "acme · 2 workloads · dev, qa",
+      "initial": "A",
+      "color": "#22c55e",
+      "logo": "",
+      "active": true
+    },
+    {
+      "name": "globex",
+      "label": "globex",
+      "sub": "0 workloads · dev",
+      "initial": "G",
+      "color": "",
+      "logo": "https://example.com/l.png",
+      "active": false
+    }
+  ],
+  "orgLabel": "Acme Corp",
+  "orgInitial": "A",
+  "orgColor": "",
+  "orgLogo": "",
+  "prefix": "wl-acme",
+  "firstName": "api-{env}-{nnnnn}",
+  "nextNnn": {
+    "dev": "00003"
+  },
+  "nameVars": [
+    {
+      "key": "{org}",
+      "about": "the org's name",
+      "value": "acme"
+    },
+    {
+      "key": "{prefix}",
+      "about": "the org's workload prefix",
+      "value": "wl-acme"
+    },
+    {
+      "key": "{env}",
+      "about": "the environment",
+      "value": null
+    },
+    {
+      "key": "{target}",
+      "about": "the target it runs on",
+      "value": null
+    },
+    {
+      "key": "{nnnnn}",
+      "about": "the env's next number",
+      "value": null
+    }
+  ],
+  "access": {
+    "needed": true,
+    "registries": [
+      {
+        "host": "ghcr.io",
+        "ghcr": true,
+        "services": "launchpad, decision-hub"
+      }
+    ],
+    "apis": [
+      "s3",
+      "sqs"
+    ],
+    "apiUsers": [
+      {
+        "api": "s3",
+        "users": "core.assets"
+      },
+      {
+        "api": "sqs",
+        "users": "simulation-service.jobs"
+      }
+    ],
+    "s3Options": [],
+    "sqsOptions": [],
+    "firstS3": "",
+    "firstSqs": "",
+    "mode": "aws",
+    "hasExisting": false,
+    "awsProfiles": [
+      {
+        "value": "default",
+        "label": "default",
+        "badge": "ap-south-1"
+      }
+    ],
+    "awsRegionOf": {
+      "default": "ap-south-1"
+    },
+    "awsRegionOptions": [
+      {
+        "value": "ap-south-1",
+        "label": "Asia Pacific (Mumbai)",
+        "badge": "ap-south-1"
+      }
+    ],
+    "awsPick": "default",
+    "awsPickRegion": "ap-south-1",
+    "hooks": [
+      {
+        "hook": "service-dbs",
+        "phase": "post-data",
+        "script": "create-service-dbs"
+      }
+    ],
+    "public": [
+      "dwigital-shell",
+      "launchpad"
+    ]
+  },
+  "serviceOptions": [
+    {
+      "value": "postgres",
+      "label": "postgres"
+    }
+  ],
+  "instancesCsv": "",
+  "handled": [
+    {
+      "service": "postgres",
+      "key": "POSTGRES_PASSWORD",
+      "how": "generated, kept in the org's secrets",
+      "from": ""
+    },
+    {
+      "service": "authrs",
+      "key": "DB_PASSWORD",
+      "how": "generated, kept in the org's secrets",
+      "from": ""
+    },
+    {
+      "service": "authrs",
+      "key": "DATABASE_URL",
+      "how": "built from postgres",
+      "from": ""
+    },
+    {
+      "service": "authrs",
+      "key": "REDIS_URL",
+      "how": "built from valkey",
+      "from": ""
+    },
+    {
+      "service": "authrs",
+      "key": "KV_STORE_ENCRYPTION_KEY",
+      "how": "generated, kept in the org's secrets",
+      "from": ""
+    },
+    {
+      "service": "authrs",
+      "key": "FRONTEND_URL",
+      "how": "dwigital-shell's public URL",
+      "from": ""
+    },
+    {
+      "service": "workflow-engine",
+      "key": "DB_PASSWORD",
+      "how": "generated, kept in the org's secrets",
+      "from": ""
+    },
+    {
+      "service": "workflow-engine",
+      "key": "DATABASE_URL",
+      "how": "built from postgres",
+      "from": ""
+    }
+  ],
+  "genOptions": [
+    {
+      "value": "pass-25",
+      "label": "pass generate: 25 letters, digits and symbols"
+    },
+    {
+      "value": "hex-32",
+      "label": "openssl rand -hex 32: 64 hex digits"
+    },
+    {
+      "value": "uuid",
+      "label": "uuidgen: a random UUID"
+    }
+  ],
+  "drafts": [
+    {
+      "key": "acme|qa|local|api,postgres||",
+      "org": "acme",
+      "env": "qa",
+      "target": "local",
+      "name": "",
+      "services": [
+        "api",
+        "postgres"
+      ],
+      "url": "/workloads/new?org=acme&env=qa&target=local&services=api,postgres&instances=&name=",
+      "filled": 3,
+      "asked": 5,
+      "saved": "2026-12-07T10:00:00Z"
+    }
+  ],
+  "draft": {
+    "key": "acme|qa|local|api,postgres||",
+    "org": "acme",
+    "env": "qa",
+    "target": "local",
+    "name": "",
+    "services": [
+      "api",
+      "postgres"
+    ],
+    "url": "/workloads/new?org=acme&env=qa&target=local&services=api,postgres&instances=&name=",
+    "filled": 3,
+    "asked": 5,
+    "saved": "2026-12-07T10:00:00Z",
+    "values": {},
+    "gens": {}
+  },
+  "dv": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "dg": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "handledOnly": [
+    "postgres"
+  ]
+}

@@ -1,10 +1,11 @@
 mod diff;
 mod render;
 
-pub use diff::{Change, Plan, diff};
+pub use diff::{Change, EnvChange, EnvChangeKind, FieldChange, FieldKind, Plan, diff};
 pub use render::{
     LinkedWorkload, RenderError, Rendered, ResourceValues, ServiceInput, WorkloadInput, ZT_SIDECAR,
-    ZT_SIDECAR_IMAGE, ZtSidecar, image_registry, link_network_name, render,
+    ZT_SIDECAR_IMAGE, ZtSidecar, browser_url, image_registry, link_network_name, render,
+    resolve_env,
 };
 
 /// Main compose file; holds no secret values.

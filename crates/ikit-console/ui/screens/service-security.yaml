@@ -1,0 +1,126 @@
+# One service's hardening (`/services/security?org&wl&svc`): its score now and after the next
+# deploy, each control running now and next with where the value comes from (the env's
+# profile or the service itself), and a form for the service's own settings.
+# Data: org, svc, env, profile, wl { name }, crumbs, scoreNow, scoreNext, toneNow, toneNext,
+#       changes, controls [{ id, label, now, next, nowMark, nextMark, badge, badgeTone, from }],
+#       fields { <field>: { own, value, profile, source } }, openTab.
+version: 1
+state:
+  tab: "{{ openTab || 'controls' }}"
+  user: "{{ fields.user.value }}"
+  readOnly: "{{ fields.read_only.value }}"
+  tmpfs: "{{ fields.tmpfs.value }}"
+  capDropAll: "{{ fields.cap_drop_all.value }}"
+  capAdd: "{{ fields.cap_add.value }}"
+  nnp: "{{ fields.no_new_privileges.value }}"
+  pids: "{{ fields.pids_limit.value }}"
+  memory: "{{ fields.memory.value }}"
+  cpus: "{{ fields.cpus.value }}"
+  logSize: "{{ fields.log_max_size.value }}"
+  logFiles: "{{ fields.log_max_file.value }}"
+  resp: null
+fragments:
+  # One setting: its input, and where its value comes from now.
+  setting:
+    type: ui-field
+    props: { label: "{{ label }}", description: "{{ f.source }}{{ f.own ? '' : (f.profile != '—' ? ': ' + f.profile : ': not set') }}" }
+    children:
+      - { type: ui-input, props: { bind: "{{ key }}", placeholder: "{{ f.own ? '' : (f.profile != '—' ? f.profile : hint) }}" }, attrs: { autocomplete: "off", spellcheck: "false" } }
+root:
+  type: stack
+  props: { gap: 16 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: if
+      props: { when: "{{ changes > 0 }}" }
+      children:
+        - type: ui-alert
+          props: { variant: info, title: "{{ changes }} setting{{ changes == 1 ? '' : 's' }} change on the next deploy", description: "The deploy recreates {{ svc }}." }
+          children:
+            - type: element
+              style: { display: flex, gap: 8, margin-top: 8 }
+              children:
+                - { type: ui-button, props: { label: Review in Plan, variant: outline, size: sm, href: "/workloads/{{ wl.name }}/plan?org={{ org }}" } }
+    - type: ui-card
+      children:
+        - type: element
+          style: { display: flex, gap: 24, align-items: center, flex-wrap: wrap }
+          children:
+            - type: stack
+              props: { gap: 4 }
+              children:
+                - { type: element, props: { tag: h1 }, children: [ { type: text, props: { value: "Security of {{ svc }}" } } ] }
+                - { type: ui-text, props: { variant: muted, text: "{{ wl.name }} · {{ env }} uses the {{ profile }} profile" } }
+            - type: element
+              style: { margin-left: auto, display: flex, gap: 24 }
+              children:
+                - { type: ui-progress-ring, props: { value: "{{ scoreNow }}", size: 72, text: "{{ scoreNow }}%", label: Now, tone: "{{ toneNow }}" } }
+                - { type: ui-progress-ring, props: { value: "{{ scoreNext }}", size: 72, text: "{{ scoreNext }}%", label: Next deploy, tone: "{{ toneNext }}" } }
+    - type: ui-tabs
+      props: { bind: tab }
+      children:
+        - type: ui-tab-panel
+          props: { value: controls, label: Controls }
+          children:
+            - type: ui-card
+              props: { title: Controls, description: "Running now is the compose file on the target; Next deploy is what ikit writes. From: the env's profile, or set on the service (which wins)." }
+              children:
+                - type: ui-data-table
+                  props: { rows: "{{ controls }}", rowKey: id, pageSize: 0, pageSizes: [], columnsMenu: false, title: "{{ svc }} controls" }
+                  children:
+                    - { type: ui-data-table-column, props: { field: label, label: Control } }
+                    - type: ui-data-table-column
+                      props: { field: now, label: Running now }
+                      children: [ { type: text, props: { value: "{{ row.nowMark }} {{ row.now }}" }, style: { font-family: var(--k-mono), font-size: 12, color: "{{ row.nowMark == '✓' ? 'var(--k-ok)' : 'var(--k-fg2)' }}" } } ]
+                    - type: ui-data-table-column
+                      props: { field: next, label: Next deploy }
+                      children:
+                        - type: element
+                          style: { display: flex, gap: 8, align-items: center }
+                          children:
+                            - { type: text, props: { value: "{{ row.nextMark }} {{ row.next }}" }, style: { font-family: var(--k-mono), font-size: 12 } }
+                            - type: if
+                              props: { when: "{{ row.badge != '' }}" }
+                              children: [ { type: ui-badge, props: { text: "{{ row.badge }}", variant: "{{ row.badgeTone }}" } } ]
+                    - { type: ui-data-table-column, props: { field: from, label: From } }
+        - type: ui-tab-panel
+          props: { value: settings, label: "Settings for {{ svc }}" }
+          children:
+            - type: ui-card
+              props: { title: "{{ svc }}'s own settings", description: "Empty takes the {{ profile }} profile's value (shown greyed). Lists are comma-separated. Saved now, live on the next deploy." }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: if
+                      props: { when: "{{ resp && resp.error }}" }
+                      children: [ { type: ui-alert, props: { variant: destructive, title: Not saved, description: "{{ resp.error }}" } } ]
+                    - type: element
+                      style: { display: grid, gap: 14, grid-template-columns: "repeat(auto-fill, minmax(260px, 1fr))" }
+                      children:
+                        - { type: include, props: { name: setting, with: { label: Run as user, key: user, f: "{{ fields.user }}", hint: "e.g. 101 or 65532:65532" } } }
+                        - { type: include, props: { name: setting, with: { label: Read-only root filesystem, key: readOnly, f: "{{ fields.read_only }}", hint: "true or false" } } }
+                        - { type: include, props: { name: setting, with: { label: Writable paths (tmpfs), key: tmpfs, f: "{{ fields.tmpfs }}", hint: "/tmp, /var/run" } } }
+                        - { type: include, props: { name: setting, with: { label: Drop all capabilities, key: capDropAll, f: "{{ fields.cap_drop_all }}", hint: "true or false" } } }
+                        - { type: include, props: { name: setting, with: { label: Capabilities added back, key: capAdd, f: "{{ fields.cap_add }}", hint: NET_BIND_SERVICE } } }
+                        - { type: include, props: { name: setting, with: { label: No new privileges, key: nnp, f: "{{ fields.no_new_privileges }}", hint: "true or false" } } }
+                        - { type: include, props: { name: setting, with: { label: Process limit, key: pids, f: "{{ fields.pids_limit }}", hint: "512" } } }
+                        - { type: include, props: { name: setting, with: { label: Memory limit, key: memory, f: "{{ fields.memory }}", hint: 512M } } }
+                        - { type: include, props: { name: setting, with: { label: CPU limit, key: cpus, f: "{{ fields.cpus }}", hint: "1.0" } } }
+                        - { type: include, props: { name: setting, with: { label: Log size per file, key: logSize, f: "{{ fields.log_max_size }}", hint: 10m } } }
+                        - { type: include, props: { name: setting, with: { label: Log files kept, key: logFiles, f: "{{ fields.log_max_file }}", hint: "3" } } }
+                    - type: element
+                      style: { display: flex, gap: 8, justify-content: flex-end }
+                      children:
+                        - type: ui-button
+                          props: { label: Save and review the Plan, variant: outline }
+                          on:
+                            click:
+                              - { action: submit, endpoint: /api/hardening, body: { org: "{{ org }}", op: service, wl: "{{ wl.name }}", svc: "{{ svc }}", plan: true, set: { user: "{{ user }}", read_only: "{{ readOnly }}", tmpfs: "{{ tmpfs }}", cap_drop_all: "{{ capDropAll }}", cap_add: "{{ capAdd }}", no_new_privileges: "{{ nnp }}", pids_limit: "{{ pids }}", memory: "{{ memory }}", cpus: "{{ cpus }}", log_max_size: "{{ logSize }}", log_max_file: "{{ logFiles }}" } }, into: resp }
+                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                        - type: ui-button
+                          props: { label: Save }
+                          on:
+                            click:
+                              - { action: submit, endpoint: /api/hardening, body: { org: "{{ org }}", op: service, wl: "{{ wl.name }}", svc: "{{ svc }}", set: { user: "{{ user }}", read_only: "{{ readOnly }}", tmpfs: "{{ tmpfs }}", cap_drop_all: "{{ capDropAll }}", cap_add: "{{ capAdd }}", no_new_privileges: "{{ nnp }}", pids_limit: "{{ pids }}", memory: "{{ memory }}", cpus: "{{ cpus }}", log_max_size: "{{ logSize }}", log_max_file: "{{ logFiles }}" } }, into: resp }
+                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

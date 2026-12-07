@@ -22,24 +22,27 @@ targets) are still open.
 
 ## Usage
 
-`ikit tui` opens a terminal UI (ratatui) over the whole flow below: orgs, profiles, registry,
-targets, workloads, groups and services, plan/apply/destroy, routes, hooks, resources, runs,
-backups, storage, networks, scripts and MCP tokens. On Workloads, `u` brings a whole env up
-with `ikit up` (its prompts run in the terminal) and `U` is its dry run. It runs these same commands underneath
-(`-o json` for lists), so locking, syncing and prompts behave exactly as on the command line;
-`:` runs any other `ikit` command from inside it.
-
-`ikit-console` is a web console on this machine over the same commands; see
-[crates/ikit-console](crates/ikit-console/README.md).
+`ikit-console` is a web console on this machine over the whole flow below. It runs these same
+commands underneath (`-o json` for lists), so locking, syncing and prompts behave exactly as on
+the command line; see [crates/ikit-console](crates/ikit-console/README.md).
 
 ```bash
 ikit init                                          # creates ~/.ikit; re-run after upgrading ikit
-ikit org create acme --display-name "Acme Corp"    # own state.db; registry seeded with postgres, redis, ...
-ikit org create globex --prefix gx --envs dev,uat,prod
+ikit org create acme --display-name "Acme Corp"    # own state.db; its registry starts empty
+ikit org create globex --prefix gx --envs dev,uat,prod --color '#f97316'
+ikit org set acme --color '#22c55e' --logo https://acme.dev/logo.svg   # the console's accent and logo for it
 ikit org use acme                                  # or --org globex / IKIT_ORG=globex per command
 
+ikit registry builtin list                         # ready-made postgres and valkey
+ikit registry builtin add postgres valkey          # with healthchecks, volumes and env
 ikit registry list --category data
 ikit registry show postgres
+ikit registry search --category data               # official images on Docker Hub; or `search rabbitmq`
+ikit registry tags rabbitmq                        # its version tags, newest first (any registry)
+ikit registry add rabbitmq --category data --version 4.4.1 --image rabbitmq:4.4.1 \
+  --icon https://…/logo.png                          # the logo from `registry search -o json`
+ikit registry icons                                # fill in Docker Hub logos for services without one
+ikit registry set orders-api --description "Orders" --icon ""   # "" clears a field
 ikit registry add orders-api --category app --version 1.4.2 \
   --image ghcr.io/acme/orders-api:1.4.2 --port 8080:http \
   --env LOG_LEVEL=info --secret-env STRIPE_KEY --depends-on 'postgres@^16'
@@ -54,20 +57,26 @@ ikit target test laptop
 ikit wl create --env dev --target laptop           # creates and selects wl-acme-dev-001
 ikit wl list --all-orgs
 ikit wl use gx-uat-001                             # also switches to org globex
-ikit sg add data                                   # interactive picker
+ikit svc add postgres@16                           # one service, in its registry category's group
+ikit svc add orders-api@^1 redis --with-deps       # several at once; --group app puts them all in one group
+ikit svc add postgres@16 --name reports-db         # a second postgres under its own name
+ikit sg add data                                   # interactive picker for one group
 ikit sg add app --services 'orders-api@^1' --with-deps --set orders-api.LOG_LEVEL=debug
+ikit svc edit postgres --group platform --to '^17' POSTGRES_DB=orders  # all checked first, then saved
+ikit svc rm redis worker                           # one or several; `ikit sg rm <group>` for a whole group
 ikit svc upgrade postgres --to '^17'
-ikit svc publish orders-api 8080:8080             # host:container, on every interface
-ikit svc publish postgres 127.0.0.1:5432:5432      # bind:host:container, this host only
+ikit svc publish orders-api 8080:8080             # host:container, on 127.0.0.1 (this machine only)
+ikit svc publish postgres 10.147.20.5:5432:5432    # bind:host:container, one private address
+ikit svc publish orders-api 0.0.0.0:8080:8080     # every interface: plan warns, prod refuses
 ikit svc publish orders-api 8080                  # container port only: ikit picks a free host port
-ikit svc publish traefik --auto [--bind 127.0.0.1]  # every declared port, at picked host ports
+ikit svc publish traefik --auto [--bind 10.0.0.4] # every declared port, at picked host ports
 ikit target ports vm-1                            # host ports in use or claimed, and what is free
 ikit wl show
 
 ikit registry login ghcr.io --username octocat     # token from a prompt or IKIT_REGISTRY_PASSWORD
 ikit render                                        # the compose file (secret values not shown)
-ikit plan                                          # what apply would change on the target
-ikit apply                                         # docker compose up --wait, locally or over SSH
+ikit plan                                          # every compose field apply would change; exits 3 while another run holds the lock
+ikit apply                                         # docker compose up --wait, locally or over SSH; exits 3 when locked
 ikit status
 ikit status --drift [--all]                        # containers vs the applied files; exits 2 on drift
 ikit apply --force                                 # re-apply with no plan changes (repairs drift)
@@ -101,7 +110,7 @@ ikit org clone s3://backups/ikit/state/acme --aws-profile me --region eu-central
 ikit org status | pull [--discard] | unlock --force | remote show | remote rm
 ikit org history | restore <gen> [--with-secrets] | push   # push: retry what a failed command left
 ikit identity create | show                       # this machine's key for encrypted org secrets
-ikit org secrets init [--recipient <key>]         # keychain -> secrets/org.age (remote set does it too)
+ikit org secrets init [--recipient <key>]         # start secrets/org.age (any change does it too)
 ikit org secrets list | grant <key> --as alice [--env prod] | revoke <key|label> [--env prod]
 ikit org secrets split prod [--recipient <key>] | merge prod | check | forget-keychain
 
@@ -158,7 +167,7 @@ ikit res list [--all] | show sim.jobs              # created by the next `ikit a
 ikit res bind sim.jobs aws-sqs                     # this one elsewhere (before it exists)
 ikit res adopt sim.assets acme-dev-simulation-b88b643e   # use an existing bucket or queue
 ikit res rm sim.jobs [--keep]                      # after `ikit svc rm sim`
-ikit wl rm wl-acme-dev-002 --delete-resources      # or --keep-resources
+ikit wl rm wl-acme-dev-002 --delete-resources      # or --keep-resources; --empty-buckets deletes their files too
 ikit res backend iam-policy aws-sqs                # boundary + provisioning policies to apply
 ikit res backend set aws-sqs --per-service-keys --boundary arn:aws:iam::123456789012:policy/ikit-acme-boundary
 ikit res keys [--all] | rm sim [--keep]            # each service's own IAM user and key
@@ -238,15 +247,20 @@ Setting up, joining, offboarding and recovering a shared org: [docs/team.md](doc
 
 ### Encrypted secrets
 
-- `ikit org secrets init` (and `org remote set`) moves an org's secrets from the keychain into
-  `secrets/org.age`, encrypted with [age](https://age-encryption.org/v1) to the public keys in
-  `recipients/org.txt`. Both files travel with the remote state; nothing is ever stored in clear.
-  The keychain copies stay until `ikit org secrets forget-keychain`.
+- Every org keeps its secrets in `secrets/org.age`, encrypted with
+  [age](https://age-encryption.org/v1) to the public keys in `recipients/org.txt`. Both files
+  travel with the remote state; nothing is ever stored in clear, and nothing in the OS keychain.
+  A new org starts with the file. An org from an older ikit that kept its secrets in the
+  keychain has them moved in by the first command that changes it (or by `ikit org secrets init`,
+  which can add a `--recipient` such as a recovery key); each secret is read back from the file
+  before its keychain copy is deleted. Until then, commands that need its secrets refuse.
+  `forget-keychain` deletes any copies an older ikit left behind.
 - `org secrets split prod` gives an environment its own file (`secrets/prod.age`,
   `recipients/prod.txt`) for a smaller group: secrets of `prod` workloads and their hooks live
   there; `grant|revoke --env prod` manage it; `merge prod` folds it back into `org.age`.
-- Each person runs `ikit identity create` once; the private key stays in the keychain and the
-  printed `age1…` key is what a teammate grants. SSH keys work too: grant an `ssh-ed25519` public
+- Each person runs `ikit identity create` once; the private key goes to
+  `~/.config/ikit/identity.txt` (mode 600; a key an older ikit kept in the keychain is moved
+  there) and the printed `age1…` key is what a teammate grants. SSH keys work too: grant an `ssh-ed25519` public
   key and pass `--identity-file ~/.ssh/id_ed25519` (unencrypted keys only). CI sets
   `IKIT_AGE_IDENTITY` to a key from `ikit identity create --print-only`.
 - Only a current recipient can change the secrets or who can read them. A revoked key cannot
@@ -269,7 +283,7 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   what the target actually has.
 - `compose.yaml` holds everything except secret values; they go to `secrets.compose.yaml`. Both
   files are owner-only (0600). `$` in values is escaped, so passwords reach containers verbatim.
-- Env values come from the registry defaults, values set with `ikit svc set`, the keychain, and
+- Env values come from the registry defaults, values set with `ikit svc set`, the org's secrets, and
   `from:` references (`service:<name>.host`, `.port`, `.port.<name>`, `.env.<VAR>`, and
   `.url`, the service's first route).
 - Several workloads can share a target: each is its own Compose project with its own network.
@@ -283,6 +297,10 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
 - Ports listed under `ports.reserved` in `config.yaml` (e.g. `[5432, 9000-9100]`) can never be
   published: `svc publish` refuses them and `plan` blocks them. ikit itself never hands out
   `1-1023` or `9993`.
+- A port without a bind address listens on `127.0.0.1`. One on every interface (`0.0.0.0`, or
+  an older port with no address) is reachable past UFW, since Docker writes its own iptables
+  rules: `plan` warns about it with the command that restricts it, and envs listed in
+  `ports.refuse_all_interfaces` (default `[prod]`) refuse it and block `apply`.
 - `svc publish <svc> <container port>` (or `--auto` for every declared port) picks the lowest
   free host port in `ports.range` (default 10000-19999). Picked ports stay with the service
   until removed. See [docs/ports.md](docs/ports.md).
@@ -338,7 +356,7 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   path routes is wrapped in an `if_not` guard, so its directives and snippet only apply to
   requests that no path route takes.
 - `route auto on` keeps a route for every service in the chosen groups that has a registry port
-  named `http` (or `--port-name`); routes follow `sg add`, `svc rm` and `svc upgrade`, and one
+  named `http` (or `--port-name`); routes follow `svc add`, `sg add`, `svc edit`, `svc rm` and `svc upgrade`, and one
   removed by hand is not added back. `edge.auto_routes` in `config.yaml` turns this on for new
   workloads. Manual routes always win.
 - `plan` shows site changes next to the Compose changes, and warns about domains that do not
@@ -381,19 +399,64 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   template: `from: "template:postgresql://{{env.DB_USER}}:{{env.DB_PASSWORD}}@{{service:postgres.host}}:{{service:postgres.port}}/{{env.DB_NAME}}"`.
   Placeholders are any reference, the service's own `env.<VAR>`, `org`, `workload`, `env`
   and `service`. A value is secret when any part is. A value set on the instance always wins.
+- A value set on the instance can itself be a template, so one environment can point a var
+  at another service without changing the image: `svc set api WORKER_URL='template:{{service:worker.internal_url}}'`
+  (`<wl>/<name>` for a linked workload's service). The console's Set dialog lists the
+  services the var can reach, each with the URL ikit fills in. Internal URLs use the
+  container port from the registry, not a published host port, so they stay put across deploys.
 - `generate: password | hex32 | base64-32` on a secret var: ikit creates the value when the
   service is added (or upgraded to a version that declares it) and keeps it in the org's
   secret store, so passwords, keys and peppers are never pasted. `svc set <svc> --generate
   <VAR>` creates or rotates one.
+- `ikit registry wire <svc>|--all` has ikit set the values it can supply itself, so creating
+  a workload asks only for what needs a person (an SMTP password, a third party's key). A
+  database URL (`DATABASE_URL`, `*_DATABASE_URL`, `*_DATABASE__URL`) gets the service its own
+  role and database (`DB_NAME`, `DB_USER`, a generated `DB_PASSWORD`; the org gets the
+  `create-service-dbs` script, attached as a post-data hook) and is built from the org's
+  postgres; a worker named `<svc>-…` shares `<svc>`'s database. Redis/Valkey URLs, hosts and
+  ports read the key-value service; a bucket value (`STORAGE_BUCKET`, `*_BUCKET`, `*_STORAGE__BUCKET`) or
+  `SQS_QUEUE_URL` gives the service a bucket (`assets`) or queue (`jobs`) ikit makes per
+  workload, and the bucket name, queue URL, access keys, region and endpoint read it (a worker
+  `<svc>-…` uses `<svc>`'s; Create workload's Access step asks where they go); AMQP URLs (`AMQP_URL`, `*_RABBITMQ__URL`, …) are built from
+  the org's RabbitMQ (one declaring `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`); `<SERVICE>_URL` reads that service's `internal_url`; a
+  frontend URL reads the public URL of the one service tagged `frontend`; internal keys
+  (`*_ENCRYPTION_KEY`, `JWT_SECRET`, peppers, …) and data services' own passwords are
+  generated; known data images without a port get their standard one. Anything unsure stays
+  asked (`--keep VAR` keeps one asked), and `wire` says what would let it set more: a service
+  to declare its port, or one service to carry the `frontend` tag. `registry add` does this
+  by itself unless `--no-wire`; the console's service page offers it as "Let ikit set these".
+- `registry add` without `--port` reads the ports the image declares (`EXPOSE`, via `docker
+  buildx imagetools`, with docker's logins); when the image exposes one and the service sets
+  `PORT`/`SERVER_PORT`/`HTTP_PORT`/`APP_PORT`, that number is used, since the app listens
+  there. `--no-image-ports` skips it; if the image can't be read, the service is still added
+  and a warning says which `--port` to set.
+- A port browsers use (a UI, its API) is declared with `--public-port PORT[:NAME]` ("Add
+  ports browsers use" on the console's service page): `ikit open` publishes it, and other
+  services' `public_url` references point at it once it is.
 - `shm_size` in a version's spec sets the container's `/dev/shm`.
+- A saved stack belongs to the org (`orgs/<org>/stacks/<name>/`, synced with its remote
+  state): everyone in the org sees it in `ikit stack list` and the console's Launch a stack,
+  and launches it by name, `ikit up <name>`. `--dir` writes a folder elsewhere instead.
+- Saving a workload as a stack (`ikit wl save-stack`) turns what a person supplies into the
+  stack's questions instead of copying this env's values: every var that is required without a
+  default, or carries `ask:` or `ask_key:` (`from:` and generated ones excepted), and one
+  domain question per route to a service. A plain value keeps this env's value as an `example`
+  hint only. `ask_key: smtp_pass` names the question, so every var with that key (each
+  service's SMTP password) is asked once; `ask_scope: org` asks it once for every env of the
+  org. `ask:` gives the prompt, but it also puts the var on the console's First login form, so
+  use `ask_key` alone for anything else.
 
 ### Drift
 
 `ikit status --drift` compares what runs on the target with the files last applied there:
 missing, stopped and unhealthy containers, containers created from a different config (Compose's
 `config-hash` label against `docker compose config --hash`), and extra containers in the project.
-Definition changes that were never applied are counted separately (`ikit plan` shows them). It
-exits 2 on drift, so cron or CI can alert; `ikit apply --force` recreates the containers.
+For a modified container it names the fields that differ (image, user, read-only root,
+capabilities, security options, pids limit, restart policy, plain env), as in ikit and as
+running; secret values never show. Definition changes that were never applied are counted
+separately (`ikit plan` shows them, every field with its kind, and the service's compose before
+and after in its JSON). It exits 2 on drift, so cron or CI can alert; `ikit apply --force`
+recreates the containers.
 
 ### Hooks
 
@@ -408,12 +471,12 @@ exits 2 on drift, so cron or CI can alert; `ikit apply --force` recreates the co
 - Shell hooks run with `sh -c` in a service's container (`--service`) or on the target host in
   the compose project folder, with `IKIT_ORG`, `IKIT_WORKLOAD`, `IKIT_ENV`, `IKIT_TARGET`,
   `IKIT_PHASE` and `IKIT_RUN_ID` set.
-- HTTP hooks keep their URL (which usually carries a token) in the keychain. `{{workload}}`,
+- HTTP hooks keep their URL (which usually carries a token) in the org's secrets. `{{workload}}`,
   `{{env}}`, `{{phase}}` and friends are replaced in the body and headers; a JSON body gets
   `content-type: application/json`.
 - MCP hooks start an MCP server over stdio on the machine running ikit, call one tool and stop
   it. Placeholders are replaced in the JSON arguments' string values; the `IKIT_*` vars are set
-  in the server's environment; `--secret-env NAME` values go to the keychain (read from the same
+  in the server's environment; `--secret-env NAME` values go to the org's secrets (read from the same
   variable in your shell, or prompted for). A result with `isError` counts as a failure.
 
 SQL hooks:
@@ -455,7 +518,7 @@ See [docs/scripts.md](docs/scripts.md) for the full design and examples.
 ### ZeroTier
 
 - ikit talks to the ZeroTier Central API v2 (New Central). A `zerotier` profile holds a service
-  account's API key (keychain), the `org_id`, an optional `network_group` for new networks
+  account's API key (in the org's secrets), the `org_id`, an optional `network_group` for new networks
   (default: the org's only group, or a new `ikit` group when it has none) and an optional
   `api_url` (default `https://central.zerotier.com/api/v2`). Legacy v1 tokens are not accepted.
 - `net zt create` makes a private network with a managed route and address pool (default: the
@@ -480,11 +543,12 @@ See [docs/scripts.md](docs/scripts.md) for the full design and examples.
 ### MCP
 
 `ikit mcp serve` serves one org over stdio. Read tools: `workload_list`, `workload_show`,
-`target_list`, `registry_list`, `registry_show`, `registry_outdated`, `hook_list`, `deploy_plan`,
+`target_list`, `registry_list`, `registry_show`, `registry_outdated`, `catalog_search`, `image_tags`, `hook_list`, `deploy_plan`,
 `deploy_status`, `deploy_drift`, `workload_runs`, `route_list`. Prompts: `diagnose_workload`,
 `plan_upgrades` and `review_plan`. Definition tools (`workload_create`, `service_add`,
-`service_set_env`, `service_publish`, `hook_add_sql`, `route_add`, `route_remove`) and deploy tools (`deploy_apply`, `deploy_destroy`) only work
-where `orgs/<org>/mcp.yaml` allows them:
+`service_edit`, `service_remove`, `service_set_env`, `service_publish`, `hook_add_sql`, `route_add`, `route_remove`) and deploy tools (`deploy_apply`, `deploy_destroy`) only work
+where `orgs/<org>/mcp.yaml` allows them. `service_remove` and `deploy_destroy` return a
+confirmation token first, which the user must approve:
 
 ```yaml
 mutate: true
@@ -536,14 +600,19 @@ State lives in `~/.ikit` (override with `--home` or `IKIT_HOME`). Each org is fu
     └── workloads/<name>.yaml # spec generated after every change (not read back yet)
 ```
 
-- Workloads are named `<prefix>-<env>-<nnn>`, e.g. `wl-acme-dev-001`. Prefixes are unique across
-  orgs, so a name always identifies its org.
+- Workloads are named `<env>-<prefix>-<nnnnn>`, e.g. `dev-wl-acme-00001`, unless created with
+  `--name`: a template of `{org}`, `{prefix}`, `{env}`, `{target}` and `{nnnnn}` (the env's
+  next number). Prefixes are unique across orgs, so a generated name identifies its org; a
+  chosen one without `{prefix}` may not, and two orgs' workloads of the same name on one
+  target would share a compose project. Workloads made before keep their
+  `<prefix>-<env>-<nnn>` names, and their buckets, queues and IAM boundary are unchanged:
+  resources are always named `<prefix>-…`.
 - `state.db` is copied to `state.db.bak-<version>` before each schema migration.
 - A home created before orgs existed is moved into the `default` org by `ikit init`, keeping
   the `wl` prefix, so existing names don't change.
-- Secrets (profile tokens and keys, service env vars marked `secret`) are kept in the OS keychain
-  under the service `ikit`, namespaced per org (`org/<org>/...`), or in the org's encrypted
-  `secrets/org.age` once it has one; never in `state.db` or the spec files. Enter them at a prompt, or via
+- Secrets (profile tokens and keys, service env vars marked `secret`) are kept only in the org's
+  encrypted `secrets/org.age`, namespaced per org (`org/<org>/...`); never in the OS keychain,
+  `state.db` or the spec files. Enter them at a prompt, or via
   `IKIT_SECRET_<FIELD>` for profiles and `IKIT_SECRET_<SERVICE>_<VAR>` for services.
 
 ## Layout
@@ -553,7 +622,7 @@ State lives in `~/.ikit` (override with `--home` or `IKIT_HOME`). Each org is fu
 | `ikit-core` | Domain model and validation, no I/O |
 | `ikit-state` | `StateStore` trait and the SQLite backend (sqlx, migrations in `migrations/sqlite/`) |
 | `ikit-provider` | Pure rendering of workloads to compose files, and the plan diff |
-| `ikit-app` | Use cases shared by the CLI and the MCP server; keychain access, deploys |
+| `ikit-app` | Use cases shared by the CLI and the MCP server; encrypted secrets, deploys |
 | `ikit-net` | ZeroTier Central API client and `zerotier-cli` output parsing |
 | `ikit-mcp` | MCP server (rmcp; stdio, or streamable HTTP with bearer tokens) over `ikit-app` |
 | `ikit-cli` | The `ikit` binary: clap commands, prompts, table/JSON output |

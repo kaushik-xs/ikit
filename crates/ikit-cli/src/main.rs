@@ -5,6 +5,17 @@ use std::time::Duration;
 use clap::{ArgAction, Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
+/// `0.3.0 (39dd536, built 2026-12-03 14:02 UTC)`: the release and the build, so two
+/// binaries from different commits are told apart.
+const BUILD: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("IKIT_BUILD_COMMIT"),
+    ", built ",
+    env!("IKIT_BUILD_DATE"),
+    ")"
+);
+
 mod access;
 mod cmd;
 mod output;
@@ -16,7 +27,7 @@ use output::Output;
 #[derive(Debug, Parser)]
 #[command(
     name = "ikit",
-    version,
+    version = BUILD,
     about = "Create, update, destroy and manage infrastructure components"
 )]
 struct Cli {
@@ -40,8 +51,8 @@ struct Cli {
     #[arg(long, global = true)]
     no_input: bool,
 
-    /// Private key for orgs with encrypted secrets: an age key file, or an unencrypted SSH
-    /// key with its .pub beside it (default: IKIT_AGE_IDENTITY, then the keychain).
+    /// Private key for orgs' encrypted secrets: an age key file, or an unencrypted SSH key
+    /// with its .pub beside it (default: IKIT_AGE_IDENTITY, then ~/.config/ikit/identity.txt).
     #[arg(long, global = true, env = "IKIT_IDENTITY_FILE", value_name = "FILE")]
     identity_file: Option<PathBuf>,
 
@@ -84,7 +95,7 @@ enum Command {
     /// Manage targets: the VMs and Kubernetes clusters workloads run on.
     #[command(subcommand)]
     Target(cmd::target::TargetCmd),
-    /// Manage workloads (<prefix>-<env>-<nnn>, e.g. wl-acme-dev-001).
+    /// Manage workloads (named <env>-<prefix>-<nnnnn>, e.g. dev-wl-acme-00001, unless given a name).
     #[command(subcommand, name = "wl", alias = "workload")]
     Workload(cmd::workload::WorkloadCmd),
     /// Manage a workload's service groups (app, platform, data).
@@ -137,6 +148,13 @@ enum Command {
         #[arg(long, short)]
         timestamps: bool,
     },
+    /// Restart the workload's containers on its target (all of them, or these services), without
+    /// recreating them: the same image, env and volumes. For a stuck service; `apply --force`
+    /// recreates instead.
+    Restart {
+        /// Services to restart (default: all of them).
+        services: Vec<String>,
+    },
     /// Stop and remove the workload's containers; the definition is kept.
     Destroy {
         /// Also delete its volumes (all data).
@@ -148,6 +166,9 @@ enum Command {
     /// Manage blob storage (S3/MinIO, Azure, GCS, local) for backups.
     #[command(subcommand)]
     Storage(cmd::storage::StorageCmd),
+    /// The stacks saved in the org: workloads written down to launch again (`ikit up <name>`).
+    #[command(subcommand)]
+    Stack(cmd::stack::StackCmd),
     /// Back up and restore database services.
     #[command(subcommand)]
     Backup(cmd::backup::BackupCmd),
@@ -159,6 +180,10 @@ enum Command {
     /// hosts, containers) resolved from ikit's state.
     #[command(subcommand)]
     Script(cmd::script::ScriptCmd),
+    /// Every credential the org keeps (service secrets, registry logins, provider profiles,
+    /// MCP tokens): where each is used, and rotation. Values are never shown.
+    #[command(subcommand)]
+    Cred(cmd::cred::CredCmd),
     /// Serve ikit tools to AI agents over MCP (stdio or HTTP).
     #[command(subcommand)]
     Mcp(cmd::mcp::McpCmd),
@@ -183,6 +208,46 @@ enum Command {
         #[arg(long)]
         all_orgs: bool,
     },
+    /// Open the workload to browsers: publish the browser-facing ports (`public: true` in
+    /// the registry: a UI, its API, a realtime socket) of it and the workloads it links to,
+    /// on this machine (127.0.0.1) or --bind ADDR, each on a free port that then stays. Env
+    /// vars reading `service:<name>.public_url` follow on the next `ikit apply`.
+    Open {
+        /// The address to publish on: 127.0.0.1 (this machine only, the default), a private
+        /// or ZeroTier address for your network.
+        #[arg(long, value_name = "ADDR")]
+        bind: Option<String>,
+        /// Only show where each browser-facing port is reached; change nothing.
+        #[arg(long)]
+        status: bool,
+    },
+    /// Expose a service on a domain through the target's reverse proxy, in one step: checks
+    /// the proxy is there (never installs it: `ikit target edge install`) and that the
+    /// domain's DNS points at the target, picks the port that faces browsers (`http`, else
+    /// the first), adds the route. Takes effect on the next `ikit apply`, which writes,
+    /// checks and reloads the Caddyfile and gets the certificate. `--check` only checks.
+    Expose {
+        service: String,
+        /// The domain, e.g. app.acme.com.
+        #[arg(long)]
+        domain: String,
+        /// Container port number or registry port name (default: `http`, else the first).
+        #[arg(long)]
+        port: Option<String>,
+        /// Path prefix, e.g. /api.
+        #[arg(long)]
+        path: Option<String>,
+        /// With --path: pass the prefix on instead of stripping it, for apps served under a
+        /// base path (e.g. /proxy on launchpad, or a Next.js basePath).
+        #[arg(long, requires = "path")]
+        keep_prefix: bool,
+        /// Only check the proxy and DNS; change nothing.
+        #[arg(long)]
+        check: bool,
+    },
+    /// This build of ikit: its release, the git commit it was built from and when
+    /// (`-o json` for tools such as ikit-console, which warns when it runs another build).
+    Version,
     /// Answer a question from what ikit knows, e.g. `ikit ask what is broken`. No AI is
     /// involved and nothing leaves this machine.
     Ask {
@@ -196,18 +261,17 @@ enum Command {
     /// the rest, shows what it would do, then sets up and deploys it. Run it again to repair
     /// or change the env.
     Up(cmd::up::UpArgs),
-    /// Open a terminal UI over the whole flow (orgs, registry, targets, workloads, deploys,
-    /// routes, hooks, ...). It runs these same commands underneath.
-    Tui,
 }
 
 impl Ctx {
     pub async fn app(&self) -> anyhow::Result<ikit_app::App> {
         let org = ikit_app::resolve_org(&self.paths, self.org.as_deref())?;
-        Ok(ikit_app::App::open(&self.paths, &org, self.secrets(&org)?).await?)
+        Ok(ikit_app::App::open(&self.paths, &org, self.secrets(&org)?)
+            .await?
+            .with_actor(cmd::deploy::actor()))
     }
 
-    /// The secret store `org` uses: its encrypted file, or the keychain.
+    /// The secret store `org` uses: its encrypted file.
     pub fn secrets(&self, org: &str) -> anyhow::Result<std::sync::Arc<dyn ikit_app::SecretStore>> {
         Ok(ikit_app::org_secret_store(
             &self.paths,
@@ -244,12 +308,40 @@ pub struct Ctx {
     pub output: Output,
     pub interactive: bool,
     pub identity: ikit_app::IdentityOptions,
-    /// Global flags given on the command line that must reach commands `ikit tui` runs.
+    /// Global flags given on the command line that must reach the ikit commands this one runs.
     pub forward: Vec<String>,
+}
+
+fn version(ctx: &Ctx) -> anyhow::Result<()> {
+    if ctx.output == Output::Json {
+        return output::print_json(&serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "commit": env!("IKIT_BUILD_COMMIT"),
+            "built": env!("IKIT_BUILD_DATE"),
+            "builtUnix": env!("IKIT_BUILD_UNIX").parse::<u64>().unwrap_or(0),
+        }));
+    }
+    println!("ikit {BUILD}");
+    Ok(())
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let result = run().await;
+    // Another run holds the workload's lock: exit 3, so scripts can wait and retry.
+    if let Err(e) = &result
+        && matches!(
+            e.downcast_ref::<ikit_app::AppError>(),
+            Some(ikit_app::AppError::Locked(_))
+        )
+    {
+        eprintln!("Error: {e}");
+        std::process::exit(3);
+    }
+    result
+}
+
+async fn run() -> anyhow::Result<()> {
     // Exit quietly when stdout is closed early (e.g. `ikit registry export | head`)
     // instead of panicking on a broken pipe.
     #[cfg(unix)]
@@ -269,6 +361,8 @@ async fn main() -> anyhow::Result<()> {
         interactive: !cli.no_input && std::io::stdin().is_terminal(),
         identity: ikit_app::IdentityOptions {
             file: cli.identity_file,
+            default_file: ikit_app::default_identity_file(),
+            legacy_keychain: true,
             ..Default::default()
         },
         forward,
@@ -289,6 +383,38 @@ async fn main() -> anyhow::Result<()> {
         }
         _ => None,
     };
+    // Secrets live only in the org's encrypted file: a command that changes an org still on
+    // the keychain moves them first, holding the remote lock (taken above) so two machines
+    // never each start a file. `org secrets init` does it itself, with its --recipients.
+    if let Some(org) = &org
+        && access == Access::Write
+        && !cli.command.inits_secrets()
+    {
+        let moved = ikit_app::org_secrets_migrate(
+            &ctx.paths,
+            org,
+            &ctx.identity,
+            std::sync::Arc::new(ikit_app::KeyringStore),
+            vec![],
+        )
+        .await;
+        match moved {
+            Ok(Some(r)) => warn(format!(
+                "moved org `{org}`'s {} secret(s) from the keychain into {}",
+                r.moved.len(),
+                r.file.display()
+            )),
+            Ok(None) => {}
+            Err(e) => {
+                if let Some(session) = session {
+                    let _ = session.finish().await;
+                }
+                return Err(anyhow::anyhow!(
+                    "moving org `{org}`'s secrets out of the keychain: {e}"
+                ));
+            }
+        }
+    }
     let Some(session) = session else {
         return dispatch(&ctx, cli.command).await;
     };
@@ -336,7 +462,9 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
         Command::Hook(c) => cmd::hook::run(ctx, c).await,
         Command::Script(c) => cmd::script::run(ctx, c).await,
         Command::Storage(c) => cmd::storage::run(ctx, c).await,
+        Command::Stack(c) => cmd::stack::run(ctx, c).await,
         Command::Backup(c) => cmd::backup::run(ctx, c).await,
+        Command::Cred(c) => cmd::cred::run(ctx, c).await,
         Command::Mcp(c) => cmd::mcp::run(ctx, c).await,
         Command::Net(c) => cmd::net::run(ctx, c).await,
         Command::Route(c) => cmd::route::run(ctx, c).await,
@@ -353,6 +481,7 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
         Command::Status { drift: false, .. } => cmd::deploy::status(ctx).await,
         Command::Status { drift: true, all } => cmd::deploy::drift(ctx, all).await,
         Command::Destroy { volumes, yes } => cmd::deploy::destroy(ctx, volumes, yes).await,
+        Command::Restart { services } => cmd::deploy::restart(ctx, &services).await,
         Command::Logs {
             services,
             follow,
@@ -361,14 +490,23 @@ async fn dispatch(ctx: &Ctx, command: Command) -> anyhow::Result<()> {
             timestamps,
         } => cmd::deploy::logs(ctx, &services, follow, tail, since, timestamps).await,
         Command::Doctor { all_orgs } => cmd::doctor::run(ctx, all_orgs).await,
+        Command::Version => version(ctx),
+        Command::Open { bind, status } => cmd::deploy::open(ctx, bind.as_deref(), status).await,
+        Command::Expose {
+            service,
+            domain,
+            port,
+            path,
+            keep_prefix,
+            check,
+        } => cmd::route::expose(ctx, &service, &domain, port, path, keep_prefix, check).await,
         Command::Ask { question } => cmd::doctor::ask(ctx, &question.join(" ")).await,
         Command::Env(c) => cmd::env::run(ctx, c).await,
-        Command::Tui => cmd::tui::run(ctx).await,
     }
 }
 
-/// The global flags `ikit tui` passes on to the commands it runs (--org and --wl follow the
-/// TUI's own selection instead). Values that came from the environment reach them anyway.
+/// The global flags passed on to ikit commands this one runs (e.g. `ikit env`); --org and --wl
+/// are given per command instead. Values that came from the environment reach them anyway.
 fn forwarded_flags(cli: &Cli) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(home) = &cli.home {
@@ -472,6 +610,110 @@ mod reference {
         assert!(
             have == want,
             "docs/cli.md is out of date; run `UPDATE_CLI_REFERENCE=1 cargo test -p ikit-cli reference`"
+        );
+    }
+}
+
+/// The console's Manage catalog (`crates/ikit-console/ui/tools.yaml`) runs these commands:
+/// every subcommand and flag it names must exist, so a rename here can't quietly break a
+/// button there.
+#[cfg(test)]
+mod console_catalog {
+    use clap::CommandFactory;
+
+    fn has_flag(cmd: &clap::Command, root: &clap::Command, flag: &str) -> bool {
+        let matches = |a: &clap::Arg| match flag.strip_prefix("--") {
+            Some(long) => {
+                a.get_long() == Some(long)
+                    || a.get_all_aliases().is_some_and(|al| al.contains(&long))
+            }
+            None => flag.len() == 2 && a.get_short() == flag.chars().nth(1),
+        };
+        cmd.get_arguments().any(matches)
+            || root
+                .get_arguments()
+                .any(|a| a.is_global_set() && matches(a))
+    }
+
+    /// Checks one argument template; the problems found.
+    fn check(root: &clap::Command, args: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cmd = root.clone();
+        let mut path = String::from("ikit");
+        let mut i = 0;
+        while i < args.len() {
+            let t = args[i].as_str();
+            i += 1;
+            // The rest is the script's (`--`), or a command ikit itself suggested (doctor's fix).
+            if t.contains("fix_args") {
+                return out;
+            }
+            if t == "--" {
+                break;
+            }
+            if t.starts_with('-') {
+                let flag = t.split(['?', '*', '=']).next().unwrap_or(t);
+                if !has_flag(&cmd, root, flag) {
+                    out.push(format!("`{path}` has no {flag}"));
+                }
+                continue;
+            }
+            if t.starts_with('{') {
+                continue;
+            }
+            if let Some(sub) = cmd.find_subcommand(t).cloned() {
+                path.push(' ');
+                path.push_str(t);
+                cmd = sub;
+            } else if cmd.has_subcommands() {
+                out.push(format!("`{path}` has no subcommand {t}"));
+                break;
+            }
+        }
+        if cmd.has_subcommands() && out.is_empty() {
+            out.push(format!("`{path}` needs a subcommand"));
+        }
+        out
+    }
+
+    #[test]
+    fn every_command_the_console_runs_exists() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../ikit-console/ui/tools.yaml");
+        let text = std::fs::read_to_string(file).unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).unwrap();
+        let root = crate::Cli::command();
+        let strings = |v: &serde_yaml_ng::Value| -> Vec<String> {
+            v.as_sequence()
+                .map(|s| {
+                    s.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut problems = Vec::new();
+        for s in doc["sections"].as_sequence().unwrap() {
+            let id = s["id"].as_str().unwrap_or("?");
+            for p in check(&root, &strings(&s["list"])) {
+                problems.push(format!("{id} (list): {p}"));
+            }
+            for a in s["actions"].as_sequence().into_iter().flatten() {
+                let aid = a["id"].as_str().unwrap_or("?");
+                let mut lists = vec![strings(&a["args"])];
+                for st in a["steps"].as_sequence().into_iter().flatten() {
+                    lists.push(strings(&st["args"]));
+                }
+                for l in lists.iter().filter(|l| !l.is_empty()) {
+                    for p in check(&root, l) {
+                        problems.push(format!("{id}.{aid}: {p}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "ui/tools.yaml and the CLI disagree:\n{}",
+            problems.join("\n")
         );
     }
 }

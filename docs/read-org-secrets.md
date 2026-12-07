@@ -2,58 +2,39 @@
 
 `ikit` decrypts `secrets/org.age` for you whenever a command needs a secret. Sometimes you want
 to look inside it yourself, for example to check a value after a grant or a restore. This page
-shows how to do that with `age` and `jq`, using the age identity that `ikit identity create`
-stored in the OS keychain.
+shows how to do that with `age` and `jq`, using this machine's private key, which
+`ikit identity create` writes to `~/.config/ikit/identity.txt`.
 
 The commands print secret values to your terminal. Run them only in a private terminal, and
 keep the output out of shared screens, logs and chat.
 
 ## Where the identity lives
 
-ikit stores the private key under service `ikit`, account `identity/default`:
+ikit takes the private key from, in order:
 
-| OS | Store | Read it with |
-| --- | --- | --- |
-| macOS | Keychain | `security` (built in) |
-| Linux | Secret Service (GNOME Keyring or KWallet) | `secret-tool` (`sudo apt install libsecret-tools`) |
+1. `--identity-file <file>` (or `IKIT_IDENTITY_FILE`): an age key file, or an unencrypted SSH key
+   with its `.pub` beside it.
+2. `IKIT_AGE_IDENTITY`: the key itself (`AGE-SECRET-KEY-…`), for example in CI or during
+   [recovery](team.md#recovery).
+3. `~/.config/ikit/identity.txt`, readable by you only (mode 600).
 
-If `IKIT_AGE_IDENTITY` is set (for example during [recovery](team.md#recovery)), ikit uses
-that instead of the keychain.
+ikit never keeps secrets or keys in the OS keychain. A key an older ikit left there is moved to
+`~/.config/ikit/identity.txt` the first time ikit looks for it.
 
-## macOS (bash or zsh)
-
-```sh
-age -d -i <(security find-generic-password -s ikit -a identity/default -w) \
-  ~/.ikit/orgs/<org>/secrets/org.age | jq .secrets
-```
-
-## Linux (bash or zsh)
+## Any shell
 
 ```sh
-age -d -i <(secret-tool lookup service ikit username identity/default) \
-  ~/.ikit/orgs/<org>/secrets/org.age | jq .secrets
-```
-
-## fish
-
-fish has no `<( … )`. Use `( … | psub)` instead:
-
-```fish
-# Linux
-age -d -i (secret-tool lookup service ikit username identity/default | psub) ~/.ikit/orgs/<org>/secrets/org.age | jq .secrets
-
-# macOS
-age -d -i (security find-generic-password -s ikit -a identity/default -w | psub) ~/.ikit/orgs/<org>/secrets/org.age | jq .secrets
+age -d -i ~/.config/ikit/identity.txt ~/.ikit/orgs/<org>/secrets/org.age | jq .secrets
 ```
 
 Replace `<org>` with the org name, e.g. `regere`. If you set `IKIT_HOME`, use
-`$IKIT_HOME/orgs/<org>` instead of `~/.ikit/orgs/<org>`.
+`$IKIT_HOME/orgs/<org>` instead of `~/.ikit/orgs/<org>`. An environment with its own file (see
+`ikit org secrets split`) is `secrets/<env>.age`.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| `security: command not found` | You are on Linux. Use the `secret-tool` command above. |
-| `fish: Invalid redirection target` | You used `<( … )` in fish. Use `( … \| psub)`. |
-| `secret-tool lookup` prints nothing | The keychain entry is missing or stored with other attributes. Run `secret-tool search --all service ikit` to see them (this also prints the values), or run `ikit identity create` if this machine has no key yet. |
+| `age: error: … no such file` for the identity | This machine has no key yet: run `ikit identity create`. |
 | `age: error: no identity matched any of the recipients` | Your key isn't granted on this org yet. See [Join the regere org](join-regere-org.md). |
+| No `secrets/org.age` in the org | The org is from an older ikit and still has its secrets in the keychain. Run `ikit --org <org> org secrets init` to move them. |

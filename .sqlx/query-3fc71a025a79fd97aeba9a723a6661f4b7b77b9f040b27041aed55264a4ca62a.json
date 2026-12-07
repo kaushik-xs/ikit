@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", name, display_name, description, category,\n                  tags_json AS \"tags_json: Json<Vec<String>>\", owner, homepage, icon, source,\n                  created_at AS \"created_at: DateTime<Utc>\", updated_at AS \"updated_at: DateTime<Utc>\"\n           FROM registry_services WHERE ?1 IS NULL OR name = ?1 ORDER BY name",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "display_name",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "description",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "category",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "tags_json: Json<Vec<String>>",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "owner",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "homepage",
+        "ordinal": 7,
+        "type_info": "Text"
+      },
+      {
+        "name": "icon",
+        "ordinal": 8,
+        "type_info": "Text"
+      },
+      {
+        "name": "source",
+        "ordinal": 9,
+        "type_info": "Text"
+      },
+      {
+        "name": "created_at: DateTime<Utc>",
+        "ordinal": 10,
+        "type_info": "Text"
+      },
+      {
+        "name": "updated_at: DateTime<Utc>",
+        "ordinal": 11,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3fc71a025a79fd97aeba9a723a6661f4b7b77b9f040b27041aed55264a4ca62a"
+}

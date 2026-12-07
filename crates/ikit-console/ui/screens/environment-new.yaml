@@ -1,0 +1,42 @@
+# New environment: adds a name to an org's environments (`ikit org add-env`). Nothing is
+# created on a target, nothing is deployed.
+# Data: org, orgOptions, envs (the org's current ones, comma separated).
+version: 1
+state:
+  eOrg: "{{ org }}"
+  eName: ""
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: [ { label: Environments, href: /environments }, { label: New environment } ] } }
+    - { type: include, props: { name: head-text, with: { title: New environment, text: "Adds a stage to the org, like uat or demo. Nothing is created or deployed: create workloads in it when you're ready." } } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-card
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: ui-field
+                  props: { label: Org, description: "{{ eOrg == org ? 'It has ' + envs + '.' : '' }}" }
+                  children: [ { type: ui-select, props: { options: "{{ orgOptions }}", bind: eOrg }, attrs: { aria-label: Org } } ]
+                - type: ui-field
+                  props: { label: Name, description: "Lowercase letters and digits, at most 16, starting with a letter. It becomes part of generated workload names: <env>-<prefix>-<nnnnn>." }
+                  children: [ { type: ui-input, props: { bind: eName, placeholder: uat } } ]
+        - type: ui-card
+          props: { title: Summary }
+          children:
+            - type: ui-description-list
+              props: { divided: true }
+              children:
+                - { type: ui-description-item, props: { label: Org, value: "{{ eOrg }}" } }
+                - { type: ui-description-item, props: { label: Environment, value: "{{ eName == '' ? '—' : lower(trim(eName)) }}" } }
+            - type: ui-button
+              props: { label: Add environment, disabled: "{{ trim(eName) == '' }}" }
+              style: { width: 100%, margin-top: 16 }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/environments/add, body: { org: "{{ eOrg }}", env: "{{ lower(trim(eName)) }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.url ? resp.url : '#notice' }}" }

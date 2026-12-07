@@ -1,0 +1,575 @@
+# Add services to a workload (`ikit svc add … --with-deps`), one or many at once. Two parts,
+# like Create workload, because what is asked for depends on what was picked:
+#  1. Which workload, which services and (optionally) which group; Continue posts the picks
+#     to /api/services/values, which answers with this page's address for them.
+#  2. (`chosen` set) Values and Review, asked for only the services picked and the
+#     dependencies the workload lacks; Add posts to /api/services.
+# Values go in fixed state keys v0…v63 (state keys are top-level only); `needs[i]` says
+# which service and variable slot i is for, and the server reads them in the same order.
+# Data: org, orgOptions, wl, wlOptions, groupOptions, group, services [{ name, label,
+# category, description, version, needs, present, versionOptions }], serviceOptions, and in
+# part 2 chosen [{ name, label, category, group, added, instance, service, constraint }]
+# (named instances last), instancesCsv, needs [{ service, key, secret, description }], servicesCsv,
+# depsAdded, stores [{ service, need, kind, apis, options }].
+# Backends for the services' own buckets and queues go in b0…b7 the same way: `stores[i]`
+# is the need and the backends that speak one of its APIs; '' leaves it on the env's default.
+version: 1
+state:
+  pickWl: '{{ wl }}'
+  picked: []
+  # Named instances (layout's named-instances): [{ id, service, name, version }].
+  inst: []
+  instSvc: ''
+  instN: 0
+  pickGroup: '{{ group }}'
+  step: values
+  furthest: null
+  deploy: false
+  v0: ''
+  v1: ''
+  v2: ''
+  v3: ''
+  v4: ''
+  v5: ''
+  v6: ''
+  v7: ''
+  v8: ''
+  v9: ''
+  v10: ''
+  v11: ''
+  v12: ''
+  v13: ''
+  v14: ''
+  v15: ''
+  v16: ''
+  v17: ''
+  v18: ''
+  v19: ''
+  v20: ''
+  v21: ''
+  v22: ''
+  v23: ''
+  v24: ''
+  v25: ''
+  v26: ''
+  v27: ''
+  v28: ''
+  v29: ''
+  v30: ''
+  v31: ''
+  v32: ''
+  v33: ''
+  v34: ''
+  v35: ''
+  v36: ''
+  v37: ''
+  v38: ''
+  v39: ''
+  v40: ''
+  v41: ''
+  v42: ''
+  v43: ''
+  v44: ''
+  v45: ''
+  v46: ''
+  v47: ''
+  v48: ''
+  v49: ''
+  v50: ''
+  v51: ''
+  v52: ''
+  v53: ''
+  v54: ''
+  v55: ''
+  v56: ''
+  v57: ''
+  v58: ''
+  v59: ''
+  v60: ''
+  v61: ''
+  v62: ''
+  v63: ''
+  # How each value is generated (genvalue::STRATEGIES ids), the last answer of
+  # /api/values/generate ({ slot, value } or { slot, error }), the secrets shown.
+  g0: ''
+  g1: ''
+  g2: ''
+  g3: ''
+  g4: ''
+  g5: ''
+  g6: ''
+  g7: ''
+  g8: ''
+  g9: ''
+  g10: ''
+  g11: ''
+  g12: ''
+  g13: ''
+  g14: ''
+  g15: ''
+  g16: ''
+  g17: ''
+  g18: ''
+  g19: ''
+  g20: ''
+  g21: ''
+  g22: ''
+  g23: ''
+  g24: ''
+  g25: ''
+  g26: ''
+  g27: ''
+  g28: ''
+  g29: ''
+  g30: ''
+  g31: ''
+  g32: ''
+  g33: ''
+  g34: ''
+  g35: ''
+  g36: ''
+  g37: ''
+  g38: ''
+  g39: ''
+  g40: ''
+  g41: ''
+  g42: ''
+  g43: ''
+  g44: ''
+  g45: ''
+  g46: ''
+  g47: ''
+  g48: ''
+  g49: ''
+  g50: ''
+  g51: ''
+  g52: ''
+  g53: ''
+  g54: ''
+  g55: ''
+  g56: ''
+  g57: ''
+  g58: ''
+  g59: ''
+  g60: ''
+  g61: ''
+  g62: ''
+  g63: ''
+  gen: null
+  shown: []
+  # The services whose values are folded away.
+  collapsed: []
+  b0: ''
+  b1: ''
+  b2: ''
+  b3: ''
+  b4: ''
+  b5: ''
+  b6: ''
+  b7: ''
+fragments:
+  # A service to pick: a card that toggles it in `picked`. One the workload already runs
+  # shows, but can't be picked (a second one needs `ikit svc add <svc> --name <name>`).
+  pick-card:
+    type: stack
+    props: { gap: 0 }
+    style: { display: contents }
+    children:
+      - type: if
+        props: { when: "{{ !s.present }}" }
+        children:
+          - type: element
+            props: { tag: button }
+            attrs:
+              type: button
+              class: "{{ includes(picked, s.name) ? 'k-opt on' : 'k-opt' }}"
+              aria-pressed: "{{ includes(picked, s.name) }}"
+            on:
+              click:
+                - { action: set_state, key: picked, value: "{{ toggle(picked, s.name) }}" }
+            children:
+              - type: element
+                style: { display: flex, gap: 10, align-items: center }
+                children:
+                  - { type: include, props: { name: svc-icon, with: { src: "{{ s.icon }}", glyph: "{{ s.glyph }}" } } }
+                  - { type: text, props: { value: "{{ s.label }}", tag: b } }
+              - { type: text, props: { value: "{{ s.description == '' ? s.name : s.description }}", tag: small } }
+              - { type: text, props: { value: "{{ s.version + (s.needs.length > 0 ? ' · asks for ' + s.needs.length + ' value' + (s.needs.length == 1 ? '' : 's') : '') }}", tag: small } }
+      - type: if
+        props: { when: "{{ s.present }}" }
+        children:
+          - type: element
+            class: [k-opt]
+            attrs: { title: "Already in this workload" }
+            style: { opacity: 0.5, cursor: default }
+            children:
+              - type: element
+                style: { display: flex, gap: 10, align-items: center }
+                children:
+                  - { type: include, props: { name: svc-icon, with: { src: "{{ s.icon }}", glyph: "{{ s.glyph }}" } } }
+                  - { type: text, props: { value: "{{ s.label }}", tag: b } }
+              - { type: text, props: { value: "Already in {{ wl }}: add another as a named instance below", tag: small } }
+  pick-group:
+    type: stack
+    props: { gap: 0 }
+    children:
+      - { type: text, props: { value: "{{ heading }}", tag: div }, attrs: { class: k-cat } }
+      - type: element
+        attrs: { class: k-pick }
+        children:
+          - type: list
+            props: { items: "{{ services }}", as: s }
+            style: { display: contents }
+            children:
+              - type: if
+                props: { when: "{{ s.category == cat }}" }
+                children: [ { type: include, props: { name: pick-card } } ]
+  # One value a picked service needs, in state key `slot`.
+  need-slot:
+    type: if
+    props: { when: "{{ needs.length > i }}" }
+    children:
+      - type: if
+        props: { when: "{{ needs[i].first }}" }
+        children:
+          # Each service's values are a panel: its header folds and opens them.
+          - type: element
+            props: { tag: button }
+            attrs: { type: button, aria-expanded: "{{ !includes(collapsed, needs[i].service) }}", title: "{{ includes(collapsed, needs[i].service) ? 'Show these values' : 'Hide these values' }}" }
+            style: { display: flex, gap: 8, align-items: baseline, width: 100%, text-align: start, background: none, border: none, border-top: "1px solid var(--k-line)", padding: "12px 0 0", margin-top: 4, color: inherit, font: inherit, cursor: pointer }
+            on: { click: { action: set_state, key: collapsed, value: "{{ toggle(collapsed, needs[i].service) }}" } }
+            children:
+              - { type: text, props: { tag: span, value: "{{ includes(collapsed, needs[i].service) ? '▸' : '▾' }}" }, attrs: { class: mut }, style: { width: 12 } }
+              - { type: text, props: { tag: b, value: "{{ needs[i].service }}" } }
+              - { type: text, props: { tag: span, value: "{{ needs[i].count + (needs[i].count == 1 ? ' value' : ' values') }}" }, attrs: { class: mut }, style: { font-size: 12 } }
+      - type: if
+        props: { when: "{{ !includes(collapsed, needs[i].service) }}" }
+        children:
+          - type: ui-field
+            props:
+              label: "{{ needs[i].key + (needs[i].secret ? ' (secret)' : '') + ' · ' + needs[i].service }}"
+              description: "{{ needs[i].description == '' ? (needs[i].secret ? 'Kept in the encrypted org secrets file, never shown again.' : 'Required by the service. Leave it empty to set it to an empty value.') : needs[i].description }}"
+            children:
+              - type: element
+                style: { display: flex, gap: 8, align-items: center, flex-wrap: wrap }
+                children:
+                  - type: ui-input-group
+                    style: { flex: "1 1 240px" }
+                    children:
+                      # Two inputs on the same key: an input's type isn't changed in place.
+                      - type: if
+                        props: { when: "{{ needs[i].secret && !includes(shown, slot) }}" }
+                        children:
+                          - { type: ui-input, props: { bind: "{{ slot }}", type: password, placeholder: "••••••••" } }
+                      - type: if
+                        props: { when: "{{ !needs[i].secret || includes(shown, slot) }}" }
+                        children:
+                          - { type: ui-input, props: { bind: "{{ slot }}", type: text, placeholder: "{{ needs[i].key }}" }, attrs: { autocomplete: "off", spellcheck: "false" } }
+                      # The eye: a secret is hidden until it's asked for.
+                      - type: if
+                        props: { when: "{{ needs[i].secret && !includes(shown, slot) }}" }
+                        children:
+                          - type: ui-button
+                            props: { icon: eye, size: icon, variant: ghost }
+                            attrs: { aria-label: Show the value, title: Show the value }
+                            on: { click: { action: set_state, key: shown, value: "{{ toggle(shown, slot) }}" } }
+                      - type: if
+                        props: { when: "{{ needs[i].secret && includes(shown, slot) }}" }
+                        children:
+                          - type: ui-button
+                            props: { icon: eye-off, size: icon, variant: ghost }
+                            attrs: { aria-label: Hide the value, title: Hide the value }
+                            on: { click: { action: set_state, key: shown, value: "{{ toggle(shown, slot) }}" } }
+                  # Generate: pick how first (genvalue::STRATEGIES), then the button fills the field.
+                  - type: ui-select
+                    props: { bind: "{{ gkey }}", options: "{{ genOptions }}", placeholder: "Generate with…" }
+                    attrs: { aria-label: How to generate it }
+                    style: { flex: "0 1 280px" }
+                  - type: ui-button
+                    props: { label: Generate, icon: refresh, variant: outline, disabled: "{{ gval == '' || gval == null }}" }
+                    attrs: { title: "{{ gval == '' || gval == null ? 'Pick how to generate it first' : 'Fill it with a generated value' }}" }
+                    on:
+                      click:
+                      - { action: submit, endpoint: /api/values/generate, body: { slot: "{{ slot }}", strategy: "{{ gval }}" }, into: gen }
+                      - { action: set_state, when: "{{ gen.slot == 'v0' && gen.value != null }}", key: v0, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v1' && gen.value != null }}", key: v1, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v2' && gen.value != null }}", key: v2, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v3' && gen.value != null }}", key: v3, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v4' && gen.value != null }}", key: v4, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v5' && gen.value != null }}", key: v5, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v6' && gen.value != null }}", key: v6, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v7' && gen.value != null }}", key: v7, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v8' && gen.value != null }}", key: v8, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v9' && gen.value != null }}", key: v9, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v10' && gen.value != null }}", key: v10, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v11' && gen.value != null }}", key: v11, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v12' && gen.value != null }}", key: v12, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v13' && gen.value != null }}", key: v13, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v14' && gen.value != null }}", key: v14, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v15' && gen.value != null }}", key: v15, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v16' && gen.value != null }}", key: v16, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v17' && gen.value != null }}", key: v17, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v18' && gen.value != null }}", key: v18, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v19' && gen.value != null }}", key: v19, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v20' && gen.value != null }}", key: v20, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v21' && gen.value != null }}", key: v21, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v22' && gen.value != null }}", key: v22, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v23' && gen.value != null }}", key: v23, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v24' && gen.value != null }}", key: v24, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v25' && gen.value != null }}", key: v25, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v26' && gen.value != null }}", key: v26, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v27' && gen.value != null }}", key: v27, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v28' && gen.value != null }}", key: v28, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v29' && gen.value != null }}", key: v29, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v30' && gen.value != null }}", key: v30, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v31' && gen.value != null }}", key: v31, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v32' && gen.value != null }}", key: v32, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v33' && gen.value != null }}", key: v33, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v34' && gen.value != null }}", key: v34, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v35' && gen.value != null }}", key: v35, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v36' && gen.value != null }}", key: v36, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v37' && gen.value != null }}", key: v37, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v38' && gen.value != null }}", key: v38, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v39' && gen.value != null }}", key: v39, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v40' && gen.value != null }}", key: v40, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v41' && gen.value != null }}", key: v41, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v42' && gen.value != null }}", key: v42, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v43' && gen.value != null }}", key: v43, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v44' && gen.value != null }}", key: v44, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v45' && gen.value != null }}", key: v45, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v46' && gen.value != null }}", key: v46, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v47' && gen.value != null }}", key: v47, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v48' && gen.value != null }}", key: v48, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v49' && gen.value != null }}", key: v49, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v50' && gen.value != null }}", key: v50, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v51' && gen.value != null }}", key: v51, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v52' && gen.value != null }}", key: v52, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v53' && gen.value != null }}", key: v53, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v54' && gen.value != null }}", key: v54, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v55' && gen.value != null }}", key: v55, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v56' && gen.value != null }}", key: v56, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v57' && gen.value != null }}", key: v57, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v58' && gen.value != null }}", key: v58, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v59' && gen.value != null }}", key: v59, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v60' && gen.value != null }}", key: v60, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v61' && gen.value != null }}", key: v61, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v62' && gen.value != null }}", key: v62, value: "{{ gen.value }}" }
+                      - { action: set_state, when: "{{ gen.slot == 'v63' && gen.value != null }}", key: v63, value: "{{ gen.value }}" }
+              - type: if
+                props: { when: "{{ gen != null && gen.slot == slot && gen.error != null }}" }
+                children:
+                  - { type: text, props: { value: "{{ gen.error }}" }, attrs: { class: bad }, style: { font-size: 12 } }
+  # Which backend one of a picked service's own buckets or queues goes on, in state key `slot`.
+  store-slot:
+    type: if
+    props: { when: "{{ stores.length > i }}" }
+    children:
+      - type: ui-field
+        props:
+          label: "{{ stores[i].service + ' · ' + stores[i].need + ' (' + stores[i].kind + ', ' + stores[i].apis + ')' }}"
+          description: "Any backend that speaks {{ stores[i].apis }}. Change it later with Resources › Bind; one that exists is replaced, not moved."
+        children:
+          - type: ui-select
+            props: { options: "{{ stores[i].options }}", bind: "{{ slot }}" }
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - type: ui-breadcrumb
+      props: { items: [ { label: Workloads, href: /workloads }, { label: "{{ wl ? wl : 'Workload' }}", href: "{{ wl ? '/workloads/' + wl + '?org=' + org : '/workloads' }}" }, { label: Add services } ] }
+    - { type: include, props: { name: head-text, with: { title: Add services, text: "Add one service or several to a workload. What they depend on is added with them; you'll only be asked for the values they need." } } }
+
+    # ── No workload to add to yet.
+    - type: if
+      props: { when: "{{ wlOptions.length == 0 }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: ui-empty
+              props: { illustration: empty-inbox, title: "No workloads in {{ org }} yet", description: "Services belong to a workload. Create one first." }
+              children:
+                - { type: ui-button, props: { label: Create a workload, href: "{{ '/workloads/new?org=' + org }}" } }
+
+    # ── Part 1: where and what.
+    - type: if
+      props: { when: "{{ wlOptions.length > 0 && !chosen }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: element
+                  style: { display: grid, gap: 16, grid-template-columns: "1fr 1fr", "@media (max-width: 700px)": { grid-template-columns: "1fr" } }
+                  children:
+                    - type: ui-field
+                      props: { label: Workload }
+                      children:
+                        - type: ui-select
+                          props: { options: "{{ wlOptions }}", bind: pickWl }
+                          on: { change: { action: navigate, url: "/services/new?org={{ org }}&wl={{ pickWl }}" } }
+                    - type: ui-field
+                      props: { label: Group, description: "Where the picked services go. Dependencies always go in their own category's group." }
+                      children: [ { type: ui-select, props: { options: "{{ groupOptions }}", bind: pickGroup } } ]
+                - type: if
+                  props: { when: "{{ services.length == 0 }}" }
+                  children:
+                    - type: ui-empty
+                      props: { illustration: no-results, title: The registry is empty, description: "Import the services you deploy first." }
+                      children: [ { type: ui-button, props: { label: Import a registry, href: "{{ '/registry/import?org=' + org }}" } } ]
+                - { type: include, props: { name: pick-group, with: { heading: Apps, cat: app } } }
+                - { type: include, props: { name: pick-group, with: { heading: Platform, cat: platform } } }
+                - { type: include, props: { name: pick-group, with: { heading: Data, cat: data } } }
+                - { type: include, props: { name: named-instances } }
+                - type: ui-button
+                  props: { label: "{{ picked.length + inst.length == 0 ? 'Pick services' : 'Continue with ' + (picked.length + inst.length) + ' service' + (picked.length + inst.length == 1 ? '' : 's') }}", disabled: "{{ picked.length + inst.length == 0 }}" }
+                  style: { align-self: flex-end }
+                  on:
+                    click:
+                      - { action: submit, endpoint: /api/services/values, body: { org: "{{ org }}", wl: "{{ pickWl }}", group: "{{ pickGroup }}", services: "{{ picked }}", instances: "{{ inst }}" }, into: resp }
+                      - { action: navigate, url: "{{ resp.url ? resp.url : '#notice' }}" }
+
+    # ── Part 2: values and review.
+    - type: if
+      props: { when: "{{ chosen }}" }
+      children:
+        - type: element
+          style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+          children:
+            - type: ui-card
+              children:
+                - type: ui-stepper
+                  props: { bind: step, bindFurthest: furthest, finishLabel: "{{ deploy ? 'Add and deploy' : 'Add' }}", label: Add services }
+                  on:
+                    finish:
+                      - action: submit
+                        endpoint: /api/services
+                        body: { org: "{{ org }}", wl: "{{ wl }}", group: "{{ group }}", services: "{{ servicesCsv }}", instances: "{{ instancesCsv }}", deploy: "{{ deploy }}", v0: "{{ v0 }}", v1: "{{ v1 }}", v2: "{{ v2 }}", v3: "{{ v3 }}", v4: "{{ v4 }}", v5: "{{ v5 }}", v6: "{{ v6 }}", v7: "{{ v7 }}", v8: "{{ v8 }}", v9: "{{ v9 }}", v10: "{{ v10 }}", v11: "{{ v11 }}", v12: "{{ v12 }}", v13: "{{ v13 }}", v14: "{{ v14 }}", v15: "{{ v15 }}", v16: "{{ v16 }}", v17: "{{ v17 }}", v18: "{{ v18 }}", v19: "{{ v19 }}", v20: "{{ v20 }}", v21: "{{ v21 }}", v22: "{{ v22 }}", v23: "{{ v23 }}", v24: "{{ v24 }}", v25: "{{ v25 }}", v26: "{{ v26 }}", v27: "{{ v27 }}", v28: "{{ v28 }}", v29: "{{ v29 }}", v30: "{{ v30 }}", v31: "{{ v31 }}", v32: "{{ v32 }}", v33: "{{ v33 }}", v34: "{{ v34 }}", v35: "{{ v35 }}", v36: "{{ v36 }}", v37: "{{ v37 }}", v38: "{{ v38 }}", v39: "{{ v39 }}", v40: "{{ v40 }}", v41: "{{ v41 }}", v42: "{{ v42 }}", v43: "{{ v43 }}", v44: "{{ v44 }}", v45: "{{ v45 }}", v46: "{{ v46 }}", v47: "{{ v47 }}", v48: "{{ v48 }}", v49: "{{ v49 }}", v50: "{{ v50 }}", v51: "{{ v51 }}", v52: "{{ v52 }}", v53: "{{ v53 }}", v54: "{{ v54 }}", v55: "{{ v55 }}", v56: "{{ v56 }}", v57: "{{ v57 }}", v58: "{{ v58 }}", v59: "{{ v59 }}", v60: "{{ v60 }}", v61: "{{ v61 }}", v62: "{{ v62 }}", v63: "{{ v63 }}", asked: "{{ asked }}", b0: "{{ b0 }}", b1: "{{ b1 }}", b2: "{{ b2 }}", b3: "{{ b3 }}", b4: "{{ b4 }}", b5: "{{ b5 }}", b6: "{{ b6 }}", b7: "{{ b7 }}" }
+                        into: resp
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                  children:
+                    - type: ui-step
+                      props: { value: values, label: Values, description: "{{ (needs.length == 0 ? 'Nothing to ask' : needs.length + ' to fill in') + (stores.length > 0 ? ' · ' + stores.length + ' bucket or queue' + (stores.length == 1 ? '' : 's') : '') }}" }
+                      children:
+                        - type: stack
+                          props: { gap: 14 }
+                          style: { padding-top: 12 }
+                          children:
+                            - type: if
+                              props: { when: "{{ needs.length == 0 }}" }
+                              children:
+                                - type: ui-empty
+                                  props: { illustration: all-done, title: Nothing to fill in, description: "These services have defaults for everything, and their passwords are generated. Change any value later with Set a secret or value." }
+                            - type: if
+                              props: { when: "{{ needs.length > 0 }}" }
+                              children:
+                                - { type: text, props: { value: "Secrets go straight to the org's encrypted secrets file; they aren't kept by the console or shown in the log." }, attrs: { class: mut } }
+                            - { type: include, props: { name: need-slot, with: { i: 0, slot: v0, gkey: g0, gval: "{{ g0 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 1, slot: v1, gkey: g1, gval: "{{ g1 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 2, slot: v2, gkey: g2, gval: "{{ g2 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 3, slot: v3, gkey: g3, gval: "{{ g3 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 4, slot: v4, gkey: g4, gval: "{{ g4 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 5, slot: v5, gkey: g5, gval: "{{ g5 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 6, slot: v6, gkey: g6, gval: "{{ g6 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 7, slot: v7, gkey: g7, gval: "{{ g7 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 8, slot: v8, gkey: g8, gval: "{{ g8 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 9, slot: v9, gkey: g9, gval: "{{ g9 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 10, slot: v10, gkey: g10, gval: "{{ g10 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 11, slot: v11, gkey: g11, gval: "{{ g11 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 12, slot: v12, gkey: g12, gval: "{{ g12 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 13, slot: v13, gkey: g13, gval: "{{ g13 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 14, slot: v14, gkey: g14, gval: "{{ g14 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 15, slot: v15, gkey: g15, gval: "{{ g15 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 16, slot: v16, gkey: g16, gval: "{{ g16 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 17, slot: v17, gkey: g17, gval: "{{ g17 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 18, slot: v18, gkey: g18, gval: "{{ g18 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 19, slot: v19, gkey: g19, gval: "{{ g19 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 20, slot: v20, gkey: g20, gval: "{{ g20 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 21, slot: v21, gkey: g21, gval: "{{ g21 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 22, slot: v22, gkey: g22, gval: "{{ g22 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 23, slot: v23, gkey: g23, gval: "{{ g23 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 24, slot: v24, gkey: g24, gval: "{{ g24 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 25, slot: v25, gkey: g25, gval: "{{ g25 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 26, slot: v26, gkey: g26, gval: "{{ g26 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 27, slot: v27, gkey: g27, gval: "{{ g27 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 28, slot: v28, gkey: g28, gval: "{{ g28 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 29, slot: v29, gkey: g29, gval: "{{ g29 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 30, slot: v30, gkey: g30, gval: "{{ g30 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 31, slot: v31, gkey: g31, gval: "{{ g31 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 32, slot: v32, gkey: g32, gval: "{{ g32 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 33, slot: v33, gkey: g33, gval: "{{ g33 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 34, slot: v34, gkey: g34, gval: "{{ g34 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 35, slot: v35, gkey: g35, gval: "{{ g35 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 36, slot: v36, gkey: g36, gval: "{{ g36 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 37, slot: v37, gkey: g37, gval: "{{ g37 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 38, slot: v38, gkey: g38, gval: "{{ g38 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 39, slot: v39, gkey: g39, gval: "{{ g39 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 40, slot: v40, gkey: g40, gval: "{{ g40 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 41, slot: v41, gkey: g41, gval: "{{ g41 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 42, slot: v42, gkey: g42, gval: "{{ g42 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 43, slot: v43, gkey: g43, gval: "{{ g43 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 44, slot: v44, gkey: g44, gval: "{{ g44 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 45, slot: v45, gkey: g45, gval: "{{ g45 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 46, slot: v46, gkey: g46, gval: "{{ g46 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 47, slot: v47, gkey: g47, gval: "{{ g47 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 48, slot: v48, gkey: g48, gval: "{{ g48 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 49, slot: v49, gkey: g49, gval: "{{ g49 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 50, slot: v50, gkey: g50, gval: "{{ g50 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 51, slot: v51, gkey: g51, gval: "{{ g51 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 52, slot: v52, gkey: g52, gval: "{{ g52 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 53, slot: v53, gkey: g53, gval: "{{ g53 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 54, slot: v54, gkey: g54, gval: "{{ g54 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 55, slot: v55, gkey: g55, gval: "{{ g55 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 56, slot: v56, gkey: g56, gval: "{{ g56 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 57, slot: v57, gkey: g57, gval: "{{ g57 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 58, slot: v58, gkey: g58, gval: "{{ g58 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 59, slot: v59, gkey: g59, gval: "{{ g59 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 60, slot: v60, gkey: g60, gval: "{{ g60 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 61, slot: v61, gkey: g61, gval: "{{ g61 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 62, slot: v62, gkey: g62, gval: "{{ g62 }}" } } }
+                            - { type: include, props: { name: need-slot, with: { i: 63, slot: v63, gkey: g63, gval: "{{ g63 }}" } } }
+                            - type: if
+                              props: { when: "{{ stores.length > 0 }}" }
+                              children:
+                                - { type: text, props: { value: Buckets and queues, tag: b }, style: { padding-top: 8 } }
+                                - { type: text, props: { value: "Where each service's own buckets and queues are created. The environment's default is used unless you pick another." }, attrs: { class: mut } }
+                            - { type: include, props: { name: store-slot, with: { i: 0, slot: b0 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 1, slot: b1 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 2, slot: b2 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 3, slot: b3 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 4, slot: b4 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 5, slot: b5 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 6, slot: b6 } } }
+                            - { type: include, props: { name: store-slot, with: { i: 7, slot: b7 } } }
+                    - type: ui-step
+                      props: { value: review, label: Review }
+                      children:
+                        - type: stack
+                          props: { gap: 14 }
+                          style: { padding-top: 12 }
+                          children:
+                            - type: ui-description-list
+                              props: { divided: true }
+                              children:
+                                - { type: ui-description-item, props: { label: Workload, value: "{{ wl }}" } }
+                                - { type: ui-description-item, props: { label: Services, value: "{{ chosen.length + ' (' + depsAdded + ' added as dependencies)' }}" } }
+                            - { type: ui-switch, props: { label: "Deploy when they're added (plan, then apply)", bind: deploy } }
+                            - { type: text, props: { value: "{{ deploy ? 'It starts their containers right away.' : 'They are added to the definition: deploy the workload from its page when you are ready.' }}" }, attrs: { class: mut } }
+            - type: ui-card
+              props: { title: "What's added" }
+              children:
+                - type: element
+                  attrs: { class: k-list }
+                  children:
+                    - type: list
+                      props: { items: "{{ chosen }}", as: p }
+                      style: { display: contents }
+                      children:
+                        - type: element
+                          attrs: { class: k-row }
+                          children:
+                            - { type: text, props: { value: "{{ p.label }}" }, attrs: { class: t } }
+                            - { type: text, props: { value: "{{ p.added ? p.group + (p.why ? ' · added: ' + p.why : ' · dependency') : (p.instance ? p.group + ' · instance' : p.group) }}" }, attrs: { class: "r mut" } }
+                - type: ui-button
+                  props: { label: Change, variant: outline, href: "{{ '/services/new?org=' + org + '&wl=' + wl }}" }
+                  style: { margin-top: 12, width: 100% }

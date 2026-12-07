@@ -387,7 +387,7 @@ mod tests {
         let body = "#!/bin/sh\n# $NOT_EXPANDED `nor this`\necho \"pw=$PGPASS\"\necho \"args=$*\"\ncat \"$IKIT_INPUT\"\nread line && echo \"stdin=$line\"\nexit 3\n";
         let env = vec![
             ("PGPASS".to_owned(), "it's $ecret".to_owned()),
-            ("IKIT_WORKLOAD".to_owned(), "wl-acme-dev-001".to_owned()),
+            ("IKIT_WORKLOAD".to_owned(), "dev-wl-acme-00001".to_owned()),
         ];
         let args = vec!["-y".to_owned(), "two words".to_owned()];
         let input = "db_name,db_user,db_password\ncore,core,pw\n";

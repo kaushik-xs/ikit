@@ -34,13 +34,13 @@ For sharing and joining orgs in general, see [team.md](team.md).
    aws s3 ls s3://regere-ikit-backups/ikit/state/regere/ --profile regere --region ap-south-1
    ```
 
-3. **An OS keychain** (GNOME Keyring or KWallet on Linux, Keychain on macOS). ikit keeps the
-   private key there.
+3. **A private home folder.** ikit keeps your private key in `~/.config/ikit/identity.txt`,
+   readable by you only.
 
 ## Step 1: Create this machine's key (new member)
 
-Run this once per machine. The private key goes into the OS keychain and never leaves it. The
-command prints a public key that starts with `age1`.
+Run this once per machine. The private key goes into `~/.config/ikit/identity.txt` (mode 600)
+and never leaves it. The command prints a public key that starts with `age1`.
 
 ```sh
 ikit identity create
@@ -106,4 +106,4 @@ that need a secret say whose grant is missing.
 | `… is locked by <user>@<host> since …` | Someone is writing. Wait, or raise `--lock-timeout`. |
 | `the lock held by … expired at …` | A writer crashed. Make sure it isn't running, then `ikit org unlock --force`. |
 | `local changes … were never pushed` | Look at `ikit org status`. Redo the change after `ikit org pull --discard`. |
-| `profile aws/… keeps its keys in the keychain` | Use an AWS profile from `~/.aws` (`--aws-profile regere`), not ikit's keychain. |
+| `profile aws/… keeps its keys in the org's secrets file` | Use an AWS profile from `~/.aws` (`--aws-profile regere`): the remote must be reachable before the secrets are. |

@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use ikit_core::version::parse_version;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -95,7 +94,7 @@ fn parse_challenge(header: &str) -> Option<(String, Vec<(String, String)>)> {
     Some((realm?, params))
 }
 
-fn next_link(header: Option<&reqwest::header::HeaderValue>) -> Option<String> {
+pub(crate) fn next_link(header: Option<&reqwest::header::HeaderValue>) -> Option<String> {
     let value = header?.to_str().ok()?;
     let start = value.find('<')? + 1;
     let end = value.find('>')?;
@@ -104,7 +103,93 @@ fn next_link(header: Option<&reqwest::header::HeaderValue>) -> Option<String> {
         .then(|| value[start..end].to_owned())
 }
 
+/// The ports an image declares (`EXPOSE`), from `docker buildx imagetools inspect --format
+/// '{{json .Image}}'` (one config, or one per platform: the first is read). When the image
+/// exposes one port and `env` sets the app's port (`PORT`, `SERVER_PORT`, `HTTP_PORT`,
+/// `APP_PORT` with a number for default), that number wins: it is where the app listens.
+pub fn image_ports(
+    inspect: &serde_json::Value,
+    env: &[ikit_core::registry::EnvVar],
+) -> Vec<ikit_core::registry::Port> {
+    use ikit_core::registry::{Port, Protocol};
+    let config = if inspect.get("config").is_some() {
+        inspect
+    } else {
+        match inspect.as_object().and_then(|m| m.values().next()) {
+            Some(v) => v,
+            None => return vec![],
+        }
+    };
+    let mut ports: Vec<Port> = config["config"]["ExposedPorts"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.keys())
+        .filter_map(|k| {
+            let (n, proto) = k.split_once('/').unwrap_or((k, "tcp"));
+            Some(Port {
+                container: n.parse().ok()?,
+                name: None,
+                protocol: if proto == "udp" {
+                    Protocol::Udp
+                } else {
+                    Protocol::Tcp
+                },
+                public: false,
+            })
+        })
+        .collect();
+    ports.sort_by_key(|p| p.container);
+    let set_port = env
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.name.as_str(),
+                "PORT" | "SERVER_PORT" | "HTTP_PORT" | "APP_PORT"
+            )
+        })
+        .find_map(|e| e.default.as_deref()?.parse::<u16>().ok());
+    if let ([only], Some(p)) = (ports.as_mut_slice(), set_port) {
+        only.container = p;
+    }
+    ports
+}
+
 impl App {
+    /// The ports `image` declares, read from its registry with `docker buildx imagetools`
+    /// (docker's own logins); see [`image_ports`].
+    pub async fn registry_image_ports(
+        &self,
+        image: &str,
+        env: &[ikit_core::registry::EnvVar],
+    ) -> Result<Vec<ikit_core::registry::Port>> {
+        let args: Vec<String> = [
+            "buildx",
+            "imagetools",
+            "inspect",
+            image,
+            "--format",
+            "{{json .Image}}",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let out = self
+            .exec
+            .run("docker", &args, None, INSPECT_TIMEOUT)
+            .await?;
+        if !out.success() {
+            return Err(AppError::Invalid(format!(
+                "inspecting {image} failed: {}",
+                out.failure_detail()
+            )));
+        }
+        let json: serde_json::Value = serde_json::from_str(out.stdout.trim()).map_err(|e| {
+            AppError::Invalid(format!(
+                "unexpected output from docker buildx imagetools: {e}"
+            ))
+        })?;
+        Ok(image_ports(&json, env))
+    }
+
     /// Resolves the image digest of `service@version` with `docker buildx imagetools` and
     /// stores it, so deploys use `image@digest`.
     pub async fn registry_pin(&self, service: &str, version: &Version) -> Result<String> {
@@ -175,7 +260,7 @@ impl App {
 
     /// Tags of an image repository, via the OCI distribution API (anonymous, or with the
     /// stored registry login).
-    async fn list_tags(&self, image: &ImageRef) -> Result<Vec<String>> {
+    pub(crate) async fn list_tags(&self, image: &ImageRef) -> Result<Vec<String>> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .user_agent(concat!("ikit/", env!("CARGO_PKG_VERSION")))
@@ -288,21 +373,12 @@ impl App {
             .ok_or_else(|| AppError::Invalid(format!("{service} has no versions")))?;
         let image = ImageRef::parse(&newest.image);
         let tags = self.list_tags(&image).await?;
-        let mut found: Vec<(Version, String)> = Vec::new();
-        for tag in &tags {
-            // Only plain version tags: `17.2`, `v1.4.2`, `1.4.2-rc.1`; not `17-alpine`.
-            let Ok(v) = parse_version(tag) else { continue };
-            if !v.build.is_empty() || (!v.pre.is_empty() && !include_pre) || tag.contains('_') {
-                continue;
-            }
-            if v > newest.version
-                && entry.version(&v).is_none()
-                && !found.iter().any(|(f, _)| *f == v)
-            {
-                found.push((v, ImageRef::with_tag(&newest.image, tag)));
-            }
-        }
-        found.sort_by(|a, b| b.0.cmp(&a.0));
+        // Only plain version tags: `17.2`, `v1.4.2`, `1.4.2-rc.1`; not `17-alpine`.
+        let found: Vec<(Version, String)> = crate::catalog::version_tags(&tags, include_pre)
+            .into_iter()
+            .filter(|(v, _)| *v > newest.version && entry.version(v).is_none())
+            .map(|(v, tag)| (v, ImageRef::with_tag(&newest.image, &tag)))
+            .collect();
         if add {
             for (version, img) in found.iter().rev() {
                 let req = AddVersion {
@@ -328,6 +404,31 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_an_images_ports_and_where_the_app_listens() {
+        let multi = serde_json::json!({
+            "linux/amd64": { "config": { "ExposedPorts": { "9090/tcp": {}, "8080/tcp": {} } } },
+            "linux/arm64": { "config": { "ExposedPorts": { "9090/tcp": {}, "8080/tcp": {} } } }
+        });
+        let ports: Vec<u16> = image_ports(&multi, &[])
+            .iter()
+            .map(|p| p.container)
+            .collect();
+        assert_eq!(ports, [8080, 9090]);
+        let single = serde_json::json!({ "config": { "ExposedPorts": { "3000/tcp": {} } } });
+        let port = |name: &str, v: &str| {
+            let env = [ikit_core::registry::EnvVar {
+                name: name.into(),
+                default: Some(v.into()),
+                ..Default::default()
+            }];
+            image_ports(&single, &env)[0].container
+        };
+        assert_eq!(port("PORT", "4000"), 4000);
+        assert_eq!(port("LOG_LEVEL", "4000"), 3000);
+        assert!(image_ports(&serde_json::json!({ "config": {} }), &[]).is_empty());
+    }
 
     #[test]
     fn parses_image_references() {

@@ -1,0 +1,11 @@
+{
+  "org": "acme", "target": "laptop", "error": null,
+  "range": "10000-19999", "free": 9993, "next": 10003, "upstream": "20000-29999",
+  "reserved": ["9000"], "notes": [],
+  "rows": [
+    { "key": "5432/tcp/*", "port": 5432, "protocol": "tcp", "address": "all addresses", "kind": "Host process", "ikit": false, "holder": "postgres", "workload": null },
+    { "key": "10000/tcp/127.0.0.1", "port": 10000, "protocol": "tcp", "address": "127.0.0.1", "kind": "This org: published", "ikit": true, "holder": "dev-wl-acme-00001 / web", "workload": "dev-wl-acme-00001" }
+  ],
+  "outside": 1,
+  "crumbs": [{ "label": "Targets", "href": "/targets?org=acme" }, { "label": "laptop" }, { "label": "Ports" }]
+}
