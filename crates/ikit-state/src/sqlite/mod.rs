@@ -53,6 +53,9 @@ impl SqliteStore {
     /// Opens (creating if needed) the database at `path` and applies pending migrations.
     /// An existing database is copied to `<path>.bak-<version>` before it is migrated.
     pub async fn open(path: &Path) -> Result<(Self, OpenReport)> {
+        // Another process (the console polling while `org create` runs, two commands after an
+        // upgrade) may be creating or migrating the same file, and sqlx takes no lock on SQLite.
+        let _lock = open_lock(path).await?;
         let created = !path.exists();
         let opts = SqliteConnectOptions::from_str("sqlite:")?
             .filename(path)
@@ -160,6 +163,38 @@ impl StateStore for SqliteStore {
     }
 }
 
+/// Holds an exclusive lock on `<db>.lock` until dropped, so one process opens at a time.
+/// Polls rather than blocks, so two opens in one process can't deadlock the runtime.
+async fn open_lock(db: &Path) -> Result<std::fs::File> {
+    let mut name = db.as_os_str().to_owned();
+    name.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(PathBuf::from(name))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "another ikit has been opening {} for over a minute",
+                        db.display()
+                    ),
+                )
+                .into());
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+}
+
 async fn applied_versions(pool: &SqlitePool) -> Result<HashSet<i64>> {
     let has_table: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations')",
@@ -240,6 +275,23 @@ mod tests {
 
         let (_, report) = SqliteStore::open(&path).await.unwrap();
         assert_eq!(report, OpenReport::default());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_opens_of_a_new_database_both_succeed() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("state.db");
+            let opens: Vec<_> = (0..4)
+                .map(|_| {
+                    let path = path.clone();
+                    tokio::spawn(async move { SqliteStore::open(&path).await.map(|_| ()) })
+                })
+                .collect();
+            for open in opens {
+                open.await.unwrap().unwrap();
+            }
+        }
     }
 
     #[tokio::test]
