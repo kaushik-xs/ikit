@@ -159,7 +159,25 @@
       "id": "authrs.SMTP_PASS",
       "first": true,
       "count": 2,
-      "last": false
+      "last": false,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:dwigital-shell.internal_url}}",
+          "label": "dwigital-shell · http://dwigital-shell:3000"
+        },
+        {
+          "value": "template:{{service:launchpad.internal_url}}",
+          "label": "launchpad · http://launchpad:3100"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
     },
     {
       "service": "authrs",
@@ -169,7 +187,25 @@
       "id": "authrs.TENANT",
       "first": false,
       "count": 2,
-      "last": true
+      "last": true,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:dwigital-shell.internal_url}}",
+          "label": "dwigital-shell · http://dwigital-shell:3000"
+        },
+        {
+          "value": "template:{{service:launchpad.internal_url}}",
+          "label": "launchpad · http://launchpad:3100"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
     },
     {
       "service": "dwigital-shell",
@@ -179,7 +215,25 @@
       "id": "dwigital-shell.BASE_URL",
       "first": true,
       "count": 2,
-      "last": false
+      "last": false,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:authrs.internal_url}}",
+          "label": "authrs · http://authrs:8000"
+        },
+        {
+          "value": "template:{{service:launchpad.internal_url}}",
+          "label": "launchpad · http://launchpad:3100"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
     },
     {
       "service": "dwigital-shell",
@@ -189,7 +243,25 @@
       "id": "dwigital-shell.TENANT",
       "first": false,
       "count": 2,
-      "last": true
+      "last": true,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:authrs.internal_url}}",
+          "label": "authrs · http://authrs:8000"
+        },
+        {
+          "value": "template:{{service:launchpad.internal_url}}",
+          "label": "launchpad · http://launchpad:3100"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
     },
     {
       "service": "launchpad",
@@ -199,7 +271,25 @@
       "id": "launchpad.PLATFORM_GW_URL",
       "first": true,
       "count": 2,
-      "last": false
+      "last": false,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:authrs.internal_url}}",
+          "label": "authrs · http://authrs:8000"
+        },
+        {
+          "value": "template:{{service:dwigital-shell.internal_url}}",
+          "label": "dwigital-shell · http://dwigital-shell:3000"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
     },
     {
       "service": "launchpad",
@@ -209,7 +299,25 @@
       "id": "launchpad.PLATFORM_GW_API_KEY",
       "first": false,
       "count": 2,
-      "last": true
+      "last": true,
+      "links": [
+        {
+          "value": "",
+          "label": "Link to a service…"
+        },
+        {
+          "value": "template:{{service:authrs.internal_url}}",
+          "label": "authrs · http://authrs:8000"
+        },
+        {
+          "value": "template:{{service:dwigital-shell.internal_url}}",
+          "label": "dwigital-shell · http://dwigital-shell:3000"
+        },
+        {
+          "value": "template:{{service:postgres.internal_url}}",
+          "label": "postgres · http://postgres:5432"
+        }
+      ]
     }
   ],
   "servicesCsv": "authrs",

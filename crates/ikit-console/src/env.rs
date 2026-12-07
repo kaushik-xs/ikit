@@ -693,7 +693,7 @@ async fn link_sources(org: &str, wl: &str) -> Json {
 /// to the service's internal URL, the label shows the URL ikit fills in. Mirrors the
 /// compose render: own services by name over the group networks, a linked workload's app
 /// and platform services as `<wl>-<name>`, the first container port.
-fn link_options(svc: &str, group: &str, src: &Json) -> Vec<Json> {
+pub(crate) fn link_options(svc: &str, group: &str, src: &Json) -> Vec<Json> {
     let mut port = HashMap::new();
     for e in arr(&src["registry"]) {
         for v in arr(&e["versions"]) {
@@ -707,7 +707,7 @@ fn link_options(svc: &str, group: &str, src: &Json) -> Vec<Json> {
         "platform" => &["platform", "data"],
         _ => &["data"],
     };
-    let mut out = vec![json!({ "value": "", "label": "Pick a service…" })];
+    let mut out = vec![json!({ "value": "", "label": "Link to a service…" })];
     let mut add = |s: &Json, wl: Option<&str>| {
         let name = st(&s["name"]);
         let Some(p) = s["version_id"].as_i64().and_then(|id| port.get(&id)) else {
@@ -1487,7 +1487,7 @@ mod tests {
         assert_eq!(
             labels(&app),
             [
-                "Pick a service…",
+                "Link to a service…",
                 "worker · http://worker:8077",
                 "postgres · http://postgres:5432",
                 "hub (in wl-p) · http://wl-p-hub:8080",
@@ -1501,7 +1501,7 @@ mod tests {
         // A data service reaches only data services, and nothing across a link.
         assert_eq!(
             labels(&link_options("pg2", "data", &src)),
-            ["Pick a service…", "postgres · http://postgres:5432"]
+            ["Link to a service…", "postgres · http://postgres:5432"]
         );
     }
 

@@ -457,6 +457,16 @@ fragments:
                 props: { when: "{{ gen != null && gen.slot == slot && gen.error != null }}" }
                 children:
                   - { type: text, props: { value: "{{ gen.error }}" }, attrs: { class: bad }, style: { font-size: 12 } }
+              # Or link it to another service of this workload: ikit fills in its internal URL
+              # (name and port) at deploy. Bound to the slot itself (a change action would run
+              # before the bind and read the old choice).
+              - type: if
+                props: { when: "{{ !needs[i].secret && needs[i].links.length > 1 }}" }
+                children:
+                  - type: ui-select
+                    props: { bind: "{{ slot }}", options: "{{ needs[i].links }}" }
+                    attrs: { aria-label: "{{ 'Link ' + needs[i].key + ' to a service' }}", title: "ikit fills in the service's internal URL when it deploys; add a path after it in the value if needed" }
+                    style: { margin-top: 6 }
       - type: if
         props: { when: "{{ needs[i].last && (trim(keyQ) != '' || !includes(collapsed, needs[i].service)) }}" }
         children:

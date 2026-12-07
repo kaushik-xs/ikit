@@ -1831,6 +1831,43 @@ pub fn resolve_picks(
     Ok((chosen, needs))
 }
 
+/// Each need with `links`: the other services of the new workload its service can reach,
+/// as link picker options (`env::link_options`), on the versions picked.
+fn with_links(registry: &Json, chosen: &[Json], needs: Vec<Json>) -> Vec<Json> {
+    // A named instance's registry service is `service`.
+    let own: Vec<Json> = chosen
+        .iter()
+        .map(|c| {
+            let service = c["service"]
+                .as_str()
+                .map_or_else(|| st(&c["name"]), String::from);
+            let id = arr(registry)
+                .iter()
+                .find(|s| st(&s["name"]) == service)
+                .and_then(|s| {
+                    arr(&s["versions"])
+                        .into_iter()
+                        .find(|v| v["version"] == c["version"])
+                })
+                .map_or(Json::Null, |v| v["id"].clone());
+            json!({ "name": c["name"], "group": c["category"], "version_id": id })
+        })
+        .collect();
+    let src = json!({ "own": own, "linked": [], "registry": registry });
+    needs
+        .into_iter()
+        .map(|mut n| {
+            let svc = st(&n["service"]);
+            let group = chosen
+                .iter()
+                .find(|c| st(&c["name"]) == svc)
+                .map_or(String::new(), |c| st(&c["category"]));
+            n["links"] = json!(crate::env::link_options(&svc, &group, &src));
+            n
+        })
+        .collect()
+}
+
 /// What the services picked still need before they can deploy in `env` on `target`:
 /// registry logins and where buckets and queues go (`setup::access_needs`), with the
 /// choices the Access step offers (the org's backends, the ~/.aws profiles).
@@ -2027,6 +2064,7 @@ pub async fn workload_new(
         d["dbSig"] = json!(db_sig(&db_apps));
         d["dbApps"] = json!(db_apps);
         d["dbOptions"] = json!(db_options);
+        let needs = with_links(&registry, &chosen, needs);
         d["chosen"] = json!(chosen);
         d["asked"] = json!(asked_sig(&needs));
         d["needs"] = json!(needs);
@@ -2933,6 +2971,34 @@ fn pin_label(v: &Json) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_workloads_values_can_link_to_its_other_services() {
+        let registry = json!([
+            { "name": "web", "versions": [{ "id": 1, "version": "1.0.0", "spec": { "ports": [{ "container": 3000 }] } }] },
+            { "name": "freightd", "versions": [
+                { "id": 2, "version": "1.0.0", "spec": { "ports": [{ "container": 9000 }] } },
+                { "id": 3, "version": "2.0.0", "spec": { "ports": [{ "container": 8077 }] } },
+            ] },
+        ]);
+        let chosen = [
+            json!({ "name": "web", "category": "app", "version": "1.0.0" }),
+            // A named instance: its registry service is `service`, on the version picked.
+            json!({ "name": "fd", "service": "freightd", "category": "app", "version": "2.0.0" }),
+        ];
+        let needs = with_links(
+            &registry,
+            &chosen,
+            vec![json!({ "service": "web", "key": "FREIGHTD_URL" })],
+        );
+        assert_eq!(
+            needs[0]["links"],
+            json!([
+                { "value": "", "label": "Link to a service…" },
+                { "value": "template:{{service:fd.internal_url}}", "label": "fd · http://fd:8077" },
+            ])
+        );
+    }
 
     #[test]
     fn several_postgres_ask_each_app_for_its_database() {

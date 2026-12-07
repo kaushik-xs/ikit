@@ -177,7 +177,7 @@
   "links": [
     {
       "value": "",
-      "label": "Pick a service…"
+      "label": "Link to a service…"
     },
     {
       "value": "template:{{service:worker.internal_url}}",
