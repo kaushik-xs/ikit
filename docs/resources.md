@@ -311,7 +311,7 @@ spec shows what each service is wired to.
 | `ikit apply` | Creates pending resources (or brings an existing one with that name in line), records each as soon as it exists, then renders compose with the real values. Safe to repeat. |
 | `ikit svc rm` | Marks the service's own resources `orphaned`; nothing is deleted. |
 | `ikit destroy` | Leaves resources alone: buckets and queues hold data. |
-| `ikit wl rm` | Refused while the workload has resources ikit created, unless `--delete-resources` or `--keep-resources` (forgets them, leaves them in place). |
+| `ikit wl rm` | Refused while the workload has resources ikit created, unless `--delete-resources` or `--keep-resources` (forgets them, leaves them in place). A bucket that still holds files stops `--delete-resources`; add `--empty-buckets` to delete them. `ikit org rm --destroy [--empty-buckets]` does this for every workload of an org, after destroying each with its volumes. |
 | `ikit res list` / `show` | Resources of a workload or the org, with backend, status and origin. |
 | `ikit res adopt <svc>.<name> <id>` | Records an existing bucket/queue/database (`origin: adopted`). Adopted resources are never deleted by ikit, only forgotten. |
 | `ikit res rm <svc>.<name> [--keep]` | Deletes one orphaned resource (a bucket must be empty), or with `--keep` forgets it. |

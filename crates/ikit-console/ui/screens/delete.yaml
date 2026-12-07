@@ -3,10 +3,11 @@
 # goes and what stays, lists what has to go first (and then can't be confirmed), and asks
 # for the name typed back. The delete runs as a job.
 # Data: kind, org, wl, name, version, heading, what, notes [text], blockers
-# [{ text, href, cta }], back, confirmWord.
+# [{ text, href, cta }], back, confirmWord. An org's delete can also empty its buckets.
 version: 1
 state:
   confirm: ''
+  emptyBuckets: false
 root:
   type: element
   style: { max-width: 720, width: 100%, margin: "12px auto 0" }
@@ -51,6 +52,10 @@ root:
             - type: if
               props: { when: "{{ blockers.length == 0 }}" }
               children:
+                - type: if
+                  props: { when: "{{ kind == 'org' }}" }
+                  children:
+                    - { type: ui-switch, props: { bind: emptyBuckets, label: "Also delete the files in its buckets (off: a bucket that still holds files stops the delete)" } }
                 - type: ui-field
                   props: { label: "Type {{ confirmWord }} to confirm", description: "This can't be undone." }
                   children: [ { type: ui-input, props: { bind: confirm, placeholder: "{{ confirmWord }}" } } ]
@@ -62,5 +67,5 @@ root:
                       props: { label: "{{ heading }}", variant: destructive, disabled: "{{ confirm != confirmWord }}" }
                       on:
                         click:
-                          - { action: submit, endpoint: /api/delete, body: { kind: "{{ kind }}", org: "{{ org }}", wl: "{{ wl }}", name: "{{ name }}", version: "{{ version }}", confirm: "{{ confirm }}" }, into: resp }
+                          - { action: submit, endpoint: /api/delete, body: { kind: "{{ kind }}", org: "{{ org }}", wl: "{{ wl }}", name: "{{ name }}", version: "{{ version }}", confirm: "{{ confirm }}", emptyBuckets: "{{ emptyBuckets }}" }, into: resp }
                           - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

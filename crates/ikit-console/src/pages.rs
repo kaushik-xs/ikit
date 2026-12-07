@@ -2755,10 +2755,15 @@ pub async fn delete(kind: &str, org: &str, wl: &str, name: &str, version: &str) 
     let (title, what, back) = match kind {
         "org" => {
             let a = ["--org", name, "wl", "list"];
-            let wls = arr(&json_or(&a, json!([])).await);
-            for w in &wls {
-                let n = st(&w["name"]);
-                blockers.push(json!({ "text": format!("Workload {n} is still in it"), "href": format!("/workloads/{n}?org={name}"), "cta": "Open" }));
+            let wls: Vec<String> = arr(&json_or(&a, json!([])).await)
+                .iter()
+                .map(|w| st(&w["name"]))
+                .collect();
+            if !wls.is_empty() {
+                notes.push(format!(
+                    "Takes down {} first: destroys their containers and volumes (all data), and deletes the buckets, queues and IAM users ikit created for them.",
+                    wls.join(", ")
+                ));
             }
             notes.push(
                 "Its targets are forgotten, not touched: nothing on those machines is removed."

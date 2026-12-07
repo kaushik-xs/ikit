@@ -52,12 +52,20 @@ pub enum OrgCmd {
     /// Add an environment to the active org, so workloads can be created in it.
     AddEnv { name: String },
     /// Delete an org's folder (database, registry, targets, profiles) and its keychain
-    /// entries. Refused while it has workloads.
+    /// entries. Refused while it has workloads, unless --destroy takes them down first.
     #[command(alias = "remove")]
     Rm {
         name: String,
         #[arg(long, short)]
         yes: bool,
+        /// First take every workload down: destroy its containers and volumes (all data),
+        /// then remove it with the buckets, queues and IAM users ikit created for it.
+        #[arg(long)]
+        destroy: bool,
+        /// With --destroy: delete the files in those buckets first (permanently), so
+        /// buckets that still hold files don't stop it.
+        #[arg(long, requires = "destroy")]
+        empty_buckets: bool,
     },
     /// Keep the org's state in object storage, so a team shares one copy.
     #[command(subcommand)]
@@ -356,11 +364,63 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
                 println!("Now using org `{name}`.");
             }
         }
-        OrgCmd::Rm { name, yes } => {
-            let question = format!(
+        OrgCmd::Rm {
+            name,
+            yes,
+            destroy,
+            empty_buckets,
+        } => {
+            let mut question = format!(
                 "Delete org `{name}`: its state database, registry, targets, profiles and secrets?"
             );
+            let app = if destroy {
+                // Taking workloads down changes state other machines share; that needs the
+                // remote lock and a push, which deleting the org's folder would then lose.
+                if let Some(spec) = ikit_app::remote_spec(&ctx.paths, &name)? {
+                    anyhow::bail!(
+                        "org `{name}` keeps its state at {}: take its workloads down with \
+                         `ikit --org {name} destroy` and `ikit --org {name} wl rm`, then make it \
+                         local-only with `ikit --org {name} org remote rm` and delete it",
+                        spec.describe()
+                    );
+                }
+                let app = ikit_app::App::open(&ctx.paths, &name, ctx.secrets(&name)?)
+                    .await?
+                    .with_actor(super::deploy::actor());
+                let wls: Vec<String> = app
+                    .workload_list(None)
+                    .await?
+                    .into_iter()
+                    .map(|w| w.name)
+                    .collect();
+                if !wls.is_empty() {
+                    let files = if empty_buckets {
+                        " (with every file in them)"
+                    } else {
+                        ""
+                    };
+                    question = format!(
+                        "Take down {}: destroy their containers and volumes (all data) and delete the buckets{files}, queues and IAM users ikit created for them; then delete org `{name}`: its state database, registry, targets, profiles and secrets?",
+                        wls.join(", ")
+                    );
+                }
+                Some(app)
+            } else {
+                None
+            };
             if ctx.confirm(&question, yes)? {
+                if let Some(app) = app {
+                    let policy = if empty_buckets {
+                        ikit_app::ResourcePolicy::DeleteEmptyingBuckets
+                    } else {
+                        ikit_app::ResourcePolicy::Delete
+                    };
+                    for wl in app.workloads_take_down(policy).await? {
+                        if ctx.output == Output::Table {
+                            println!("Took down {wl}.");
+                        }
+                    }
+                }
                 ikit_app::org_remove(&ctx.paths, &name, &KeyringStore).await?;
                 if ctx.output == Output::Table {
                     println!("Deleted org `{name}`.");

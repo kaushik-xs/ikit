@@ -4577,7 +4577,7 @@ fn route_ok(s: &str) -> bool {
 fn delete_args(kind: &str, org: &str, wl: &str, name: &str, version: &str) -> Option<Vec<String>> {
     let v = |x: &[&str]| Some(x.iter().map(|s| s.to_string()).collect());
     match kind {
-        "org" => v(&["org", "rm", name, "-y"]),
+        "org" => v(&["org", "rm", name, "--destroy", "-y"]),
         "target" => v(&["--org", org, "target", "detach", name, "-y"]),
         "registry" => v(&["--org", org, "registry", "rm", name, "-y"]),
         "version" => v(&[
@@ -4669,9 +4669,12 @@ async fn delete_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
     if confirm != word {
         return bad(format!("type {word} to confirm"));
     }
-    let Some(args) = delete_args(&kind, &org, &wl, &name, &version) else {
+    let Some(mut args) = delete_args(&kind, &org, &wl, &name, &version) else {
         return bad("nothing to delete");
     };
+    if kind == "org" && b["emptyBuckets"].as_bool() == Some(true) {
+        args.push("--empty-buckets".into());
+    }
     let back = match kind.as_str() {
         "org" => "/orgs".to_string(),
         "target" => format!("/targets?org={org}"),

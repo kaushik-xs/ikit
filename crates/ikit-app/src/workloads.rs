@@ -65,8 +65,10 @@ pub enum ResourcePolicy {
     /// Refuse while any exist.
     #[default]
     Refuse,
-    /// Delete them at their backends.
+    /// Delete them at their backends. A bucket that still holds files is refused.
     Delete,
+    /// Delete them at their backends, deleting the files in their buckets first.
+    DeleteEmptyingBuckets,
     /// Forget them and leave them where they are.
     Keep,
 }
@@ -206,12 +208,14 @@ impl App {
             }
             ResourcePolicy::Refuse | ResourcePolicy::Keep => {
                 self.forget_identities(&detail.workload, true).await?;
-                self.forget_resources(&detail.workload, true).await?;
+                self.forget_resources(&detail.workload, true, false).await?;
             }
-            ResourcePolicy::Delete => {
+            ResourcePolicy::Delete | ResourcePolicy::DeleteEmptyingBuckets => {
                 // Users first: their policies name the resources.
                 self.forget_identities(&detail.workload, false).await?;
-                self.forget_resources(&detail.workload, false).await?;
+                let empty = resources == ResourcePolicy::DeleteEmptyingBuckets;
+                self.forget_resources(&detail.workload, false, empty)
+                    .await?;
             }
         }
         for key in self.hook_secret_keys(name).await? {
@@ -231,6 +235,33 @@ impl App {
             self.set_current_workload(None)?;
         }
         Ok(())
+    }
+
+    /// Takes every workload of the org down: destroys each deployed one with its volumes
+    /// (all data), then removes it as `resources` says. Workloads that reach another go
+    /// before it, so a link network is never in use when its provider goes. Returns the
+    /// names removed, in order; stops at the first failure.
+    pub async fn workloads_take_down(&self, resources: ResourcePolicy) -> Result<Vec<String>> {
+        let mut left = self.workload_list(None).await?;
+        let mut removed = Vec::new();
+        while !left.is_empty() {
+            let mut next = None;
+            for (i, wl) in left.iter().enumerate() {
+                let consumers = self.store.networks().consumers_of(wl.id).await?;
+                if !consumers.iter().any(|c| left.iter().any(|w| &w.name == c)) {
+                    next = Some(i);
+                    break;
+                }
+            }
+            // Links go one way, so a cycle can't happen; take the first if one ever does.
+            let wl = left.remove(next.unwrap_or(0));
+            if wl.status != ikit_core::WorkloadStatus::Draft {
+                self.deploy_destroy(&wl.name, true, &self.actor).await?;
+            }
+            self.workload_remove(&wl.name, resources).await?;
+            removed.push(wl.name);
+        }
+        Ok(removed)
     }
 
     /// Rewrites `workloads/<name>.yaml` from the state database.

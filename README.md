@@ -167,7 +167,7 @@ ikit res list [--all] | show sim.jobs              # created by the next `ikit a
 ikit res bind sim.jobs aws-sqs                     # this one elsewhere (before it exists)
 ikit res adopt sim.assets acme-dev-simulation-b88b643e   # use an existing bucket or queue
 ikit res rm sim.jobs [--keep]                      # after `ikit svc rm sim`
-ikit wl rm wl-acme-dev-002 --delete-resources      # or --keep-resources
+ikit wl rm wl-acme-dev-002 --delete-resources      # or --keep-resources; --empty-buckets deletes their files too
 ikit res backend iam-policy aws-sqs                # boundary + provisioning policies to apply
 ikit res backend set aws-sqs --per-service-keys --boundary arn:aws:iam::123456789012:policy/ikit-acme-boundary
 ikit res keys [--all] | rm sim [--keep]            # each service's own IAM user and key

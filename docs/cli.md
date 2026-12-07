@@ -58,10 +58,12 @@ Add an environment to the active org, so workloads can be created in it
 
 ### `ikit org rm`
 
-Delete an org's folder (database, registry, targets, profiles) and its keychain entries. Refused while it has workloads
+Delete an org's folder (database, registry, targets, profiles) and its keychain entries. Refused while it has workloads, unless --destroy takes them down first
 
 - `<NAME>`
 - `-y`, `--yes`
+- `--destroy` First take every workload down: destroy its containers and volumes (all data), then remove it with the buckets, queues and IAM users ikit created for it
+- `--empty-buckets` With --destroy: delete the files in those buckets first (permanently), so buckets that still hold files don't stop it
 
 ### `ikit org remote`
 
@@ -723,6 +725,7 @@ Remove a workload definition and its keychain secrets. Only for a workload with 
 - `-y`, `--yes`
 - `--delete-resources` Also delete the buckets and queues ikit created for it (a bucket must be empty)
 - `--keep-resources` Leave the buckets and queues ikit created where they are, and forget them
+- `--empty-buckets` With --delete-resources: delete the files in its buckets first (permanently)
 
 ### `ikit wl link`
 

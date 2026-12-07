@@ -115,11 +115,13 @@ pub(crate) trait ResourceDriver: Send + Sync {
         api: ResourceApi,
         id: &str,
     ) -> Result<Option<(String, BTreeMap<String, String>)>>;
+    /// Deletes the resource; `empty` first deletes the files in a bucket that has any.
     async fn delete(
         &self,
         api: ResourceApi,
         name: &str,
         outputs: &BTreeMap<String, String>,
+        empty: bool,
     ) -> Result<()>;
 
     // IAM, for per-service keys. Drivers without it refuse.
@@ -867,7 +869,7 @@ impl App {
         };
         let mut deleted = 0;
         for r in targets {
-            deleted += usize::from(self.forget_resource(r, keep).await?);
+            deleted += usize::from(self.forget_resource(r, keep, false).await?);
         }
         if !replaced {
             // The service's last resource gone: its IAM user has nothing left to reach.
@@ -878,7 +880,8 @@ impl App {
     }
 
     /// Deletes `r` at its backend if ikit created it and not `keep`, then forgets it.
-    async fn forget_resource(&self, r: &Resource, keep: bool) -> Result<bool> {
+    /// `empty` deletes a bucket's files first.
+    async fn forget_resource(&self, r: &Resource, keep: bool, empty: bool) -> Result<bool> {
         let delete =
             !keep && r.origin == ResourceOrigin::Created && r.status == ResourceStatus::Ready;
         if delete {
@@ -887,7 +890,7 @@ impl App {
                 .await?;
             self.resource_driver(&backend)
                 .await?
-                .delete(r.api, &r.external_id, &r.outputs)
+                .delete(r.api, &r.external_id, &r.outputs, empty)
                 .await?;
         }
         self.store.resources().delete(r.id).await?;
@@ -907,13 +910,19 @@ impl App {
             .collect())
     }
 
-    /// Deletes (or, with `keep`, just forgets) every resource of `wl`.
-    pub(crate) async fn forget_resources(&self, wl: &Workload, keep: bool) -> Result<()> {
+    /// Deletes (or, with `keep`, just forgets) every resource of `wl`; `empty` deletes the
+    /// files in its buckets first.
+    pub(crate) async fn forget_resources(
+        &self,
+        wl: &Workload,
+        keep: bool,
+        empty: bool,
+    ) -> Result<()> {
         // Replaced ones first: the ones that replaced them can't go while they point there.
         let mut rows = self.store.resources().list(Some(wl.id)).await?;
         rows.sort_by_key(Resource::is_current);
         for r in rows {
-            self.forget_resource(&r, keep).await?;
+            self.forget_resource(&r, keep, empty).await?;
         }
         Ok(())
     }
@@ -1313,6 +1322,8 @@ pub(crate) mod tests {
         next_key: Mutex<u32>,
         /// `whoami` calls, one per identity ikit had to reconcile.
         pub iam_calls: std::sync::atomic::AtomicUsize,
+        /// Names deleted with `empty`.
+        pub emptied: Mutex<Vec<String>>,
     }
 
     #[async_trait]
@@ -1370,7 +1381,11 @@ pub(crate) mod tests {
             _api: ResourceApi,
             name: &str,
             _outputs: &BTreeMap<String, String>,
+            empty: bool,
         ) -> Result<()> {
+            if empty {
+                self.emptied.lock().unwrap().push(name.to_owned());
+            }
             self.items.lock().unwrap().remove(name);
             Ok(())
         }

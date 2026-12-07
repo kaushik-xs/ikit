@@ -54,6 +54,9 @@ pub enum WorkloadCmd {
         /// Leave the buckets and queues ikit created where they are, and forget them.
         #[arg(long)]
         keep_resources: bool,
+        /// With --delete-resources: delete the files in its buckets first (permanently).
+        #[arg(long, requires = "delete_resources")]
+        empty_buckets: bool,
     },
     /// Let the selected workload (or --wl) reach another workload's app and platform
     /// services, e.g. an app workload its platform workload. Both must be on one target.
@@ -400,8 +403,14 @@ pub async fn run(ctx: &Ctx, cmd: WorkloadCmd) -> anyhow::Result<()> {
             yes,
             delete_resources,
             keep_resources,
+            empty_buckets,
         } => {
-            let (policy, also) = if delete_resources {
+            let (policy, also) = if empty_buckets {
+                (
+                    ResourcePolicy::DeleteEmptyingBuckets,
+                    ", and delete the buckets (with every file in them) and queues ikit created for it",
+                )
+            } else if delete_resources {
                 (
                     ResourcePolicy::Delete,
                     ", and delete the buckets and queues ikit created for it",

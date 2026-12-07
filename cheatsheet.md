@@ -19,7 +19,7 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 | `org set [org] --color '#22c55e' --logo URL [--display-name]` | The org's accent color and logo in the console ("" clears) | Telling orgs apart |
 | `org list` / `show` / `use <org>` | Pick the active org | Switching context (or pass `--org` / `IKIT_ORG`) |
 | `org add-env <name>` | Add an environment name to the org | Before `wl create` in a new env |
-| `org rm` | Delete the org folder and its secrets | Org retired. Refused while workloads exist |
+| `org rm [--destroy [--empty-buckets]]` | Delete the org folder and its secrets; `--destroy` takes its workloads down first (containers, volumes, buckets, queues, IAM users) | Org retired. Refused while workloads exist, unless `--destroy` |
 
 ## 2. Profiles (cloud credentials)
 
@@ -69,7 +69,7 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 | `wl list [--all-orgs]` / `use` / `show` | Select or inspect | Switching (`use` also switches org) |
 | `wl link <provider>` / `unlink` / `links` | App workload reaches a platform workload | Split app/platform on one target |
 | `wl runs` | Apply/destroy history | Audit or debugging |
-| `wl rm [--delete-resources\|--keep-resources]` | Remove the definition | Teardown, **after `destroy`** |
+| `wl rm [--delete-resources [--empty-buckets]\|--keep-resources]` | Remove the definition | Teardown, **after `destroy`** |
 
 ## 6. Services into the workload
 

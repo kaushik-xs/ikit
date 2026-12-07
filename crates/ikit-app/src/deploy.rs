@@ -3435,6 +3435,31 @@ services:
     }
 
     #[tokio::test]
+    async fn take_down_destroys_and_removes_every_workload_with_its_resources() {
+        let (_dir, app, _docker, driver) = setup_sim().await;
+        let wl = "dev-wl-acme-00001";
+        add_backends(&app).await;
+        let plan = app.deploy_plan(wl).await.unwrap();
+        app.deploy_apply(&plan, "test", false).await.unwrap();
+        assert_eq!(driver.items.lock().unwrap().len(), 2);
+
+        let removed = app
+            .workloads_take_down(crate::ResourcePolicy::DeleteEmptyingBuckets)
+            .await
+            .unwrap();
+        assert_eq!(removed, [wl]);
+        assert!(app.workload_list(None).await.unwrap().is_empty());
+        assert!(driver.items.lock().unwrap().is_empty());
+        let emptied = driver.emptied.lock().unwrap();
+        assert!(
+            emptied
+                .iter()
+                .any(|n| n.starts_with("wl-acme-dev-00001-sim-assets")),
+            "{emptied:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn host_ports_cannot_clash_with_deployed_workloads_on_the_target() {
         let (_dir, app, _) = app().await;
         let app = app.with_exec(Arc::new(FakeDocker::default()));
