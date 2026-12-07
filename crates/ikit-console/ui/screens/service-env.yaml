@@ -9,6 +9,8 @@
 # live { state: live|never|unknown, reason, pending },
 # rows [{ name, value, full, source, tone, live { label, tone, detail }, isSet, secret,
 # kindLabel, editable, generate, default, description, choices }],
+# links [{ value, label }] (services this one can reach; value links a var to one's
+# internal URL: template:{{service:<name>.internal_url}}),
 # history [{ id, batch, when, ago, who, where, name, change, secret, restorable }] (newest
 # first; `ikit svc env-history`).
 version: 1
@@ -18,6 +20,7 @@ state:
   secret: false
   isNew: false
   pick: null
+  link: ''
   apply: false
   text: ''
   preview: null
@@ -97,7 +100,7 @@ root:
                         - type: ui-button
                           props: { label: Add variable }
                           attrs: { command: show-modal, commandfor: env-set }
-                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: true }, { action: set_state, key: pick, value: "{{ null }}" }, { action: set_state, key: var, value: "" }, { action: set_state, key: value, value: "" }, { action: set_state, key: secret, value: false } ] }
+                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: true }, { action: set_state, key: pick, value: "{{ null }}" }, { action: set_state, key: var, value: "" }, { action: set_state, key: value, value: "" }, { action: set_state, key: secret, value: false }, { action: set_state, key: link, value: '' } ] }
                         - type: ui-button
                           props: { label: Import .env, variant: outline }
                           attrs: { command: show-modal, commandfor: env-import }
@@ -119,7 +122,7 @@ root:
                                 - type: element
                                   props: { tag: button }
                                   attrs: { type: button, class: k-varlink, command: "{{ row.editable ? 'show-modal' : '' }}", commandfor: "{{ row.editable ? 'env-set' : '' }}", title: "{{ row.editable ? 'Set ' + row.name : row.name + ' is filled at deploy' }}" }
-                                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
+                                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" }, { action: set_state, key: link, value: '' } ] }
                                   children: [ { type: text, props: { value: "{{ row.name }}" } } ]
                                 - { type: text, props: { value: "{{ row.description != '' ? row.description : row.kindLabel }}" }, style: { font-size: 12, color: $color.muted } }
                         - type: ui-data-table-column
@@ -154,7 +157,7 @@ root:
                                     - type: ui-menu-item
                                       props: { label: "Set {{ row.name }}…" }
                                       attrs: { command: show-modal, commandfor: env-set }
-                                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
+                                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" }, { action: set_state, key: link, value: '' } ] }
                                     - type: ui-menu-item
                                       props: { label: "History of {{ row.name }}" }
                                       on: { click: [ { action: set_state, key: histVar, value: "{{ row.name }}" }, { action: set_state, key: tab, value: history } ] }
@@ -247,6 +250,19 @@ root:
             - type: ui-field
               props: { label: Value, description: "{{ pick && !pick.secret && pick.default != '' ? 'The image\\'s default is ' + pick.default + '. Unset it to go back to that.' : (secret ? 'Leave the old one by cancelling: it isn\\'t shown.' : '') }}" }
               children: [ { type: ui-input, props: { bind: value, type: "{{ secret ? 'password' : 'text' }}", placeholder: "{{ secret ? '••••••••' : (pick && pick.default != '' ? pick.default : '') }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+            # Link to another service: ikit fills in its internal URL (name and port) at deploy.
+            - type: if
+              props: { when: "{{ !secret && links.length > 1 }}" }
+              children:
+                - type: ui-field
+                  props: { label: Or link to a service, description: "The value follows the service: ikit fills in its internal URL when it deploys. Add a path after it in Value if the app needs one, e.g. /api." }
+                  children:
+                    - type: ui-select
+                      props: { options: "{{ links }}", bind: link }
+                      attrs: { aria-label: Link to a service }
+                      on:
+                        change:
+                          - { action: set_state, key: value, value: "{{ link != '' ? link : value }}" }
             - { type: ui-switch, props: { label: "Deploy {{ wl }} after saving", bind: apply } }
             - type: if
               props: { when: "{{ resp && resp.error }}" }

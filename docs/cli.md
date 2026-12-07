@@ -1498,7 +1498,7 @@ e.g. `ikit svc edit postgres --group platform --to ^17 POSTGRES_DB=orders`.
 - `<NAME>`
 - `-g`, `--group` Move it to this group: app, platform or data. Its container joins that group's network, so the next apply recreates it
 - `--to` New version constraint, e.g. ^17 or 17.2.0; the newest matching version is used
-- `<VALUES>` KEY=VALUE for non-secret vars
+- `<VALUES>` KEY=VALUE for non-secret vars. A value can link to another service, filled in at deploy: KEY='template:{{service:worker.internal_url}}' (or <wl>/<name> across a link)
 - `--secret` Secret var to set; prompts, or reads IKIT_SECRET_<SERVICE>_<KEY> (repeatable)
 - `--unset` Var to unset (repeatable)
 - `--generate` Generate (or regenerate) a secret the registry marks `generate:` (repeatable)
@@ -1534,7 +1534,7 @@ For pinned releases (UAT, prod): CI passes the version and the digest it pushed.
 Set or unset env values
 
 - `<NAME>`
-- `<VALUES>` KEY=VALUE for non-secret vars
+- `<VALUES>` KEY=VALUE for non-secret vars. A value can link to another service, filled in at deploy: KEY='template:{{service:worker.internal_url}}' (or <wl>/<name> across a link)
 - `--secret` Secret var to set; prompts, or reads IKIT_SECRET_<SERVICE>_<KEY> (repeatable)
 - `--unset`
 - `--generate` Generate (or regenerate) a secret the registry marks `generate:` (repeatable). Services that read it pick the new value up on their next apply

@@ -399,6 +399,11 @@ pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest w
   template: `from: "template:postgresql://{{env.DB_USER}}:{{env.DB_PASSWORD}}@{{service:postgres.host}}:{{service:postgres.port}}/{{env.DB_NAME}}"`.
   Placeholders are any reference, the service's own `env.<VAR>`, `org`, `workload`, `env`
   and `service`. A value is secret when any part is. A value set on the instance always wins.
+- A value set on the instance can itself be a template, so one environment can point a var
+  at another service without changing the image: `svc set api WORKER_URL='template:{{service:worker.internal_url}}'`
+  (`<wl>/<name>` for a linked workload's service). The console's Set dialog lists the
+  services the var can reach, each with the URL ikit fills in. Internal URLs use the
+  container port from the registry, not a published host port, so they stay put across deploys.
 - `generate: password | hex32 | base64-32` on a secret var: ikit creates the value when the
   service is added (or upgraded to a version that declares it) and keeps it in the org's
   secret store, so passwords, keys and peppers are never pasted. `svc set <svc> --generate

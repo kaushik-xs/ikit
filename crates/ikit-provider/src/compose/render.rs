@@ -570,6 +570,10 @@ fn resolve_var(
     depth: usize,
 ) -> Result<Option<Resolved>, String> {
     let inst = &s.instance;
+    // A workload value can link to another service: `template:{{service:worker.internal_url}}`.
+    if let Some(body) = inst.env.get(&var.name).and_then(|v| template_body(v)) {
+        return resolve_template(body, s, input, depth);
+    }
     let Some(reference) = &var.from else {
         return Ok(direct_value(s, var));
     };
@@ -1765,6 +1769,26 @@ pub(crate) mod tests {
         assert_eq!(
             c["services"]["orders-api"]["environment"]["MINE"],
             "https://api.acme.test"
+        );
+    }
+
+    #[test]
+    fn a_workload_value_links_to_a_service_over_the_image() {
+        let mut input = sample();
+        input.linked = vec![platform()];
+        input.services[1].spec.env.push(EnvVar {
+            name: "HUB".into(),
+            default: Some("http://worker:8077".into()),
+            ..Default::default()
+        });
+        input.services[1].instance.env.insert(
+            "HUB".into(),
+            "template:{{service:decision-hub.internal_url}}/api".into(),
+        );
+        let c = yaml(&render(&input).unwrap().compose);
+        assert_eq!(
+            c["services"]["orders-api"]["environment"]["HUB"],
+            "http://wl-acme-dev-002-decision-hub:8080/api"
         );
     }
 

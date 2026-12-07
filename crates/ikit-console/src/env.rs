@@ -22,6 +22,7 @@ use axum::response::{IntoResponse, Response};
 use ikit_core::dotenv;
 use serde_json::{Value as Json, json};
 
+use crate::ikit::json_or;
 use crate::pages::{arr, st};
 use crate::{
     Shared, bad, key_ok, lost, name_ok, page, request_key, s, secret_var, started, version_ok,
@@ -663,6 +664,80 @@ fn history_rows(list: &Json) -> Vec<Json> {
         .collect()
 }
 
+/// How a workload value that links to a service starts (ikit resolves it at deploy).
+const LINK_PREFIX: &str = "template:{{service:";
+
+/// What the link picker reads: `{ own, linked: [{ wl, services }], registry }`.
+async fn link_sources(org: &str, wl: &str) -> Json {
+    let list = |w: String| async move {
+        json_or(&["--org", org, "--wl", &w, "svc", "list"], json!([])).await
+    };
+    let (links_args, registry_args) = (
+        ["--org", org, "wl", "links", wl],
+        ["--org", org, "registry", "list"],
+    );
+    let (own, links, registry) = tokio::join!(
+        list(wl.to_string()),
+        json_or(&links_args, json!({})),
+        json_or(&registry_args, json!([]))
+    );
+    let mut linked = Vec::new();
+    for l in arr(&links["links_to"]) {
+        let w = st(&l);
+        linked.push(json!({ "wl": w, "services": list(w.clone()).await }));
+    }
+    json!({ "own": own, "linked": linked, "registry": registry })
+}
+
+/// The services `svc` (in `group`) can reach, as picker options: the value links the var
+/// to the service's internal URL, the label shows the URL ikit fills in. Mirrors the
+/// compose render: own services by name over the group networks, a linked workload's app
+/// and platform services as `<wl>-<name>`, the first container port.
+fn link_options(svc: &str, group: &str, src: &Json) -> Vec<Json> {
+    let mut port = HashMap::new();
+    for e in arr(&src["registry"]) {
+        for v in arr(&e["versions"]) {
+            if let Some(p) = v["spec"]["ports"][0]["container"].as_u64() {
+                port.insert(v["id"].as_i64().unwrap_or(-1), p);
+            }
+        }
+    }
+    let reaches: &[&str] = match group {
+        "app" => &["app", "platform", "data"],
+        "platform" => &["platform", "data"],
+        _ => &["data"],
+    };
+    let mut out = vec![json!({ "value": "", "label": "Pick a service…" })];
+    let mut add = |s: &Json, wl: Option<&str>| {
+        let name = st(&s["name"]);
+        let Some(p) = s["version_id"].as_i64().and_then(|id| port.get(&id)) else {
+            return;
+        };
+        let (host, reference) = match wl {
+            None => (name.clone(), name.clone()),
+            Some(w) => (format!("{w}-{name}"), format!("{w}/{name}")),
+        };
+        let place = wl.map_or(String::new(), |w| format!(" (in {w})"));
+        out.push(json!({
+            "value": format!("{LINK_PREFIX}{reference}.internal_url}}}}"),
+            "label": format!("{name}{place} · http://{host}:{p}"),
+        }));
+    };
+    for s in arr(&src["own"]) {
+        if st(&s["name"]) != svc && reaches.contains(&st(&s["group"]).as_str()) {
+            add(&s, None);
+        }
+    }
+    if group != "data" {
+        for l in arr(&src["linked"]) {
+            for s in arr(&l["services"]).iter().filter(|s| s["group"] != "data") {
+                add(s, Some(&st(&l["wl"])));
+            }
+        }
+    }
+    out
+}
+
 /// The Env page of one service in one environment.
 pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<Json> {
     if !name_ok(org) || !name_ok(wl) || !name_ok(svc) {
@@ -679,12 +754,14 @@ pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<
         "--limit",
         "200",
     ];
-    let (x, plan, history) = tokio::join!(
+    let (x, plan, history, links) = tokio::join!(
         load_svc(org, wl, svc),
         plan_of(org, wl),
-        crate::ikit::json(&history_args)
+        crate::ikit::json(&history_args),
+        link_sources(org, wl)
     );
     let x = x.map_err(anyhow::Error::msg)?;
+    let links = link_options(svc, &st(&x.show["service"]["group"]), &links);
     let (live, mut live_of) = live_status(&plan, svc);
     let mut rows = Vec::new();
     let mut missing = 0;
@@ -707,7 +784,17 @@ pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<
                 (String::new(), "Not set", "outline", false)
             }
         } else if let Some(v) = x.set_value(&n) {
-            (short(v), "Set here", "success", true)
+            let linked = v.starts_with(LINK_PREFIX);
+            (
+                short(v),
+                if linked {
+                    "Linked to a service"
+                } else {
+                    "Set here"
+                },
+                "success",
+                true,
+            )
         } else if !default.is_empty() || e["default"].is_string() {
             (short(default), "Image default", "outline", false)
         } else if kind == "required" {
@@ -761,6 +848,7 @@ pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<
             "image": x.show["service"]["image"],
         },
         "rows": rows,
+        "links": links,
         "missing": missing,
         "history": history.map(|h| history_rows(&h)).unwrap_or_default(),
         // Changes to vars the page doesn't list (filled in by ikit, e.g. from a link) still
@@ -1371,6 +1459,49 @@ mod tests {
         assert_eq!(
             jwt["value"], "••••••",
             "a secret's value is never shown back"
+        );
+    }
+
+    #[test]
+    fn link_options_list_what_the_service_can_reach_with_its_url() {
+        let src = json!({
+            "own": [
+                { "name": "api", "group": "app", "version_id": 1 },
+                { "name": "worker", "group": "app", "version_id": 2 },
+                { "name": "postgres", "group": "data", "version_id": 3 },
+                { "name": "noport", "group": "app", "version_id": 9 },
+            ],
+            "linked": [{ "wl": "wl-p", "services": [
+                { "name": "hub", "group": "platform", "version_id": 4 },
+                { "name": "pg", "group": "data", "version_id": 3 },
+            ] }],
+            "registry": [{ "versions": [
+                { "id": 1, "spec": { "ports": [{ "container": 3000 }] } },
+                { "id": 2, "spec": { "ports": [{ "container": 8077 }, { "container": 9 }] } },
+                { "id": 3, "spec": { "ports": [{ "container": 5432 }] } },
+                { "id": 4, "spec": { "ports": [{ "container": 8080 }] } },
+            ] }],
+        });
+        let labels = |o: &[Json]| o.iter().map(|x| st(&x["label"])).collect::<Vec<_>>();
+        let app = link_options("api", "app", &src);
+        assert_eq!(
+            labels(&app),
+            [
+                "Pick a service…",
+                "worker · http://worker:8077",
+                "postgres · http://postgres:5432",
+                "hub (in wl-p) · http://wl-p-hub:8080",
+            ]
+        );
+        assert_eq!(app[1]["value"], "template:{{service:worker.internal_url}}");
+        assert_eq!(
+            app[3]["value"],
+            "template:{{service:wl-p/hub.internal_url}}"
+        );
+        // A data service reaches only data services, and nothing across a link.
+        assert_eq!(
+            labels(&link_options("pg2", "data", &src)),
+            ["Pick a service…", "postgres · http://postgres:5432"]
         );
     }
 

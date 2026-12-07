@@ -68,7 +68,8 @@ pub enum ServiceCmd {
         /// New version constraint, e.g. ^17 or 17.2.0; the newest matching version is used.
         #[arg(long, value_name = "CONSTRAINT")]
         to: Option<VersionConstraint>,
-        /// KEY=VALUE for non-secret vars.
+        /// KEY=VALUE for non-secret vars. A value can link to another service, filled in at
+        /// deploy: KEY='template:{{service:worker.internal_url}}' (or <wl>/<name> across a link).
         values: Vec<String>,
         /// Secret var to set; prompts, or reads IKIT_SECRET_<SERVICE>_<KEY> (repeatable).
         #[arg(long = "secret", value_name = "KEY")]
@@ -126,7 +127,8 @@ pub enum ServiceCmd {
     /// Set or unset env values.
     Set {
         name: String,
-        /// KEY=VALUE for non-secret vars.
+        /// KEY=VALUE for non-secret vars. A value can link to another service, filled in at
+        /// deploy: KEY='template:{{service:worker.internal_url}}' (or <wl>/<name> across a link).
         values: Vec<String>,
         /// Secret var to set; prompts, or reads IKIT_SECRET_<SERVICE>_<KEY> (repeatable).
         #[arg(long = "secret", value_name = "KEY")]

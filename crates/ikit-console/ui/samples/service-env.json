@@ -173,5 +173,19 @@
       "secret": true,
       "restorable": true
     }
+  ],
+  "links": [
+    {
+      "value": "",
+      "label": "Pick a service…"
+    },
+    {
+      "value": "template:{{service:worker.internal_url}}",
+      "label": "worker · http://worker:8077"
+    },
+    {
+      "value": "template:{{service:wl-acme-dev-002/decision-hub.internal_url}}",
+      "label": "decision-hub (in wl-acme-dev-002) · http://wl-acme-dev-002-decision-hub:8080"
+    }
   ]
 }
