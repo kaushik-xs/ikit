@@ -2774,6 +2774,7 @@ fn wire_card(report: &Json) -> Json {
 /// What can be deleted from the console, and the words for it.
 pub const DELETE_KINDS: &[&str] = &[
     "org", "target", "registry", "version", "service", "group", "route", "hook", "script",
+    "workload",
 ];
 
 /// The Delete page: what goes, what it leaves alone, and what has to go first (a blocker
@@ -2929,6 +2930,39 @@ pub async fn delete(kind: &str, org: &str, wl: &str, name: &str, version: &str) 
             ),
             back_wl.clone(),
         ),
+        // Only a draft (never deployed): anything else is destroyed and removed from its
+        // own page, which backs up its data first.
+        "workload" => {
+            let a = ["--org", org, "wl", "list"];
+            let list = json_or(&a, json!([])).await;
+            let w = arr(&list).into_iter().find(|w| w["name"] == name);
+            let back = format!("/workloads?org={org}");
+            match w {
+                None => blockers.push(json!({ "text": format!("{org} has no workload {name}"), "href": back, "cta": "Workloads" })),
+                Some(w) if w["status"] != "draft" => blockers.push(json!({
+                    "text": format!("{name} isn't a draft ({}): destroy or remove it from its own page", status_label(&st(&w["status"]))),
+                    "href": format!("/workloads/{name}?org={org}"),
+                    "cta": "Open",
+                })),
+                Some(w) => {
+                    // A destroyed workload is a draft again, and may have kept its volumes.
+                    let r = ["--org", org, "wl", "runs", name, "--limit", "1"];
+                    if !arr(&json_or(&r, json!([])).await).is_empty() {
+                        notes.push(format!(
+                            "{name} was deployed before. Volumes it kept on {} stay there: to delete them too, use Remove workload on its page.",
+                            st(&w["target"])
+                        ));
+                    }
+                }
+            }
+            (
+                format!("Delete draft {name}"),
+                format!(
+                    "Deletes the draft workload {name} from {org}: its services, their settings and secrets. Nothing of it is running, so no containers are touched."
+                ),
+                back,
+            )
+        }
         "script" => (
             format!("Delete script {name}"),
             format!(

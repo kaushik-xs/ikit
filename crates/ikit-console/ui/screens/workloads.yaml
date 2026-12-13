@@ -72,3 +72,8 @@ root:
                         - { type: include, props: { name: act-item, with: { label: Deploy, action: apply } } }
                         - { type: include, props: { name: act-item, with: { label: Check status, action: status } } }
                         - { type: include, props: { name: act-item, with: { label: Redeploy (force), action: redeploy } } }
+                        - type: if
+                          props: { when: "{{ row.status == 'Draft' }}" }
+                          children:
+                            - { type: ui-menu-separator }
+                            - { type: ui-menu-item, props: { label: Delete draft…, variant: destructive, href: "/delete?kind=workload&org={{ row.org }}&name={{ row.name }}" } }

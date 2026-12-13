@@ -1,5 +1,5 @@
 # Delete one thing: an org, a target, a registry service or version, a workload's service,
-# group, route or hook, a script. Every Delete… in the console comes here. It says what
+# group, route or hook, a script, a draft workload. Every Delete… in the console comes here. It says what
 # goes and what stays, lists what has to go first (and then can't be confirmed), and asks
 # for the name typed back. The delete runs as a job.
 # Data: kind, org, wl, name, version, heading, what, notes [text], blockers

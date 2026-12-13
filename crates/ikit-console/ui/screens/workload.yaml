@@ -124,6 +124,10 @@ root:
                     - { type: include, props: { name: menu-act, with: { label: Run post-apply hooks, action: hooks } } }
                     - { type: ui-menu-item, props: { label: Promote into this…, href: "{{ '/environments/promote?org=' + org + '&to=' + wl.name }}" } }
                     - { type: ui-menu-separator }
+                    - type: if
+                      props: { when: "{{ wl.status == 'Draft' }}" }
+                      children:
+                        - { type: ui-menu-item, props: { label: Delete draft…, variant: destructive, href: "/delete?kind=workload&org={{ org }}&name={{ wl.name }}" } }
                     - type: ui-menu-item
                       props: { label: Destroy or remove… , variant: destructive }
                       on: { click: { action: set_state, key: tab, value: settings } }

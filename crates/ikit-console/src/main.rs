@@ -4588,6 +4588,8 @@ fn delete_args(kind: &str, org: &str, wl: &str, name: &str, version: &str) -> Op
         "route" => v(&["--org", org, "--wl", wl, "route", "rm", name]),
         "hook" => v(&["--org", org, "--wl", wl, "hook", "rm", name, "-y"]),
         "script" => v(&["--org", org, "script", "rm", name, "-y"]),
+        // Refuses one that's deployed, or that has buckets or queues ikit created.
+        "workload" => v(&["--org", org, "wl", "rm", name, "-y"]),
         _ => None,
     }
 }
@@ -4680,14 +4682,17 @@ async fn delete_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
         "target" => format!("/targets?org={org}"),
         "registry" | "version" => format!("/registry?org={org}"),
         "script" => "/".to_string(),
+        "workload" => format!("/workloads?org={org}"),
         _ => format!("/workloads/{wl}?org={org}"),
     };
     let title = match kind.as_str() {
         "target" => format!("Detach target {name}"),
         "version" => format!("Delete {name} {version}"),
+        "workload" => format!("Delete draft {name}"),
         "service" | "group" | "route" | "hook" => format!("Remove {kind} {name} from {wl}"),
         k => format!("Delete {k} {name}"),
     };
+    let is_workload = kind == "workload";
     let id = app.jobs.start(
         request_key(&("delete", &b)),
         &title,
@@ -4700,6 +4705,9 @@ async fn delete_api(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
         move |ctx| async move {
             if !wl.is_empty() {
                 ctx.about(&org, &wl);
+            }
+            if is_workload {
+                ctx.about(&org, &name);
             }
             ctx.step("Delete");
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
