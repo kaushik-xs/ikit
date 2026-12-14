@@ -571,8 +571,13 @@ fn resolve_var(
 ) -> Result<Option<Resolved>, String> {
     let inst = &s.instance;
     // A workload value can link to another service: `template:{{service:worker.internal_url}}`.
-    if let Some(body) = inst.env.get(&var.name).and_then(|v| template_body(v)) {
-        return resolve_template(body, s, input, depth);
+    // A secret var keeps its value with the secrets, a link too (it names no secret itself).
+    let set = inst.env.get(&var.name).or_else(|| s.secrets.get(&var.name));
+    if let Some(body) = set.and_then(|v| template_body(v)) {
+        return Ok(resolve_template(body, s, input, depth)?.map(|r| Resolved {
+            secret: r.secret || var.secret,
+            ..r
+        }));
     }
     let Some(reference) = &var.from else {
         return Ok(direct_value(s, var));
@@ -1816,6 +1821,29 @@ pub(crate) mod tests {
             c["services"]["orders-api"]["environment"]["HUB"],
             "http://wl-acme-dev-002-decision-hub:8080/api"
         );
+    }
+
+    #[test]
+    fn a_secret_kept_as_a_link_resolves_at_deploy() {
+        let mut input = sample();
+        input.linked = vec![platform()];
+        input.services[1].spec.env.push(EnvVar {
+            name: "HUB".into(),
+            secret: true,
+            from: Some("service:worker.internal_url".into()),
+            ..Default::default()
+        });
+        input.services[1].secrets.insert(
+            "HUB".into(),
+            "template:{{service:decision-hub.internal_url}}/api".into(),
+        );
+        let out = render(&input).unwrap();
+        let all = format!("{}{:?}", out.compose, out);
+        assert!(
+            all.contains("http://wl-acme-dev-002-decision-hub:8080/api"),
+            "the link wasn't resolved"
+        );
+        assert!(!all.contains("template:{{"), "the link was kept as it is");
     }
 
     #[test]

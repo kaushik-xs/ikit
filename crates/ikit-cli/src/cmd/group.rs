@@ -476,7 +476,10 @@ fn parse_sets(
             .with_context(|| {
                 format!("--set {s}: `{service}` is not one of the services being added")
             })?;
-        if p.version.spec.env_var(key).is_some_and(|e| e.secret) {
+        // A link (`template:{{service:…}}`) names no secret, so it can go on the command line.
+        if p.version.spec.env_var(key).is_some_and(|e| e.secret)
+            && ikit_core::template::template_body(&value).is_none()
+        {
             bail!(
                 "{service}.{key} is a secret; enter it at the prompt or set {}",
                 secret_env_name(service, key)
@@ -497,13 +500,17 @@ fn collect_env(
     mut env: BTreeMap<String, String>,
 ) -> anyhow::Result<BTreeMap<String, String>> {
     for var in &p.version.spec.env {
-        if env.contains_key(&var.name) || var.from.is_some() {
+        if env.contains_key(&var.name) {
             continue;
         }
+        // A secret ikit would build (`from:`) or generate can be given instead.
         if var.secret
             && let Ok(v) = std::env::var(secret_env_name(&p.name, &var.name))
         {
             env.insert(var.name.clone(), v);
+            continue;
+        }
+        if var.from.is_some() {
             continue;
         }
         if !var.needs_value() {
