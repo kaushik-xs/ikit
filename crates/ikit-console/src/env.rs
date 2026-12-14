@@ -849,6 +849,7 @@ pub async fn service_env_data(org: &str, wl: &str, svc: &str) -> anyhow::Result<
         },
         "rows": rows,
         "links": links,
+        "genOptions": crate::genvalue::options(),
         "missing": missing,
         "history": history.map(|h| history_rows(&h)).unwrap_or_default(),
         // Changes to vars the page doesn't list (filled in by ikit, e.g. from a link) still

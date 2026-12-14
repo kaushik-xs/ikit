@@ -2676,6 +2676,11 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
                 .collect()
         })
         .unwrap_or_default();
+    // Edit a workload: the picks are the whole workload; part two is its edit page.
+    let edit = s(&b, "edit");
+    if !edit.is_empty() {
+        return edit_values(&org, &edit, &names, &b).await;
+    }
     if !name_ok(&org) || !name_ok(&env) || !name_ok(&target) {
         return bad("pick an environment and a target");
     }
@@ -2695,11 +2700,11 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
         Ok(r) => r,
         Err(e) => return bad(e),
     };
-    match pages::resolve_instances(&registry, &names, &instances, &[], &[], &[], "") {
-        Ok((_, needs)) if needs.len() > pages::MAX_NEEDS => bad(format!(
+    match pages::workload_needs(&registry, &names, &instances) {
+        Ok((_, needs)) if needs.len() > pages::MAX_WORKLOAD_NEEDS => bad(format!(
             "these services need {} values, more than this form takes ({}): create it with `ikit wl create` and `ikit svc add`",
             needs.len(),
-            pages::MAX_NEEDS
+            pages::MAX_WORKLOAD_NEEDS
         )),
         Ok(_) => AxJson(json!({
             "url": format!(
@@ -2712,6 +2717,456 @@ async fn workload_values(AxJson(b): AxJson<Json>) -> Response {
         .into_response(),
         Err(e) => bad(e),
     }
+}
+
+// ───────────────────────────── edit a workload
+
+/// Edit a workload (`/workloads/{wl}/edit`): part one has its services picked, part two
+/// (`services` or `instances` given) the values of the picks with the ones set now.
+async fn workload_edit_page(
+    State(app): State<Shared>,
+    AxPath(wl): AxPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let org = q.get("org").cloned().unwrap_or_default();
+    if !name_ok(&wl) || !name_ok(&org) {
+        return lost(&app, "There's no such workload to edit.").await;
+    }
+    let instances =
+        instances_of(&json!({ "instances": q.get("instances").cloned().unwrap_or_default() }))
+            .unwrap_or_default();
+    let picks = match q.get("services") {
+        Some(csv) => Some((names_of(&json!({ "services": csv })), instances)),
+        None if !instances.is_empty() => Some((vec![], instances)),
+        None => None,
+    };
+    let d = pages::workload_edit(&org, &wl, picks).await;
+    if d.as_ref()
+        .is_err_and(|e| format!("{e}").contains("not found"))
+    {
+        return lost(&app, &format!("There is no workload called {wl}.")).await;
+    }
+    page(&app, "workload-new", "workloads", &format!("Edit {wl}"), d).await
+}
+
+/// Part one of Edit a workload: checks the picks and answers with the address of part two.
+async fn edit_values(org: &str, wl: &str, names: &[String], b: &Json) -> Response {
+    if !name_ok(org) || !name_ok(wl) {
+        return bad("no such workload");
+    }
+    let instances = match instances_of(b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if (names.is_empty() && instances.is_empty()) || !names.iter().all(|n| name_ok(n)) {
+        return bad(
+            "keep at least one service: to remove them all, destroy the workload from its Settings",
+        );
+    }
+    let registry = match ikit::json(&["--org", org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    let rows = pages::current_services(org, wl).await;
+    let provided = pages::linked_services(org, wl).await;
+    match pages::edit_needs(&registry, names, &instances, &provided, &rows) {
+        Ok((_, needs)) if needs.len() > pages::MAX_WORKLOAD_NEEDS => bad(format!(
+            "these services need {} values, more than this form takes ({}): change them with `ikit svc set`",
+            needs.len(),
+            pages::MAX_WORKLOAD_NEEDS
+        )),
+        Ok(_) => AxJson(json!({
+            "url": format!(
+                "/workloads/{wl}/edit?org={org}&services={}&instances={}",
+                names.join(","),
+                pages::instances_query(&instances)
+            )
+        }))
+        .into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+/// One change Save makes to a workload's values: `svc set` of a plain value, a secret
+/// (sent in IKIT_SECRET_*), or an unset.
+#[derive(Debug, PartialEq)]
+enum ValueChange {
+    Plain(String, String, String),
+    Secret(String, String, String),
+    Unset(String, String),
+}
+
+/// What Save sends for the edit form's values (`b`, slot i holding needs[i]): the values
+/// of services the workload doesn't run yet, for their `svc add` (service, key, value,
+/// secret), and the changes to the ones it keeps: only what differs from what's set, a
+/// secret left empty kept, a slot not sent left alone.
+#[allow(clippy::type_complexity)]
+fn edit_changes(
+    needs: &[Json],
+    b: &Json,
+    present: &dyn Fn(&str) -> bool,
+) -> Result<(Vec<(String, String, String, bool)>, Vec<ValueChange>), String> {
+    let mut added_values: Vec<(String, String, String, bool)> = Vec::new();
+    let mut changes: Vec<ValueChange> = Vec::new();
+    for (i, n) in needs.iter().enumerate() {
+        let slot = format!("v{i}");
+        // A slot the form didn't send is left as it is: never read as empty.
+        if b.get(&slot).is_none() {
+            continue;
+        }
+        let v = s(b, &slot);
+        let (svc, key) = (pages::st(&n["service"]), pages::st(&n["key"]));
+        let secret = n["secret"] == true && !v.starts_with("template:");
+        if !present(&svc) {
+            if n["optional"] == true && (v.is_empty() || v == pages::st(&n["default"])) {
+                continue;
+            }
+            if v.is_empty() && n["secret"] == true {
+                return Err(format!("fill in {svc} · {key}"));
+            }
+            added_values.push((svc, key, v, secret));
+            continue;
+        }
+        if n["secret"] == true && v.is_empty() {
+            // Empty keeps a secret that's set; one that isn't is still asked for.
+            if n["keep"] != true && n["optional"] != true && pages::st(&n["auto"]).is_empty() {
+                return Err(format!("fill in {svc} · {key}"));
+            }
+            continue;
+        }
+        match n["current"].as_str() {
+            Some(cur) if cur == v => {}
+            Some(_) if v.is_empty() && n["optional"] == true => {
+                changes.push(ValueChange::Unset(svc, key))
+            }
+            Some(_) if secret => changes.push(ValueChange::Secret(svc, key, v)),
+            Some(_) => changes.push(ValueChange::Plain(svc, key, v)),
+            None if n["secret"] == true && secret => changes.push(ValueChange::Secret(svc, key, v)),
+            None if v.is_empty() || v == pages::st(&n["default"]) => {}
+            None => changes.push(ValueChange::Plain(svc, key, v)),
+        }
+    }
+    Ok((added_values, changes))
+}
+
+/// Saves Edit a workload: adds the picks it doesn't run yet (with their values, as Create
+/// workload does), sets the values changed on the ones it keeps, removes the ones unpicked
+/// (`svc rm`; their volumes stay), then deploys if asked. The plan is worked out again
+/// here from what the workload runs now, never taken from the form.
+async fn workload_edit(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl) = (s(&b, "org"), s(&b, "wl"));
+    let deploy = b["deploy"] == true;
+    let names = names_of(&b);
+    let instances = match instances_of(&b) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if !name_ok(&org) || !name_ok(&wl) {
+        return bad("no such workload");
+    }
+    if (names.is_empty() && instances.is_empty()) || !names.iter().all(|n| name_ok(n)) {
+        return bad("keep at least one service");
+    }
+    let wls = ikit::json(&["--org", &org, "wl", "list"])
+        .await
+        .unwrap_or(json!([]));
+    let Some(this) = pages::arr(&wls)
+        .into_iter()
+        .find(|w| w["name"] == wl.as_str())
+    else {
+        return bad(format!("there is no workload {wl}"));
+    };
+    let (env, target) = (pages::st(&this["env"]), pages::st(&this["target"]));
+    let registry = match ikit::json(&["--org", &org, "registry", "list"]).await {
+        Ok(r) => r,
+        Err(e) => return bad(e),
+    };
+    let rows = pages::current_services(&org, &wl).await;
+    let provided = pages::linked_services(&org, &wl).await;
+    let (chosen, needs) = match pages::edit_needs(&registry, &names, &instances, &provided, &rows) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if let Err(e) = slots_match(&b, &needs) {
+        return bad(e);
+    }
+    let present = |svc: &str| {
+        chosen
+            .iter()
+            .any(|c| c["name"] == svc && c["present"] == true)
+    };
+    let (added_values, changes) = match edit_changes(&needs, &b, &present) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    // What's added: by group (data, platform, app) as Create workload adds them, then each
+    // named instance.
+    let adding: Vec<&Json> = chosen.iter().filter(|c| c["present"] != true).collect();
+    let groups: Vec<(&'static str, Vec<String>)> = ["data", "platform", "app"]
+        .into_iter()
+        .map(|g| {
+            (
+                g,
+                adding
+                    .iter()
+                    .filter(|c| c["category"] == g && c["instance"] != true)
+                    .map(|c| pages::st(&c["name"]))
+                    .collect(),
+            )
+        })
+        .filter(|(_, v): &(&str, Vec<String>)| !v.is_empty())
+        .collect();
+    let named: Vec<(pages::Instance, String)> = instances
+        .iter()
+        .filter(|i| !present(&i.name))
+        .map(|i| {
+            let cat = chosen
+                .iter()
+                .find(|c| c["instance"] == true && c["name"] == i.name.as_str())
+                .map(|c| pages::st(&c["category"]))
+                .unwrap_or_else(|| "app".into());
+            (i.clone(), cat)
+        })
+        .collect();
+    let removing = pages::edit_removing(&rows, &chosen);
+    // Start order: the services whose list differs from what they start after now.
+    let after = match pages::start_after(&pages::start_options(&registry, &chosen), &b["after"]) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    // (service, what it starts after now, what it should).
+    let reorder: Vec<(String, Vec<String>, Vec<String>)> = chosen
+        .iter()
+        .map(|c| pages::st(&c["name"]))
+        .filter_map(|n| {
+            let now: Vec<String> = rows
+                .iter()
+                .find(|r| r["name"] == n.as_str())
+                .map(|r| pages::arr(&r["depends_on"]).iter().map(pages::st).collect())
+                .unwrap_or_default();
+            let want = after.get(&n).cloned().unwrap_or_default();
+            let sorted = |v: &[String]| {
+                let mut v = v.to_vec();
+                v.sort();
+                v
+            };
+            (sorted(&now) != sorted(&want)).then_some((n, now, want))
+        })
+        .collect();
+    let added_json: Vec<Json> = adding.iter().map(|c| (*c).clone()).collect();
+    let (logins, apis, backends) = if added_json.is_empty() {
+        (vec![], vec![], setup::Backends::default())
+    } else {
+        let targets = ikit::json(&["--org", &org, "target", "list"])
+            .await
+            .unwrap_or(json!([]));
+        let access =
+            pages::workload_access(&org, &env, &target, &targets, &registry, &added_json).await;
+        match access_answers(&b, &access) {
+            Ok(x) => x,
+            Err(e) => return bad(e),
+        }
+    };
+    if groups.is_empty()
+        && named.is_empty()
+        && changes.is_empty()
+        && removing.is_empty()
+        && reorder.is_empty()
+        && !deploy
+    {
+        return bad("nothing changed");
+    }
+    let mut steps: Vec<String> = Vec::new();
+    if !logins.is_empty() {
+        steps.push("Registry login".into());
+    }
+    if !apis.is_empty() {
+        steps.push("Buckets and queues".into());
+    }
+    steps.extend(groups.iter().map(|(g, _)| format!("Add {g} services")));
+    steps.extend(named.iter().map(|(i, _)| format!("Add {}", i.name)));
+    if !changes.is_empty() {
+        steps.push("Set values".into());
+    }
+    if !removing.is_empty() {
+        steps.push("Remove services".into());
+    }
+    if !reorder.is_empty() {
+        steps.push("Start order".into());
+    }
+    if deploy {
+        steps.extend(["Plan".into(), "Apply".into(), "Status".into()]);
+    }
+    let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let id = app.jobs.start(
+        request_key(&("wl-edit", &b)),
+        &format!("Edit {wl}"),
+        "workload",
+        &step_refs,
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            ctx.link("Open the workload", format!("/workloads/{wl}?org={org}"));
+            for (_, _, v, secret) in &added_values {
+                if *secret {
+                    ctx.secret(v);
+                }
+            }
+            for c in &changes {
+                if let ValueChange::Secret(_, _, v) = c {
+                    ctx.secret(v);
+                }
+            }
+            if !logins.is_empty() {
+                ctx.step("Registry login");
+                for (host, user, token) in &logins {
+                    setup::registry_login(&ctx, &org, host, user, token).await?;
+                }
+            }
+            if !apis.is_empty() {
+                ctx.step("Buckets and queues");
+                setup::backends(&ctx, &org, &env, &apis, &backends).await?;
+            }
+            // `svc add` with the values of what it adds: plain in --set, secrets in env.
+            let with_values = |mut args: Vec<String>, own: &[String]| {
+                let mut envs = Vec::new();
+                for (svc, key, v, secret) in &added_values {
+                    if !own.contains(svc) {
+                        continue;
+                    }
+                    if *secret {
+                        envs.push((secret_var(svc, key), v.clone()));
+                    } else {
+                        args.push("--set".into());
+                        args.push(format!("{svc}.{key}={v}"));
+                    }
+                }
+                (args, envs)
+            };
+            for (g, svcs) in &groups {
+                ctx.step(&format!("Add {g} services"));
+                let mut args: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "add"]
+                    .iter()
+                    .map(|x| x.to_string())
+                    .collect();
+                args.extend(svcs.iter().cloned());
+                args.extend(["--group".into(), g.to_string(), "--with-deps".into()]);
+                let (args, envs) = with_values(args, svcs);
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit_env(&refs, &envs).await?;
+            }
+            for (inst, cat) in &named {
+                ctx.step(&format!("Add {}", inst.name));
+                let args: Vec<String> = [
+                    "--org",
+                    org.as_str(),
+                    "--wl",
+                    wl.as_str(),
+                    "svc",
+                    "add",
+                    inst.spec().as_str(),
+                    "--name",
+                    inst.name.as_str(),
+                    "--group",
+                    cat.as_str(),
+                    "--with-deps",
+                ]
+                .iter()
+                .map(|x| x.to_string())
+                .collect();
+                let (args, envs) = with_values(args, std::slice::from_ref(&inst.name));
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                ctx.ikit_env(&refs, &envs).await?;
+            }
+            if !changes.is_empty() {
+                ctx.step("Set values");
+                for c in &changes {
+                    let w = |svc: &str| -> Vec<String> {
+                        ["--org", &org, "--wl", &wl, "svc", "set", svc]
+                            .iter()
+                            .map(|x| x.to_string())
+                            .collect()
+                    };
+                    match c {
+                        ValueChange::Plain(svc, key, v) => {
+                            let mut a = w(svc);
+                            a.push(format!("{key}={v}"));
+                            let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+                            ctx.ikit(&refs).await?;
+                        }
+                        ValueChange::Secret(svc, key, v) => {
+                            let mut a = w(svc);
+                            a.extend(["--secret".into(), key.clone()]);
+                            let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+                            ctx.ikit_env(&refs, &[(secret_var(svc, key), v.clone())])
+                                .await?;
+                        }
+                        ValueChange::Unset(svc, key) => {
+                            let mut a = w(svc);
+                            a.extend(["--unset".into(), key.clone()]);
+                            let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+                            ctx.ikit(&refs).await?;
+                        }
+                    }
+                }
+            }
+            if !removing.is_empty() {
+                ctx.step("Remove services");
+                for n in &removing {
+                    ctx.ikit(&["--org", &org, "--wl", &wl, "svc", "rm", n, "-y"])
+                        .await?;
+                    ctx.info(format!("removed {n} (its volumes stay)"));
+                }
+            }
+            if !reorder.is_empty() {
+                ctx.step("Start order");
+                let depends = |svc: &str, deps: &[String]| {
+                    let mut a: Vec<String> = ["--org", &org, "--wl", &wl, "svc", "depends", svc]
+                        .iter()
+                        .map(|x| x.to_string())
+                        .collect();
+                    if deps.is_empty() {
+                        a.push("--reset".into());
+                    }
+                    a.extend(deps.iter().cloned());
+                    a
+                };
+                // Drop what goes first, then add: every step in between is a part of the
+                // old order or the new one, so none makes a loop (a swap, say).
+                for (svc, now, want) in &reorder {
+                    let kept: Vec<String> =
+                        now.iter().filter(|d| want.contains(d)).cloned().collect();
+                    if kept.len() != now.len() {
+                        let a = depends(svc, &kept);
+                        let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+                        ctx.ikit(&refs).await?;
+                    }
+                }
+                for (svc, now, deps) in &reorder {
+                    if deps.iter().any(|d| !now.contains(d)) {
+                        let a = depends(svc, deps);
+                        let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+                        ctx.ikit(&refs).await?;
+                    }
+                    ctx.info(if deps.is_empty() {
+                        format!("{svc} starts after only what the registry says")
+                    } else {
+                        format!("{svc} starts after {}", deps.join(", "))
+                    });
+                }
+            }
+            if deploy {
+                let w = ["--org", org.as_str(), "--wl", wl.as_str()];
+                ctx.step("Plan");
+                ctx.ikit(&[&w[..], &["plan"]].concat()).await?;
+                ctx.step("Apply");
+                ctx.ikit(&[&w[..], &["apply", "-y"]].concat()).await?;
+                ctx.step("Status");
+                ctx.ikit(&[&w[..], &["status"]].concat()).await?;
+            }
+            Ok(())
+        },
+    );
+    started(id)
 }
 
 /// Saves part two of Create workload as a draft (drafts.rs): its values and how each is
@@ -2749,7 +3204,7 @@ async fn workload_draft_save(AxJson(b): AxJson<Json>) -> Response {
         Ok(r) => r,
         Err(e) => return bad(e),
     };
-    let needs = match pages::resolve_instances(&registry, &names, &instances, &[], &[], &[], "") {
+    let needs = match pages::workload_needs(&registry, &names, &instances) {
         Ok((_, needs)) => needs,
         Err(e) => return bad(e),
     };
@@ -2758,7 +3213,7 @@ async fn workload_draft_save(AxJson(b): AxJson<Json>) -> Response {
     }
     let (mut values, mut gens) = (serde_json::Map::new(), serde_json::Map::new());
     let mut secrets = serde_json::Map::new();
-    for (i, n) in needs.iter().enumerate().take(pages::MAX_NEEDS) {
+    for (i, n) in needs.iter().enumerate().take(pages::MAX_WORKLOAD_NEEDS) {
         let id = drafts::slot_id(&pages::st(&n["service"]), &pages::st(&n["key"]));
         let g = s(&b, &format!("g{i}"));
         if !g.is_empty() {
@@ -2848,12 +3303,12 @@ async fn workload_draft_secrets(AxJson(b): AxJson<Json>) -> Response {
         Ok(r) => r,
         Err(e) => return bad(e),
     };
-    let needs = match pages::resolve_instances(&registry, &names, &instances, &[], &[], &[], "") {
+    let needs = match pages::workload_needs(&registry, &names, &instances) {
         Ok((_, needs)) => needs,
         Err(e) => return bad(e),
     };
     let mut slots = serde_json::Map::new();
-    for (i, n) in needs.iter().enumerate().take(pages::MAX_NEEDS) {
+    for (i, n) in needs.iter().enumerate().take(pages::MAX_WORKLOAD_NEEDS) {
         let id = drafts::slot_id(&pages::st(&n["service"]), &pages::st(&n["key"]));
         if n["secret"] == true
             && let Some(v) = kept[&id].as_str()
@@ -2892,6 +3347,49 @@ async fn workload_draft_delete(AxJson(b): AxJson<Json>) -> Response {
 /// Refuses a form whose value slots no longer line up with what the services need: slot i
 /// holds needs[i], and a registry edit since the page loaded shifts them, which would put a
 /// value (a secret, even) under another variable.
+/// What the Access step answered for `access` (pages::workload_access): registry logins
+/// (host, user, token), the APIs that need buckets or queues, and where they go.
+#[allow(clippy::type_complexity)]
+fn access_answers(
+    b: &Json,
+    access: &Json,
+) -> Result<(Vec<(String, String, String)>, Vec<String>, setup::Backends), String> {
+    let mut logins: Vec<(String, String, String)> = Vec::new();
+    if b["public"] != true {
+        let wanted = pages::arr(&access["registries"]);
+        if wanted.len() > 3 {
+            return Err(
+                "more than three registries need a login: add them with `ikit registry login` first"
+                    .into(),
+            );
+        }
+        for (i, r) in wanted.iter().enumerate() {
+            let host = pages::st(&r["host"]);
+            let token = b["logins"][i]["token"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if token.is_empty() {
+                return Err(format!(
+                    "enter the {host} token under Access, or say the images are public"
+                ));
+            }
+            let user = pages::st(&b["logins"][i]["user"]);
+            logins.push((host, user, token));
+        }
+    }
+    let apis: Vec<String> = pages::arr(&access["apis"]).iter().map(pages::st).collect();
+    let backends: setup::Backends =
+        serde_json::from_value(b["backends"].clone()).unwrap_or_default();
+    if !apis.is_empty()
+        && let Some(p) = backends.problem(&apis)
+    {
+        return Err(format!("{p} under Access"));
+    }
+    Ok((logins, apis, backends))
+}
+
 fn slots_match(b: &Json, needs: &[Json]) -> Result<(), String> {
     let sent = s(b, "asked");
     if sent.is_empty() || sent == pages::asked_sig(needs) {
@@ -2936,11 +3434,10 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         Ok(r) => r,
         Err(e) => return bad(e),
     };
-    let (chosen, needs) =
-        match pages::resolve_instances(&registry, &names, &instances, &[], &[], &[], "") {
-            Ok(x) => x,
-            Err(e) => return bad(e),
-        };
+    let (chosen, needs) = match pages::workload_needs(&registry, &names, &instances) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
     // Each named instance with its category (the group it goes in).
     let named: Vec<(pages::Instance, String)> = instances
         .iter()
@@ -2958,6 +3455,11 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         return bad(e);
     }
     // With several postgres, db slot i is the one dbApps[i] uses; only changes are run.
+    // Start order: what each pick starts after, over what the registry says.
+    let after = match pages::start_after(&pages::start_options(&registry, &chosen), &b["after"]) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
     let (db_apps, db_options) = pages::db_picks(&registry, &chosen);
     let db_sent = s(&b, "dbAsked");
     if !db_sent.is_empty() && db_sent != pages::db_sig(&db_apps) {
@@ -2980,11 +3482,18 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
     for (i, n) in needs.iter().enumerate() {
         let v = s(&b, &format!("v{i}"));
         let (svc, key) = (pages::st(&n["service"]), pages::st(&n["key"]));
+        // An optional value is set only when it's changed from the image's default (empty:
+        // the default, or what ikit builds or generates).
+        if n["optional"] == true && (v.is_empty() || v == pages::st(&n["default"])) {
+            continue;
+        }
         // An empty plain value is a choice (`BASE_PATH=` at a domain root); a secret isn't.
         if v.is_empty() && n["secret"] == true {
             return bad(format!("fill in {svc} · {key}"));
         }
-        values.push((svc, key, v, n["secret"] == true));
+        // A link names no secret: it goes in `--set` like a plain value.
+        let secret = n["secret"] == true && !v.starts_with("template:");
+        values.push((svc, key, v, secret));
     }
     let groups: Vec<(&'static str, Vec<String>)> = ["data", "platform", "app"]
         .into_iter()
@@ -3006,38 +3515,10 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         .await
         .unwrap_or(json!([]));
     let access = pages::workload_access(&org, &env, &target, &targets, &registry, &chosen).await;
-    let mut logins: Vec<(String, String, String)> = Vec::new();
-    if b["public"] != true {
-        let wanted = pages::arr(&access["registries"]);
-        if wanted.len() > 3 {
-            return bad(
-                "more than three registries need a login: add them with `ikit registry login` first",
-            );
-        }
-        for (i, r) in wanted.iter().enumerate() {
-            let host = pages::st(&r["host"]);
-            let token = b["logins"][i]["token"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if token.is_empty() {
-                return bad(format!(
-                    "enter the {host} token under Access, or say the images are public"
-                ));
-            }
-            let user = pages::st(&b["logins"][i]["user"]);
-            logins.push((host, user, token));
-        }
-    }
-    let apis: Vec<String> = pages::arr(&access["apis"]).iter().map(pages::st).collect();
-    let backends: setup::Backends =
-        serde_json::from_value(b["backends"].clone()).unwrap_or_default();
-    if !apis.is_empty()
-        && let Some(p) = backends.problem(&apis)
-    {
-        return bad(format!("{p} under Access"));
-    }
+    let (logins, apis, backends) = match access_answers(&b, &access) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
     // How browsers reach it: this machine (default), an address of the network, or not now.
     let open_mode = match s(&b, "openMode").as_str() {
         "" => "machine".to_string(),
@@ -3048,7 +3529,67 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
         return bad("give the address of your network to open it on, under Access");
     }
     let open = deploy && open_mode != "none" && !pages::arr(&access["public"]).is_empty();
+    // A database URL given one of the picked postgres, on a service without its own database
+    // user: `ikit registry wire --include` gives it one (DB_NAME, DB_USER, a generated
+    // DB_PASSWORD) first, so create-service-dbs makes its database. Keyed by registry name.
+    let mut wires: Vec<(String, Vec<String>)> = Vec::new();
+    for (svc, key, v, _) in &values {
+        if !pages::is_db_url(key) || !v.starts_with("template:postgresql://{{env.DB_USER}}") {
+            continue;
+        }
+        let Some(c) = chosen.iter().find(|c| pages::st(&c["name"]) == *svc) else {
+            continue;
+        };
+        if pages::has_db_user(&registry, c) {
+            continue;
+        }
+        let reg = if c["instance"] == true {
+            pages::st(&c["service"])
+        } else {
+            svc.clone()
+        };
+        match wires.iter_mut().find(|(r, _)| *r == reg) {
+            Some((_, keys)) if !keys.contains(key) => keys.push(key.clone()),
+            Some(_) => {}
+            None => wires.push((reg, vec![key.clone()])),
+        }
+    }
+    // A database URL sharing another pick's database: that one has to have its own (or get
+    // one above), on the same postgres.
+    for (svc, key, v, _) in &values {
+        let Some((owner, pg)) = pages::shared_postgres_parts(v) else {
+            continue;
+        };
+        let Some(c) = chosen.iter().find(|c| pages::st(&c["name"]) == owner) else {
+            return bad(format!(
+                "{svc} · {key} shares {owner}'s database, which isn't in this workload"
+            ));
+        };
+        let owner_pick = values.iter().find_map(|(s2, k2, v2, _)| {
+            (*s2 == owner
+                && pages::is_db_url(k2)
+                && v2.starts_with("template:postgresql://{{env.DB_USER}}"))
+            .then_some(v2.as_str())
+        });
+        match owner_pick {
+            Some(v2) if v2 != pages::postgres_url(&pg) => {
+                return bad(format!(
+                    "{svc} · {key} shares {owner}'s database on {pg}, but {owner}'s database is on another postgres: pick the same one"
+                ));
+            }
+            Some(_) => {}
+            None if pages::has_db_user(&registry, c) => {}
+            None => {
+                return bad(format!(
+                    "{svc} · {key} shares {owner}'s database, but {owner} has none yet: give its database URL its own database (More → Database)"
+                ));
+            }
+        }
+    }
     let mut steps: Vec<String> = Vec::new();
+    if !wires.is_empty() {
+        steps.push("Database users".into());
+    }
     if !logins.is_empty() {
         steps.push("Registry login".into());
     }
@@ -3060,6 +3601,9 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
     steps.extend(named.iter().map(|(i, _)| format!("Add {}", i.name)));
     if !db_uses.is_empty() {
         steps.push("Databases".into());
+    }
+    if !after.is_empty() {
+        steps.push("Start order".into());
     }
     if open {
         steps.push("Open".into());
@@ -3087,6 +3631,20 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
             for (_, _, v, secret) in &values {
                 if *secret {
                     ctx.secret(v);
+                }
+            }
+            if !wires.is_empty() {
+                ctx.step("Database users");
+                for (reg, keys) in &wires {
+                    let mut a = vec!["--org", org.as_str(), "registry", "wire", reg.as_str()];
+                    for k in keys {
+                        a.extend(["--include", k.as_str()]);
+                    }
+                    a.push("--yes");
+                    ctx.ikit(&a).await?;
+                    ctx.info(format!(
+                        "{reg} has its own database user now: create-service-dbs makes its database"
+                    ));
                 }
             }
             if !logins.is_empty() {
@@ -3202,6 +3760,16 @@ async fn workload_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> 
                     ctx.ikit(&["--org", &org, "--wl", &wl, "svc", "db", svc, pg])
                         .await?;
                     ctx.info(format!("{svc} uses {pg}"));
+                }
+            }
+            if !after.is_empty() {
+                ctx.step("Start order");
+                for (svc, deps) in &after {
+                    let mut a = vec!["--org", org.as_str(), "--wl", wl.as_str(), "svc", "depends"];
+                    a.push(svc);
+                    a.extend(deps.iter().map(String::as_str));
+                    ctx.ikit(&a).await?;
+                    ctx.info(format!("{svc} starts after {}", deps.join(", ")));
                 }
             }
             // Its services are all in: reuse the set elsewhere (qa, prod) as a stack.
@@ -4399,18 +4967,34 @@ async fn registry_wire(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Re
     if !name_ok(&org) || !name_ok(&name) {
         return bad("no such service");
     }
-    let args: Vec<String> = ["--org", &org, "registry", "wire", &name, "--yes"]
+    // `keep`: vars ruled out (ikit leaves them, also when wired again); `unkeep`: let go.
+    let list = |k: &str| -> Result<Vec<String>, String> {
+        let v: Vec<String> = pages::arr(&b[k]).iter().map(pages::st).collect();
+        match v.iter().find(|x| !key_ok(x)) {
+            Some(x) => Err(format!("`{x}` isn't an env var name")),
+            None => Ok(v),
+        }
+    };
+    let (keep, unkeep) = match (list("keep"), list("unkeep")) {
+        (Ok(k), Ok(u)) => (k, u),
+        (Err(e), _) | (_, Err(e)) => return bad(e),
+    };
+    let mut args: Vec<String> = ["--org", &org, "registry", "wire", &name, "--yes"]
         .iter()
         .map(|x| x.to_string())
         .collect();
-    registry_job(
-        &app,
-        &b,
-        format!("Let ikit set {name}'s values"),
-        args,
-        org,
-        name,
-    )
+    for k in &keep {
+        args.extend(["--keep".into(), k.clone()]);
+    }
+    for k in &unkeep {
+        args.extend(["--unkeep".into(), k.clone()]);
+    }
+    let title = match (keep.is_empty(), unkeep.is_empty()) {
+        (true, true) => format!("Let ikit set {name}'s values"),
+        (false, true) => format!("Let ikit set {name}'s values, but not {}", keep.join(", ")),
+        _ => format!("Let ikit set {} on {name} again", unkeep.join(", ")),
+    };
+    registry_job(&app, &b, title, args, org, name)
 }
 
 /// Changes a version in place (`ikit registry version set --yes`): image, notes,
@@ -4477,7 +5061,8 @@ async fn registry_version_set(State(app): State<Shared>, AxJson(b): AxJson<Json>
 }
 
 /// Pins a version to its image's current digest (`ikit registry version pin`), so deploys
-/// use `image@sha256:…`. Run again to re-pin after the tag was re-pushed.
+/// use `image@sha256:…`. Run again to re-pin after the tag was re-pushed. The service's
+/// other versions are unpinned: one pinned version per service.
 async fn registry_version_pin(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
     let (org, name, version) = (s(&b, "org"), s(&b, "name"), s(&b, "version"));
     if !name_ok(&org) || !name_ok(&name) || !version_ok(&version) {
@@ -5008,6 +5593,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/workloads/new", get(workload_new))
         .route("/workloads/{name}", get(workload))
         .route("/workloads/{name}/plan", get(plan_page))
+        .route("/workloads/{name}/edit", get(workload_edit_page))
         .route("/services/security", get(service_security_page))
         .route("/environments/security", get(env_security_page))
         .route("/api/hardening", post(hardening_action))
@@ -5063,6 +5649,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/delete/services", post(delete_services_api))
         .route("/api/workloads", post(workload_create))
         .route("/api/workloads/values", post(workload_values))
+        .route("/api/workloads/edit", post(workload_edit))
         .route("/api/workloads/draft", post(workload_draft_save))
         .route("/api/workloads/draft/delete", post(workload_draft_delete))
         .route("/api/workloads/draft/secrets", post(workload_draft_secrets))
@@ -5299,6 +5886,97 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{slug_name, slug_ok};
+
+    mod edit_changes {
+        use super::super::{ValueChange, edit_changes};
+        use serde_json::{Value as Json, json};
+
+        fn need(svc: &str, key: &str, extra: Json) -> Json {
+            let mut n = json!({ "service": svc, "key": key, "secret": false, "optional": false, "default": "", "auto": "" });
+            for (k, v) in extra.as_object().unwrap() {
+                n[k] = v.clone();
+            }
+            n
+        }
+        fn kept(s: &str) -> bool {
+            s == "app"
+        }
+
+        #[test]
+        fn unchanged_values_and_links_change_nothing() {
+            let needs = [
+                need("app", "WEB", json!({ "current": "https://a" })),
+                need(
+                    "app",
+                    "HAWK_URL",
+                    json!({ "current": "template:{{service:hawk.internal_url}}" }),
+                ),
+                need(
+                    "app",
+                    "LEVEL",
+                    json!({ "optional": true, "default": "info", "current": null }),
+                ),
+                need(
+                    "app",
+                    "TOKEN",
+                    json!({ "secret": true, "keep": true, "optional": true, "current": null }),
+                ),
+            ];
+            let b = json!({ "v0": "https://a", "v1": "template:{{service:hawk.internal_url}}", "v2": "info", "v3": "" });
+            let (added, changes) = edit_changes(&needs, &b, &kept).unwrap();
+            assert!(added.is_empty());
+            assert!(changes.is_empty(), "{changes:?}");
+        }
+
+        #[test]
+        fn only_changes_are_sent() {
+            let needs = [
+                need("app", "WEB", json!({ "current": "https://a" })),
+                need(
+                    "app",
+                    "LEVEL",
+                    json!({ "optional": true, "default": "info", "current": "debug" }),
+                ),
+                need(
+                    "app",
+                    "TOKEN",
+                    json!({ "secret": true, "keep": true, "optional": true, "current": null }),
+                ),
+                need(
+                    "app",
+                    "MODE",
+                    json!({ "optional": true, "default": "x", "current": null }),
+                ),
+            ];
+            let b = json!({ "v0": "https://b", "v1": "", "v2": "s3cret", "v3": "y" });
+            let (_, changes) = edit_changes(&needs, &b, &kept).unwrap();
+            assert_eq!(
+                changes,
+                vec![
+                    ValueChange::Plain("app".into(), "WEB".into(), "https://b".into()),
+                    ValueChange::Unset("app".into(), "LEVEL".into()),
+                    ValueChange::Secret("app".into(), "TOKEN".into(), "s3cret".into()),
+                    ValueChange::Plain("app".into(), "MODE".into(), "y".into()),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_slot_not_sent_is_left_alone() {
+            let needs = [need("app", "WEB", json!({ "current": "https://a" }))];
+            let (_, changes) = edit_changes(&needs, &json!({}), &kept).unwrap();
+            assert!(changes.is_empty());
+        }
+
+        #[test]
+        fn a_new_service_needs_its_secrets() {
+            let needs = [need("new", "KEY", json!({ "secret": true }))];
+            assert!(edit_changes(&needs, &json!({ "v0": "" }), &kept).is_err());
+            let (added, changes) = edit_changes(&needs, &json!({ "v0": "k" }), &kept).unwrap();
+            assert_eq!(added, vec![("new".into(), "KEY".into(), "k".into(), true)]);
+            assert!(changes.is_empty());
+        }
+    }
 
     #[test]
     fn spaces_become_dashes() {

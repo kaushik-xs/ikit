@@ -101,6 +101,7 @@
  "routes": [
   {
    "url": "https://a.example.com",
+   "spec": "a.example.com",
    "to": "web",
    "tls": "acme"
   }

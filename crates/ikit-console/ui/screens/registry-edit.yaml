@@ -29,6 +29,9 @@ state:
   setNotes: ''
   setPorts: ''
   setPublicPorts: ''
+  # Values ikit can set: the ones ruled out here, and the ones ruled out before let go.
+  wireOut: []
+  wireBack: []
   setCommand: ''
   detail: null
   # The Env card: the version shown, whether changes go to later versions too, the variable
@@ -183,24 +186,65 @@ root:
                           - { action: submit, endpoint: /api/registry/sync, body: { org: "{{ org }}", name: "{{ service.name }}" }, into: resp }
                           - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
 
-    # ── Values ikit can set (`ikit registry wire`)
+    # ── Values ikit can set (`ikit registry wire`). A value the service declares can be ruled
+    # out (wireOut): ikit leaves it, also when the service is wired again (`--keep`, kept in
+    # the registry); one ruled out before (wire.kept) can be let go (wireBack, `--unkeep`).
     - type: if
       props: { when: "{{ wire.show }}" }
       children:
         - type: ui-card
-          props: { title: Values ikit can set, description: "Creating a workload asks for these today. ikit can generate or build them instead, so only what needs you is asked." }
+          props: { title: Values ikit can set, description: "Creating a workload asks for these today. ikit can generate or build them instead, so only what needs you is asked. Rule out the ones ikit shouldn't touch." }
           children:
             - type: stack
               props: { gap: 12 }
               children:
                 - type: if
-                  props: { when: "{{ wire.versions > 0 }}" }
+                  props: { when: "{{ wire.set.length > 0 }}" }
                   children:
                     - type: ui-data-table
                       props: { rows: "{{ wire.set }}", rowKey: name, pageSize: 0, pageSizes: [], columnsMenu: false, title: Values ikit can set }
                       children:
-                        - { type: ui-data-table-column, props: { field: name, label: Value } }
-                        - { type: ui-data-table-column, props: { field: how, label: How ikit sets it } }
+                        - type: ui-data-table-column
+                          props: { field: name, label: Value }
+                          children:
+                            - type: text
+                              props: { value: "{{ row.name }}" }
+                              style: { font-family: "ui-monospace, monospace", font-size: 12.5, text-decoration: "{{ includes(wireOut, row.name) ? 'line-through' : 'none' }}", color: "{{ includes(wireOut, row.name) ? 'var(--k-fg3)' : 'inherit' }}" }
+                        - type: ui-data-table-column
+                          props: { field: how, label: How ikit sets it }
+                          children:
+                            - type: text
+                              props: { value: "{{ includes(wireOut, row.name) ? 'Ruled out: ikit leaves it, so creating a workload asks for it' : row.how }}" }
+                              style: { color: "{{ includes(wireOut, row.name) ? 'var(--k-fg3)' : 'inherit' }}" }
+                        - type: ui-data-table-column
+                          props: { id: rule, label: "", width: 150, sortable: false, hideable: false }
+                          children:
+                            - type: if
+                              props: { when: "{{ row.own }}" }
+                              children:
+                                - type: ui-button
+                                  props: { label: "{{ includes(wireOut, row.name) ? 'Undo' : 'Rule out' }}", size: sm, variant: "{{ includes(wireOut, row.name) ? 'outline' : 'ghost' }}" }
+                                  attrs: { title: "{{ includes(wireOut, row.name) ? 'Let ikit set ' + row.name : 'ikit won\\'t generate or build ' + row.name + ', now or when wired again' }}" }
+                                  on: { click: { action: set_state, key: wireOut, value: "{{ toggle(wireOut, row.name) }}" } }
+                            - type: if
+                              props: { when: "{{ !row.own }}" }
+                              children: [ { type: text, props: { value: "comes with the others" }, attrs: { title: "ikit adds it for a value above (a database URL brings DB_NAME, DB_USER and DB_PASSWORD); rule that one out to leave it too" }, style: { font-size: 12, color: $color.muted } } ]
+                # Ruled out before: ikit leaves them; let them go again here.
+                - type: if
+                  props: { when: "{{ wire.kept.length > 0 }}" }
+                  children:
+                    - type: element
+                      style: { display: flex, gap: 8, align-items: center, flex-wrap: wrap }
+                      children:
+                        - { type: text, props: { tag: span, value: "Ruled out, ikit leaves these:" }, attrs: { class: mut } }
+                        - type: list
+                          props: { items: "{{ wire.kept }}", as: k }
+                          style: { display: contents }
+                          children:
+                            - type: ui-button
+                              props: { label: "{{ includes(wireBack, k) ? k + ' · let ikit set it ✓' : k + ' · allow again' }}", size: sm, variant: "{{ includes(wireBack, k) ? 'default' : 'outline' }}" }
+                              attrs: { title: "{{ includes(wireBack, k) ? 'Keep it ruled out' : 'Let ikit generate or build ' + k + ' again' }}" }
+                              on: { click: { action: set_state, key: wireBack, value: "{{ toggle(wireBack, k) }}" } }
                 - type: if
                   props: { when: "{{ wire.asked != '' }}" }
                   children:
@@ -210,18 +254,18 @@ root:
                   children:
                     - { type: ui-alert, props: { variant: info, description: "{{ h }}" } }
                 - type: if
-                  props: { when: "{{ wire.versions > 0 }}" }
+                  props: { when: "{{ wire.canSet || wireOut.length > 0 || wireBack.length > 0 }}" }
                   children:
                     - type: element
                       style: { display: flex, gap: 12, align-items: center }
                       children:
                         - type: ui-button
-                          props: { label: Let ikit set these }
+                          props: { label: "{{ wireOut.length > 0 && wireOut.length >= count(wire.set, 'own', true) && wireBack.length == 0 ? 'Save what\\'s ruled out' : 'Let ikit set these' }}" }
                           on:
                             click:
-                              - { action: submit, endpoint: /api/registry/wire, body: { org: "{{ org }}", name: "{{ service.name }}" }, into: resp }
+                              - { action: submit, endpoint: /api/registry/wire, body: { org: "{{ org }}", name: "{{ service.name }}", keep: "{{ wireOut }}", unkeep: "{{ wireBack }}" }, into: resp }
                               - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
-                        - { type: text, props: { value: "{{ 'Changes ' + wire.versions + (wire.versions == 1 ? ' version' : ' versions') + ' in place. A workload that already has a value keeps it.' }}" }, attrs: { class: mut }, style: { font-size: 12 } }
+                        - { type: text, props: { value: "{{ 'Changes ' + wire.versions + (wire.versions == 1 ? ' version' : ' versions') + ' in place. A workload that already has a value keeps it.' + (wireOut.length > 0 ? ' Ruled out: ' + join(wireOut, ', ') + '.' : '') }}" }, attrs: { class: mut } }
 
     # ── Versions
     - type: ui-card

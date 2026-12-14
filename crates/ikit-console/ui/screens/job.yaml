@@ -99,23 +99,31 @@ root:
                   children:
                     - type: element
                       props: { tag: li }
-                      style: { display: flex, align-items: center, gap: 10, padding: 6px 4px, font-size: 14 }
+                      style:
+                        display: flex
+                        align-items: center
+                        gap: 10
+                        padding: 6px 8px
+                        font-size: 14
+                        border-radius: 6
+                        border-left: "{{ s.status == 'succeeded' ? '3px solid var(--k-ok)' : s.status == 'failed' ? '3px solid var(--k-bad)' : s.status == 'running' ? '3px solid var(--k-info)' : '3px solid transparent' }}"
+                        background: "{{ s.status == 'succeeded' ? 'var(--k-ok-bg)' : s.status == 'failed' ? 'var(--k-bad-bg)' : s.status == 'running' ? 'var(--k-info-bg)' : 'transparent' }}"
                       children:
                         - type: if
                           props: { when: "{{ s.status == 'running' }}" }
-                          children: [ { type: ui-spinner, props: { size: 16 } } ]
+                          children: [ { type: ui-spinner, props: { size: 16 }, style: { color: var(--k-info) } } ]
                         - type: else
                           props: { when: "{{ s.status == 'succeeded' }}" }
-                          children: [ { type: ui-icon, props: { name: "status:circle-check", size: 16, label: Done }, style: { color: $color.primary } } ]
+                          children: [ { type: ui-icon, props: { name: "status:circle-check", size: 16, label: Done }, style: { color: var(--k-ok) } } ]
                         - type: else
                           props: { when: "{{ s.status == 'failed' }}" }
-                          children: [ { type: ui-icon, props: { name: "status:circle-x", size: 16, label: Failed }, style: { color: $color.destructive } } ]
+                          children: [ { type: ui-icon, props: { name: "status:circle-x", size: 16, label: Failed }, style: { color: var(--k-bad) } } ]
                         - type: else
                           props: { when: "{{ s.status == 'skipped' }}" }
                           children: [ { type: ui-icon, props: { name: "status:circle-stop", size: 16, label: Skipped }, style: { color: $color.muted } } ]
                         - type: else
                           children: [ { type: ui-icon, props: { name: "status:circle-dot", size: 16, label: Pending }, style: { color: $color.muted, opacity: 0.5 } } ]
-                        - { type: text, props: { value: "{{ s.label }}" }, style: { color: "{{ s.status == 'pending' ? 'var(--color-muted)' : 'inherit' }}" } }
+                        - { type: text, props: { value: "{{ s.label }}" }, style: { color: "{{ s.status == 'pending' || s.status == 'skipped' ? 'var(--color-muted)' : s.status == 'failed' ? 'var(--k-bad)' : 'inherit' }}", font-weight: "{{ s.status == 'running' || s.status == 'failed' ? 500 : 400 }}" } }
             - type: if
               props: { when: "{{ job.factList.length > 0 }}" }
               children:

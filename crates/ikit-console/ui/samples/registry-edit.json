@@ -291,28 +291,38 @@
     "set": [
       {
         "name": "DATABASE_URL",
-        "how": "built from postgres and the service's own database user"
+        "how": "built from postgres and the service's own database user",
+        "own": true
       },
       {
         "name": "REDIS_URL",
-        "how": "read from valkey"
+        "how": "read from valkey",
+        "own": true
       },
       {
         "name": "KV_STORE_ENCRYPTION_KEY",
-        "how": "generated"
+        "how": "generated",
+        "own": true
       },
       {
         "name": "DB_NAME",
-        "how": "defaults to authrs"
+        "how": "defaults to authrs",
+        "own": false
       },
       {
         "name": "DB_USER",
-        "how": "defaults to authrs_app"
+        "how": "defaults to authrs_app",
+        "own": false
       },
       {
         "name": "DB_PASSWORD",
-        "how": "generated"
+        "how": "generated",
+        "own": false
       }
+    ],
+    "canSet": true,
+    "kept": [
+      "SENTRY_DSN"
     ]
   }
 }

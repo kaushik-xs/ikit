@@ -86,7 +86,12 @@ root:
   type: stack
   props: { gap: 18 }
   children:
-    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: element
+      style: { display: flex, gap: 12, align-items: center, justify-content: space-between, flex-wrap: wrap }
+      children:
+        - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+        # Its Dashboard (this page) and Edit (Create workload's steps on what it runs).
+        - { type: include, props: { name: wl-views, with: { wl: "{{ wl.name }}", org: "{{ org }}", on: dashboard } } }
     # Summary header
     - type: ui-card
       children:
@@ -308,9 +313,10 @@ root:
           props: { value: services, label: Services }
           children:
             - type: element
-              style: { display: flex, justify-content: flex-end, margin-bottom: 12 }
+              style: { display: flex, justify-content: flex-end, gap: 8, margin-bottom: 12 }
               children:
                 - { type: ui-button, props: { label: Add services, icon: add, size: sm, href: "/services/new?org={{ org }}&wl={{ wl.name }}" } }
+                - { type: ui-button, props: { label: Edit services and values, icon: edit, variant: outline, size: sm, href: "/workloads/{{ wl.name }}/edit?org={{ org }}" } }
             - type: ui-data-table
               props: { rows: "{{ services }}", rowKey: name, pageSize: 0, pageSizes: [], groupBy: group, title: Services }
               children:
@@ -328,6 +334,7 @@ root:
                             - { type: text, props: { tag: a, value: "See logs →" }, attrs: { href: "/logs/{{ wl.name }}/{{ row.name }}?org={{ org }}", class: k-loglink } }
                 - { type: ui-data-table-column, props: { field: name, label: Service } }
                 - { type: ui-data-table-column, props: { field: group, label: Group, hidden: true } }
+                - { type: ui-data-table-column, props: { field: replicas, label: Containers } }
                 - { type: ui-data-table-column, props: { field: uptime, label: Uptime } }
                 - { type: ui-data-table-column, props: { field: version, label: Version } }
                 - type: ui-data-table-column
@@ -485,6 +492,12 @@ root:
                               children:
                                 - type: ui-alert
                                   props: { variant: "{{ xCheck.todo.length == 0 ? 'success' : 'warning' }}", title: "{{ xCheck.todo.length == 0 ? xCheck.domain + ' is ready' : 'Before it answers' }}", description: "{{ xCheck.todo.length == 0 ? 'It points at ' + xCheck.target + ' and the proxy is there.' : join(xCheck.todo, ' · ') }}" }
+                            # Exposing a domain (and path) this workload already routes replaces that route.
+                            - type: if
+                              props: { when: "{{ trim(xDomain) != '' && find(routes, 'spec', lower(trim(xDomain)) + trim(xPath)) }}" }
+                              children:
+                                - type: ui-alert
+                                  props: { variant: info, title: "Replaces the route on {{ lower(trim(xDomain)) }}{{ trim(xPath) }}", description: "It goes to {{ find(routes, 'spec', lower(trim(xDomain)) + trim(xPath)).to }} now; exposing sends it to {{ xSvc || 'the service you pick' }} instead. If that fails, the current route stays." }
                             - type: element
                               style: { display: flex, gap: 8, flex-wrap: wrap, align-items: center }
                               children:
@@ -496,7 +509,7 @@ root:
                                   children: [ { type: ui-switch, props: { label: "Keep {{ trim(xPath) }} in the request", bind: xKeep }, attrs: { title: "On: the service gets the path as it came, for apps served under a base path (launchpad's /proxy, a Next.js basePath). Off: the prefix is stripped first." } } ]
                                 - { type: ui-switch, props: { label: Deploy it now, bind: xDeploy } }
                                 - type: ui-button
-                                  props: { label: Expose, size: sm, disabled: "{{ !xSvc || trim(xDomain) == '' || (xCheck && xCheck.domain == trim(xDomain) && !xCheck.proxy) }}" }
+                                  props: { label: "{{ trim(xDomain) != '' && find(routes, 'spec', lower(trim(xDomain)) + trim(xPath)) ? 'Replace' : 'Expose' }}", size: sm, disabled: "{{ !xSvc || trim(xDomain) == '' || (xCheck && xCheck.domain == trim(xDomain) && !xCheck.proxy) }}" }
                                   on:
                                     click:
                                       - { action: submit, endpoint: /api/expose, body: { org: "{{ org }}", wl: "{{ wl.name }}", service: "{{ xSvc }}", domain: "{{ trim(xDomain) }}", path: "{{ trim(xPath) }}", keepPrefix: "{{ xKeep }}", deploy: "{{ xDeploy }}" }, into: resp }

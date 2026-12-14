@@ -187,5 +187,19 @@
       "value": "template:{{service:wl-acme-dev-002/decision-hub.internal_url}}",
       "label": "decision-hub (in wl-acme-dev-002) · http://wl-acme-dev-002-decision-hub:8080"
     }
+  ],
+  "genOptions": [
+    {
+      "value": "pass-25",
+      "label": "pass generate: 25 letters, digits and symbols"
+    },
+    {
+      "value": "hex-32",
+      "label": "openssl rand -hex 32: 64 hex digits"
+    },
+    {
+      "value": "uuid",
+      "label": "uuidgen: a random UUID"
+    }
   ]
 }

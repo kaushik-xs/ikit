@@ -9,6 +9,7 @@
 # live { state: live|never|unknown, reason, pending },
 # rows [{ name, value, full, source, tone, live { label, tone, detail }, isSet, secret,
 # kindLabel, editable, generate, default, description, choices }],
+# genOptions [{ value, label }] (genvalue::STRATEGIES: how Set can generate a value),
 # links [{ value, label }] (services this one can reach; value links a var to one's
 # internal URL: template:{{service:<name>.internal_url}}),
 # history [{ id, batch, when, ago, who, where, name, change, secret, restorable }] (newest
@@ -29,6 +30,10 @@ state:
   histVar: ''
   restore: null
   restoreTo: 0
+  # Set: how to generate the value (a genvalue::STRATEGIES id), and the last answer of
+  # /api/values/generate ({ slot, value } or { slot, error }).
+  genWith: ''
+  gen: null
 root:
   type: stack
   props: { gap: 20 }
@@ -99,7 +104,7 @@ root:
                         - type: ui-button
                           props: { label: Add variable }
                           attrs: { command: show-modal, commandfor: env-set }
-                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: true }, { action: set_state, key: pick, value: "{{ null }}" }, { action: set_state, key: var, value: "" }, { action: set_state, key: value, value: "" }, { action: set_state, key: secret, value: false } ] }
+                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: gen, value: "{{ null }}" }, { action: set_state, key: genWith, value: "" }, { action: set_state, key: isNew, value: true }, { action: set_state, key: pick, value: "{{ null }}" }, { action: set_state, key: var, value: "" }, { action: set_state, key: value, value: "" }, { action: set_state, key: secret, value: false } ] }
                         - type: ui-button
                           props: { label: Import .env, variant: outline }
                           attrs: { command: show-modal, commandfor: env-import }
@@ -121,7 +126,7 @@ root:
                                 - type: element
                                   props: { tag: button }
                                   attrs: { type: button, class: k-varlink, command: "{{ row.editable ? 'show-modal' : '' }}", commandfor: "{{ row.editable ? 'env-set' : '' }}", title: "{{ row.editable ? 'Set ' + row.name : row.name + ' is filled at deploy' }}" }
-                                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
+                                  on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: gen, value: "{{ null }}" }, { action: set_state, key: genWith, value: "" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
                                   children: [ { type: text, props: { value: "{{ row.name }}" } } ]
                                 - { type: text, props: { value: "{{ row.description != '' ? row.description : row.kindLabel }}" }, style: { font-size: 12, color: $color.muted } }
                         - type: ui-data-table-column
@@ -156,15 +161,19 @@ root:
                                     - type: ui-menu-item
                                       props: { label: "Set {{ row.name }}…" }
                                       attrs: { command: show-modal, commandfor: env-set }
-                                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
+                                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: gen, value: "{{ null }}" }, { action: set_state, key: genWith, value: "" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "{{ row.secret ? '' : row.full }}" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
                                     - type: ui-menu-item
                                       props: { label: "History of {{ row.name }}" }
                                       on: { click: [ { action: set_state, key: histVar, value: "{{ row.name }}" }, { action: set_state, key: tab, value: history } ] }
+                                    - type: ui-menu-item
+                                      props: { label: "Generate a value for {{ row.name }}…" }
+                                      attrs: { command: show-modal, commandfor: env-set }
+                                      on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: gen, value: "{{ null }}" }, { action: set_state, key: genWith, value: "" }, { action: set_state, key: isNew, value: false }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: "" }, { action: set_state, key: secret, value: "{{ row.secret }}" } ] }
                                     - type: if
                                       props: { when: "{{ row.generate }}" }
                                       children:
                                         - type: ui-menu-item
-                                          props: { label: "Generate a new {{ row.name }}…" }
+                                          props: { label: "Generate a new {{ row.name }} as the image says…" }
                                           attrs: { command: show-modal, commandfor: env-confirm }
                                           on: { click: [ { action: set_state, key: resp, value: "{{ null }}" }, { action: set_state, key: pick, value: "{{ row }}" }, { action: set_state, key: var, value: "{{ row.name }}" }, { action: set_state, key: value, value: generate } ] }
                                     - type: if
@@ -249,6 +258,27 @@ root:
             - type: ui-field
               props: { label: Value, description: "{{ pick && !pick.secret && pick.default != '' ? 'The image\\'s default is ' + pick.default + '. Unset it to go back to that.' : (secret ? 'Leave the old one by cancelling: it isn\\'t shown.' : '') }}" }
               children: [ { type: ui-input, props: { bind: value, type: "{{ secret ? 'password' : 'text' }}", placeholder: "{{ secret ? '••••••••' : (pick && pick.default != '' ? pick.default : '') }}" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+            # Generate: pick how (genvalue::STRATEGIES), then the button fills Value.
+            - type: ui-field
+              props: { label: Or generate one, description: "{{ gen != null && gen.value != null && secret ? 'Generated into Value; it stays hidden because it is a secret.' : 'The same ways Create a workload offers. It fills Value; nothing is saved until you save.' }}" }
+              children:
+                - type: element
+                  style: { display: flex, gap: 8, align-items: center, flex-wrap: wrap }
+                  children:
+                    - type: ui-select
+                      props: { bind: genWith, options: "{{ genOptions }}", placeholder: "Generate with…" }
+                      attrs: { aria-label: How to generate it }
+                      style: { flex: "1 1 260px", min-width: 0 }
+                    - type: ui-button
+                      props: { label: Generate, icon: refresh, variant: outline, disabled: "{{ genWith == '' || genWith == null }}" }
+                      attrs: { title: "{{ genWith == '' || genWith == null ? 'Pick how to generate it first' : 'Fill Value with a generated value' }}" }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/values/generate, body: { slot: value, strategy: "{{ genWith }}" }, into: gen }
+                          - { action: set_state, when: "{{ gen.value != null }}", key: value, value: "{{ gen.value }}" }
+                - type: if
+                  props: { when: "{{ gen != null && gen.error != null }}" }
+                  children: [ { type: text, props: { value: "{{ gen.error }}" }, attrs: { class: bad }, style: { font-size: 12 } } ]
             # Link to another service: ikit fills in its internal URL (name and port) at deploy.
             - type: if
               props: { when: "{{ !secret && links.length > 1 }}" }

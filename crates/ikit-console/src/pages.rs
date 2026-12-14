@@ -827,22 +827,65 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         .iter()
         .map(|s| {
             let name = st(&s["name"]);
-            let c = containers.iter().find(|c| c["service"] == name.as_str());
+            // A service with replicas has a container each: its state is the worst one's,
+            // and `replicas` says how many are up of how many it runs.
+            let label = |c: &Json| {
+                let (state, health) = (st(&c["state"]), st(&c["health"]));
+                status_label(&if health.is_empty() {
+                    state
+                } else {
+                    format!("{state} ({health})")
+                })
+            };
+            let rank = |l: &str| match l {
+                "Running (healthy)" => 0,
+                "Running" => 1,
+                "Running (unhealthy)" => 4,
+                "Exited" => 5,
+                "Restarting" => 6,
+                l if l.starts_with("Running") => 2,
+                _ => 3,
+            };
+            let mine: Vec<&Json> = containers
+                .iter()
+                .filter(|c| c["service"] == name.as_str())
+                .collect();
+            let c = mine.iter().copied().max_by_key(|c| rank(&label(c)));
+            let up = mine.iter().filter(|c| c["state"] == "running").count();
+            let wanted = s["replicas"]
+                .as_u64()
+                .map_or(mine.len(), |n| n as usize)
+                .max(mine.len());
+            let replicas = if mine.is_empty() {
+                String::new()
+            } else {
+                format!("{up} of {wanted} up")
+            };
             let publish: Vec<String> = arr(&s["publish"])
                 .iter()
                 .map(|p| {
-                    let bind = p["bind"].as_str().map(|b| format!("{b}:")).unwrap_or_default();
-                    format!("{bind}{}→{}", p["host"].as_u64().map(|h| h.to_string()).unwrap_or_else(|| "auto".into()), p["container"])
+                    let bind = p["bind"]
+                        .as_str()
+                        .map(|b| format!("{b}:"))
+                        .unwrap_or_default();
+                    format!(
+                        "{bind}{}→{}",
+                        p["host"]
+                            .as_u64()
+                            .map(|h| h.to_string())
+                            .unwrap_or_else(|| "auto".into()),
+                        p["container"]
+                    )
                 })
                 .collect();
-            let state = c.map(|c| st(&c["state"])).unwrap_or_else(|| "not deployed".into());
-            let health = c.map(|c| st(&c["health"])).unwrap_or_default();
             json!({
                 "name": name,
                 "group": s["group"],
                 "version": s["version"],
                 "image": s["image"],
-                "state": status_label(&if health.is_empty() { state.clone() } else { format!("{state} ({health})") }),
+                "state": c.map(label).unwrap_or_else(|| "Not deployed".into()),
+                "replicas": replicas,
+                "allUp": !mine.is_empty() && up == wanted,
                 "uptime": c.map(|c| st(&c["status"])).unwrap_or_default(),
                 "publish": publish.join(", "),
                 "secrets": arr(&s["secret_env"]).iter().map(st).collect::<Vec<_>>(),
@@ -895,10 +938,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
             })
         })
         .collect();
-    let running = services
-        .iter()
-        .filter(|s| st(&s["state"]).starts_with("Running"))
-        .count();
+    let running = services.iter().filter(|s| s["allUp"] == true).count();
     // Each service's hardening, for the Security tab and the Services table's column.
     let security = crate::security::workload(&org, name).await;
     let services: Vec<Json> = services
@@ -1017,7 +1057,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         "blocked": blocked,
         "summary": summary,
         "org": org,
-        "crumbs": [{ "label": "Workloads", "href": "/workloads" }, { "label": org.clone(), "href": format!("/workloads?org={org}") }, { "label": name }],
+        "crumbs": [{ "label": "Workloads", "href": "/workloads" }, { "label": org.clone(), "href": format!("/workloads?org={org}") }, { "label": name, "href": format!("/workloads/{name}?org={org}") }, { "label": "Dashboard" }],
         "wl": {
             "name": show["name"],
             "env": show["env"],
@@ -1185,6 +1225,394 @@ fn newest(service: &Json) -> Json {
         .into_iter()
         .max_by_key(|v| v["id"].as_i64().unwrap_or(0))
         .unwrap_or(Json::Null)
+}
+
+/// What the Values step's panel headers show of each pick: `{ <name>: { label, category,
+/// version, description, icon, glyph, added, instance, asked, optional, auto } }`.
+fn svc_info(chosen: &[Json]) -> Json {
+    let map: serde_json::Map<String, Json> = chosen
+        .iter()
+        .map(|c| {
+            let needs = arr(&c["needs"]);
+            let optional = needs.iter().filter(|n| n["optional"] == true).count();
+            let category = st(&c["category"]).to_ascii_lowercase();
+            (
+                st(&c["name"]),
+                json!({
+                    "label": c["label"],
+                    "category": if category.is_empty() { "app".into() } else { category },
+                    "version": c["version"],
+                    "description": c["description"].as_str().unwrap_or(""),
+                    "icon": c["icon"].as_str().unwrap_or(""),
+                    "glyph": c["glyph"],
+                    "added": c["added"] == true,
+                    "instance": c["instance"] == true,
+                    "asked": needs.len() - optional,
+                    "optional": optional,
+                    "auto": needs.iter().filter(|n| !st(&n["auto"]).is_empty()).count(),
+                }),
+            )
+        })
+        .collect();
+    Json::Object(map)
+}
+
+/// Whether `key` names a postgres connection URL (as `ikit registry wire` reads it):
+/// DATABASE_URL, POSTGRES_URL, `*_DATABASE_URL`, ….
+pub fn is_db_url(key: &str) -> bool {
+    matches!(
+        key,
+        "DATABASE_URL"
+            | "DATABASE_URI"
+            | "DB_URL"
+            | "DB_URI"
+            | "POSTGRES_URL"
+            | "POSTGRES_URI"
+            | "POSTGRESQL_URL"
+            | "PG_URL"
+            | "PG_DATABASE_URL"
+    ) || ["_DATABASE_URL", "_DATABASE__URL", "_DATABASE_URI"]
+        .iter()
+        .any(|s| key.ends_with(s))
+}
+
+/// Whether a pick's registry version has its own database user (DB_NAME, DB_USER and
+/// DB_PASSWORD), which create-service-dbs makes and a database URL is built from.
+pub fn has_db_user(registry: &Json, c: &Json) -> bool {
+    let env = version_of(registry, c)
+        .map(|v| arr(&v["spec"]["env"]))
+        .unwrap_or_default();
+    ["DB_NAME", "DB_USER", "DB_PASSWORD"]
+        .iter()
+        .all(|k| env.iter().any(|x| x["name"] == *k))
+}
+
+/// For each pick, the database URLs it can be given, one per picked postgres: its own
+/// database and user (the ones it has, or the ones `ikit registry wire --include` gives it
+/// when the workload is created), which create-service-dbs makes.
+pub fn db_url_options(registry: &Json, chosen: &[Json]) -> Json {
+    let services = arr(registry);
+    let postgres: Vec<(String, u64)> = chosen
+        .iter()
+        .filter(|c| {
+            let reg = if c["instance"] == true {
+                st(&c["service"])
+            } else {
+                st(&c["name"])
+            };
+            services
+                .iter()
+                .any(|e| st(&e["name"]) == reg && runs_postgres(e))
+        })
+        .map(|c| {
+            let port = version_of(registry, c)
+                .and_then(|v| v["spec"]["ports"][0]["container"].as_u64())
+                .unwrap_or(5432);
+            (st(&c["name"]), port)
+        })
+        .collect();
+    // Each pick's own database and user (its DB_NAME/DB_USER defaults, else what `ikit
+    // registry wire` gives it), and whether it has or can get one (a database URL).
+    let own: Vec<(String, String, String, bool)> = chosen
+        .iter()
+        .map(|c| {
+            let name = st(&c["name"]);
+            let reg = if c["instance"] == true {
+                st(&c["service"])
+            } else {
+                name.clone()
+            };
+            let env = version_of(registry, c)
+                .map(|v| arr(&v["spec"]["env"]))
+                .unwrap_or_default();
+            let default = |k: &str, or: String| {
+                env.iter()
+                    .find(|x| x["name"] == k)
+                    .and_then(|x| x["default"].as_str().map(String::from))
+                    .unwrap_or(or)
+            };
+            let ident = reg.replace(['-', '.'], "_").to_lowercase();
+            let can = has_db_user(registry, c) || env.iter().any(|x| is_db_url(&st(&x["name"])));
+            (
+                name,
+                default("DB_NAME", ident.clone()),
+                default("DB_USER", format!("{ident}_app")),
+                can,
+            )
+        })
+        .collect();
+    let is_pg = |n: &str| postgres.iter().any(|(pg, _)| pg == n);
+    let map: serde_json::Map<String, Json> = own
+        .iter()
+        .map(|(name, db, user, _)| {
+            let mut opts = vec![json!({ "value": "", "label": "Pick a database…" })];
+            opts.extend(postgres.iter().filter(|(pg, _)| pg != name).map(|(pg, port)| {
+                json!({
+                    "value": postgres_url(pg),
+                    "label": format!("{pg}: own database {db}, user {user} · postgresql://{user}:•••@{pg}:{port}/{db}"),
+                })
+            }));
+            // Or another pick's database, with its user and password (a worker of an app).
+            for (other, odb, ouser, can) in &own {
+                if other == name || !can || is_pg(other) {
+                    continue;
+                }
+                for (pg, port) in &postgres {
+                    opts.push(json!({
+                        "value": shared_postgres_url(other, pg),
+                        "label": format!("share {other}'s database on {pg} · postgresql://{ouser}:•••@{pg}:{port}/{odb}"),
+                    }));
+                }
+            }
+            (name.clone(), json!(opts))
+        })
+        .collect();
+    Json::Object(map)
+}
+
+/// A postgres connection URL to another service's database: `owner`'s database user,
+/// password and name (create-service-dbs makes them) on postgres `pg`.
+pub fn shared_postgres_url(owner: &str, pg: &str) -> String {
+    format!(
+        "template:postgresql://{{{{service:{owner}.env.DB_USER}}}}:{{{{service:{owner}.env.DB_PASSWORD}}}}@{{{{service:{pg}.host}}}}:{{{{service:{pg}.port}}}}/{{{{service:{owner}.env.DB_NAME}}}}"
+    )
+}
+
+/// The database owner and postgres a [`shared_postgres_url`] names.
+pub fn shared_postgres_parts(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("template:postgresql://{{service:")?;
+    let (owner, rest) = rest.split_once(".env.DB_USER}}")?;
+    let (_, rest) = rest.split_once("@{{service:")?;
+    let (pg, _) = rest.split_once(".host}}")?;
+    Some((owner.to_string(), pg.to_string()))
+}
+
+/// A postgres connection URL ikit fills in at deploy: postgres `pg`'s address and the
+/// service's own database user, password and name.
+pub fn postgres_url(pg: &str) -> String {
+    format!(
+        "template:postgresql://{{{{env.DB_USER}}}}:{{{{env.DB_PASSWORD}}}}@{{{{service:{pg}.host}}}}:{{{{service:{pg}.port}}}}/{{{{env.DB_NAME}}}}"
+    )
+}
+
+/// The registry version a picked service (or named instance) is on.
+fn version_of(registry: &Json, c: &Json) -> Option<Json> {
+    let reg = if c["instance"] == true {
+        st(&c["service"])
+    } else {
+        st(&c["name"])
+    };
+    arr(registry)
+        .iter()
+        .find(|e| st(&e["name"]) == reg)
+        .and_then(|e| {
+            arr(&e["versions"])
+                .into_iter()
+                .find(|v| v["version"] == c["version"])
+        })
+}
+
+/// Create a workload's picks with every value a person can set, not only the ones they
+/// must: after each service's asked values come its other plain vars (`optional`, seeded
+/// with the image's default, set only when changed). Secrets and what ikit fills in
+/// (`from`, `generate`) aren't offered. Optional ones are dropped past MAX_WORKLOAD_NEEDS
+/// (counted in each pick's `dropped`), so the
+/// form's slots stay the same for the same picks.
+pub fn workload_needs(
+    registry: &Json,
+    picked: &[String],
+    instances: &[Instance],
+) -> Result<(Vec<Json>, Vec<Json>)> {
+    workload_needs_in(registry, picked, instances, &[])
+}
+
+/// [`workload_needs`] for a workload whose links already run `provided` (Edit a workload):
+/// those aren't added as dependencies.
+pub fn workload_needs_in(
+    registry: &Json,
+    picked: &[String],
+    instances: &[Instance],
+    provided: &[String],
+) -> Result<(Vec<Json>, Vec<Json>)> {
+    let (mut chosen, needs) =
+        resolve_instances(registry, picked, instances, &[], &[], provided, "")?;
+    let mut room = MAX_WORKLOAD_NEEDS.saturating_sub(needs.len());
+    for c in chosen.iter_mut() {
+        let asked = arr(&c["needs"]);
+        let extra: Vec<Json> = version_of(registry, c)
+            .map(|v| arr(&v["spec"]["env"]))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|x| !asked.iter().any(|a| a["key"] == x["name"]))
+            .collect();
+        let fits = extra.len().min(room);
+        room -= fits;
+        c["dropped"] = json!(extra.len() - fits);
+        let extra: Vec<Json> = extra.into_iter().take(fits).collect();
+        let name = st(&c["name"]);
+        let mut all: Vec<Json> = asked
+            .iter()
+            .map(|a| {
+                let mut a = a.clone();
+                a["optional"] = json!(false);
+                a["dbUrl"] = json!(is_db_url(&st(&a["key"])));
+                a
+            })
+            .collect();
+        all.extend(extra.iter().map(|x| {
+            let secret = x["secret"] == true;
+            // What ikit puts there when it's left empty: built from other values (`from`)
+            // or generated; the form shows it and offers to override it.
+            let auto = set_by_ikit(x).unwrap_or_default();
+            let default = if secret || !auto.is_empty() {
+                ""
+            } else {
+                x["default"].as_str().unwrap_or("")
+            };
+            json!({
+                "service": name,
+                "key": x["name"],
+                "secret": secret,
+                "optional": true,
+                "default": default,
+                "auto": auto,
+                "formula": ikit_formula(x),
+                "dbUrl": is_db_url(&st(&x["name"])),
+                "description": x["description"].as_str().unwrap_or(""),
+                "id": format!("{name}.{}", st(&x["name"])),
+            })
+        }));
+        let (n, required) = (all.len(), asked.len());
+        for (i, x) in all.iter_mut().enumerate() {
+            x["first"] = json!(i == 0);
+            x["last"] = json!(i + 1 == n);
+            x["count"] = json!(required);
+        }
+        c["needs"] = json!(all);
+    }
+    let needs = chosen.iter().flat_map(|c| arr(&c["needs"])).collect();
+    Ok((chosen, needs))
+}
+
+/// For each picked service, the others it can reach as `{ value, label }` options (as the
+/// Env page's "Or link to a service"): a value links to one's internal URL, which ikit fills
+/// in at deploy. A new workload has no links yet, so only its own picks are offered.
+pub fn new_link_options(registry: &Json, chosen: &[Json]) -> Json {
+    let own: Vec<Json> = chosen
+        .iter()
+        .map(|c| {
+            let id = version_of(registry, c).map_or(Json::Null, |v| v["id"].clone());
+            json!({ "name": c["name"], "group": c["category"], "version_id": id })
+        })
+        .collect();
+    let src = json!({ "own": own, "linked": [], "registry": registry });
+    let map: serde_json::Map<String, Json> = chosen
+        .iter()
+        .map(|c| {
+            let name = st(&c["name"]);
+            let opts = crate::env::link_options(&name, &st(&c["category"]), &src);
+            (name, json!(opts))
+        })
+        .collect();
+    Json::Object(map)
+}
+
+/// Create a workload's Start order card: for each pick, the other picks its registry
+/// version already starts after (`registry`) and the ones it can be set to (`others`):
+/// `[{ service, label, registry: [name], others: [name] }]`.
+pub fn start_options(registry: &Json, chosen: &[Json]) -> Vec<Json> {
+    let registry_of = |c: &Json| {
+        if c["instance"] == true {
+            st(&c["service"])
+        } else {
+            st(&c["name"])
+        }
+    };
+    chosen
+        .iter()
+        .map(|c| {
+            let name = st(&c["name"]);
+            let deps: Vec<String> = version_of(registry, c)
+                .map(|v| {
+                    arr(&v["spec"]["depends_on"])
+                        .iter()
+                        .map(|d| st(d).split('@').next().unwrap_or("").to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            // As compose resolves them: the instance so named, else the first of it.
+            let reg: Vec<String> = deps
+                .iter()
+                .filter_map(|d| {
+                    chosen
+                        .iter()
+                        .find(|o| st(&o["name"]) == *d)
+                        .or_else(|| chosen.iter().find(|o| registry_of(o) == *d))
+                        .map(|o| st(&o["name"]))
+                })
+                .filter(|d| *d != name)
+                .collect();
+            let others: Vec<String> = chosen
+                .iter()
+                .map(|o| st(&o["name"]))
+                .filter(|o| *o != name && !reg.contains(o))
+                .collect();
+            json!({ "service": name, "label": c["label"], "registry": reg, "others": others })
+        })
+        .collect()
+}
+
+/// The start order picks sent back (`after`: `["svc>dep", …]`) as each service's list,
+/// checked against `options` (start_options): both must be picks, and no loop with what
+/// the registry already says.
+pub fn start_after(
+    options: &[Json],
+    sent: &Json,
+) -> std::result::Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for pair in arr(sent) {
+        let pair = st(&pair);
+        let Some((svc, dep)) = pair.split_once('>') else {
+            continue;
+        };
+        let Some(o) = options.iter().find(|o| o["service"] == svc) else {
+            // A pick taken out since: its choices go with it.
+            continue;
+        };
+        if !arr(&o["others"]).iter().any(|x| *x == dep) {
+            continue;
+        }
+        let list = out.entry(svc.to_string()).or_default();
+        if !list.iter().any(|d| d == dep) {
+            list.push(dep.to_string());
+        }
+    }
+    // Every edge: the registry's and the ones picked.
+    let edges = |n: &str| -> Vec<String> {
+        let o = options.iter().find(|o| o["service"] == n);
+        o.map(|o| arr(&o["registry"]).iter().map(st).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .chain(out.get(n).cloned().unwrap_or_default())
+            .collect()
+    };
+    for start in out.keys() {
+        let (mut stack, mut seen) = (vec![(start.clone(), vec![start.clone()])], Vec::new());
+        while let Some((at, path)) = stack.pop() {
+            for next in edges(&at) {
+                let mut p = path.clone();
+                p.push(next.clone());
+                if next == *start {
+                    return Err(format!("that start order makes a loop: {}", p.join(" → ")));
+                }
+                if !seen.contains(&next) {
+                    seen.push(next.clone());
+                    stack.push((next, p));
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The most apps Create a workload asks a database for (form slots db0…db15).
@@ -1747,6 +2175,10 @@ pub async fn getting_started(org: &str) -> Json {
 /// screens; state keys are top-level only).
 pub const MAX_NEEDS: usize = 64;
 
+/// The most values Create a workload's form takes (slots v0…v127, g0…g127): every value of
+/// the picks, asked or optional, fits in most workloads.
+pub const MAX_WORKLOAD_NEEDS: usize = 128;
+
 /// The services picked and everything they depend on (`depends_on`, followed through),
 /// data first, then platform, then app, and the values they need, in the order the
 /// Create workload screen numbers its slots. Unknown names are an error.
@@ -1829,43 +2261,6 @@ pub fn resolve_picks(
         .collect();
     let needs: Vec<Json> = chosen.iter().flat_map(|s| arr(&s["needs"])).collect();
     Ok((chosen, needs))
-}
-
-/// Each need with `links`: the other services of the new workload its service can reach,
-/// as link picker options (`env::link_options`), on the versions picked.
-fn with_links(registry: &Json, chosen: &[Json], needs: Vec<Json>) -> Vec<Json> {
-    // A named instance's registry service is `service`.
-    let own: Vec<Json> = chosen
-        .iter()
-        .map(|c| {
-            let service = c["service"]
-                .as_str()
-                .map_or_else(|| st(&c["name"]), String::from);
-            let id = arr(registry)
-                .iter()
-                .find(|s| st(&s["name"]) == service)
-                .and_then(|s| {
-                    arr(&s["versions"])
-                        .into_iter()
-                        .find(|v| v["version"] == c["version"])
-                })
-                .map_or(Json::Null, |v| v["id"].clone());
-            json!({ "name": c["name"], "group": c["category"], "version_id": id })
-        })
-        .collect();
-    let src = json!({ "own": own, "linked": [], "registry": registry });
-    needs
-        .into_iter()
-        .map(|mut n| {
-            let svc = st(&n["service"]);
-            let group = chosen
-                .iter()
-                .find(|c| st(&c["name"]) == svc)
-                .map_or(String::new(), |c| st(&c["category"]));
-            n["links"] = json!(crate::env::link_options(&svc, &group, &src));
-            n
-        })
-        .collect()
 }
 
 /// What the services picked still need before they can deploy in `env` on `target`:
@@ -2019,12 +2414,26 @@ pub async fn workload_new(
         // picks, its values in the form's slots (dv, and how each is generated, dg).
         "drafts": crate::drafts::of_org(&org),
         "draft": Json::Null,
-        "dv": vec![""; MAX_NEEDS],
-        "dg": vec![""; MAX_NEEDS],
+        "dv": vec![""; MAX_WORKLOAD_NEEDS],
+        "dg": vec![""; MAX_WORKLOAD_NEEDS],
         "dbApps": [],
         "dbOptions": [],
+        "links": {},
+        "dbUrls": {},
+        "needsDropped": 0,
+        "svcInfo": {},
         "dbDefaults": vec![""; MAX_DB_PICKS],
         "dbSig": "",
+        // Start order: start_options, and the picks it starts with ("svc>dep").
+        "startOptions": [],
+        "afterNow": [],
+        // Edit a workload (workload_edit) fills these in; null and empty when creating.
+        "edit": Json::Null,
+        "editPicked": [],
+        "editInst": [],
+        "running": [],
+        "adding": [],
+        "removing": [],
     });
     if let Some((env, target, csv, instances)) = picks {
         let names: Vec<String> = csv
@@ -2033,7 +2442,7 @@ pub async fn workload_new(
             .filter(|x| !x.is_empty())
             .map(String::from)
             .collect();
-        let (chosen, needs) = resolve_instances(&registry, &names, &instances, &[], &[], &[], "")?;
+        let (chosen, needs) = workload_needs(&registry, &names, &instances)?;
         d["instancesCsv"] = json!(
             instances
                 .iter()
@@ -2043,20 +2452,8 @@ pub async fn workload_new(
         );
         d["access"] = workload_access(&org, env, target, &targets_json, &registry, &chosen).await;
         d["depsAdded"] = json!(chosen.iter().filter(|c| c["added"] == true).count());
-        d["handled"] = json!(
-            chosen
-                .iter()
-                .flat_map(|s| arr(&s["handled"]))
-                .collect::<Vec<_>>()
-        );
-        // Services with values ikit sets but none to ask: the form heads them on their own.
-        d["handledOnly"] = json!(
-            chosen
-                .iter()
-                .filter(|c| arr(&c["needs"]).is_empty() && !arr(&c["handled"]).is_empty())
-                .map(|c| c["name"].clone())
-                .collect::<Vec<_>>()
-        );
+        // What ikit fills in is in `needs` too (optional rows with `auto`), to override.
+
         let (db_apps, db_options) = db_picks(&registry, &chosen);
         let mut defaults: Vec<Json> = db_apps.iter().map(|a| a["default"].clone()).collect();
         defaults.resize(MAX_DB_PICKS, json!(""));
@@ -2064,7 +2461,10 @@ pub async fn workload_new(
         d["dbSig"] = json!(db_sig(&db_apps));
         d["dbApps"] = json!(db_apps);
         d["dbOptions"] = json!(db_options);
-        let needs = with_links(&registry, &chosen, needs);
+        d["links"] = new_link_options(&registry, &chosen);
+        d["startOptions"] = json!(start_options(&registry, &chosen));
+        d["dbUrls"] = db_url_options(&registry, &chosen);
+        d["svcInfo"] = svc_info(&chosen);
         d["chosen"] = json!(chosen);
         d["asked"] = json!(asked_sig(&needs));
         d["needs"] = json!(needs);
@@ -2079,23 +2479,217 @@ pub async fn workload_new(
             &instances_query(&instances),
             name.unwrap_or(""),
         );
+        // Optional values start at the image's default; a draft's values win.
+        d["needsDropped"] = json!(
+            chosen
+                .iter()
+                .map(|c| c["dropped"].as_u64().unwrap_or(0))
+                .sum::<u64>()
+        );
+        let mut dv: Vec<String> = needs
+            .iter()
+            .map(|n| st(&n["default"]))
+            .chain(std::iter::repeat(String::new()))
+            .take(MAX_WORKLOAD_NEEDS)
+            .collect();
         if let Some(draft) = crate::drafts::find(&key) {
-            let (mut dv, mut dg) = (
-                vec![String::new(); MAX_NEEDS],
-                vec![String::new(); MAX_NEEDS],
-            );
-            for (i, n) in needs.iter().enumerate().take(MAX_NEEDS) {
+            let mut dg = vec![String::new(); MAX_WORKLOAD_NEEDS];
+            for (i, n) in needs.iter().enumerate().take(MAX_WORKLOAD_NEEDS) {
                 let id = crate::drafts::slot_id(&st(&n["service"]), &st(&n["key"]));
-                if n["secret"] != true {
-                    dv[i] = st(&draft["values"][&id]);
+                if n["secret"] != true
+                    && let Some(v) = draft["values"][&id].as_str()
+                {
+                    dv[i] = v.to_string();
                 }
                 dg[i] = st(&draft["gens"][&id]);
             }
-            d["dv"] = json!(dv);
             d["dg"] = json!(dg);
             d["draft"] = draft;
         }
+        d["dv"] = json!(dv);
     }
+    Ok(d)
+}
+
+/// What a workload runs now (`svc list`): each service with its group, constraint, the
+/// plain values set on it (`env`) and the names of its secrets set (`secret_env`).
+pub async fn current_services(org: &str, wl: &str) -> Vec<Json> {
+    arr(&json_or(&["--org", org, "--wl", wl, "svc", "list"], json!([])).await)
+}
+
+/// What a workload's services start after now, over their registry versions' (`svc list`
+/// rows' `depends_on`), as Create workload's start order picks (`"svc>dep"`).
+pub fn current_after(rows: &[Json]) -> Vec<String> {
+    rows.iter()
+        .flat_map(|r| {
+            let name = st(&r["name"]);
+            arr(&r["depends_on"])
+                .iter()
+                .map(move |d| format!("{name}>{}", st(d)))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// A workload's services as Create workload's picks: the ones named after their registry
+/// service, and the named instances (named otherwise) at their version constraint.
+pub fn current_picks(rows: &[Json]) -> (Vec<String>, Vec<Instance>) {
+    let (mut picked, mut instances) = (Vec::new(), Vec::new());
+    for r in rows {
+        let (name, service) = (st(&r["name"]), st(&r["registry_service"]));
+        if name == service {
+            picked.push(name);
+        } else {
+            let version = match st(&r["constraint"]).as_str() {
+                "" => "latest".to_string(),
+                c => c.to_string(),
+            };
+            instances.push(Instance {
+                name,
+                service,
+                version,
+            });
+        }
+    }
+    (picked, instances)
+}
+
+/// Edit a workload: what the picks need, taken as the whole workload (what its links run
+/// isn't added). Each chosen is marked `present` when the workload runs it; each need of a
+/// present one carries `current`, its value set there (null: not set, the image's default
+/// applies), and a secret already set is `keep` and optional: left empty, it stays.
+pub fn edit_needs(
+    registry: &Json,
+    picked: &[String],
+    instances: &[Instance],
+    provided: &[String],
+    rows: &[Json],
+) -> Result<(Vec<Json>, Vec<Json>)> {
+    let (mut chosen, _) = workload_needs_in(registry, picked, instances, provided)?;
+    for c in chosen.iter_mut() {
+        let row = rows.iter().find(|r| r["name"] == c["name"]);
+        c["present"] = json!(row.is_some());
+        let Some(row) = row else { continue };
+        let secrets: Vec<String> = arr(&row["secret_env"]).iter().map(st).collect();
+        let mut needs = arr(&c["needs"]);
+        for n in needs.iter_mut() {
+            let key = st(&n["key"]);
+            n["current"] = match &row["env"][&key] {
+                Json::String(v) => json!(v),
+                Json::Null => Json::Null,
+                other => json!(other.to_string()),
+            };
+            if n["secret"] == true && secrets.contains(&key) {
+                n["keep"] = json!(true);
+                n["optional"] = json!(true);
+            }
+        }
+        c["needs"] = json!(needs);
+    }
+    let needs = chosen.iter().flat_map(|c| arr(&c["needs"])).collect();
+    Ok((chosen, needs))
+}
+
+/// The names a workload runs that the edited picks no longer have: what Save removes.
+pub fn edit_removing(rows: &[Json], chosen: &[Json]) -> Vec<String> {
+    rows.iter()
+        .map(|r| st(&r["name"]))
+        .filter(|n| !chosen.iter().any(|c| c["name"] == n.as_str()))
+        .collect()
+}
+
+/// Edit a workload (`/workloads/{wl}/edit`): Create workload's page with the workload's
+/// env, target and name fixed (`edit`: its name) and its services picked (`editPicked`,
+/// `editInst`). With `picks`, part two: the values of the picks taken as the whole
+/// workload, its present services' as set now, plus `adding` and `removing` (names).
+pub async fn workload_edit(
+    org: &str,
+    wl: &str,
+    picks: Option<(Vec<String>, Vec<Instance>)>,
+) -> Result<Json> {
+    let wls = json_or(&["--org", org, "wl", "list"], json!([])).await;
+    let this = arr(&wls)
+        .into_iter()
+        .find(|w| w["name"] == wl)
+        .ok_or_else(|| anyhow!("workload {wl} not found"))?;
+    let (env, target) = (st(&this["env"]), st(&this["target"]));
+    let mut d = workload_new(Some(org), None, Some(wl)).await?;
+    let rows = current_services(org, wl).await;
+    let (now_picked, now_inst) = current_picks(&rows);
+    d["edit"] = json!(wl);
+    d["drafts"] = json!([]);
+    d["firstEnv"] = json!(env);
+    d["firstTarget"] = json!(target);
+    d["editPicked"] = json!(now_picked);
+    d["editInst"] = json!(
+        now_inst
+            .iter()
+            .enumerate()
+            .map(|(i, x)| json!({ "id": format!("e{i}"), "service": x.service, "name": x.name, "version": x.version }))
+            .collect::<Vec<_>>()
+    );
+    d["running"] = json!(rows.iter().map(|r| st(&r["name"])).collect::<Vec<_>>());
+    d["adding"] = json!([]);
+    d["removing"] = json!([]);
+    let Some((names, instances)) = picks else {
+        return Ok(d);
+    };
+    let (r, t) = (
+        ["--org", org, "registry", "list"],
+        ["--org", org, "target", "list"],
+    );
+    let (registry, targets, provided) = tokio::join!(
+        json_or(&r, json!([])),
+        json_or(&t, json!([])),
+        linked_services(org, wl)
+    );
+    let (chosen, needs) = edit_needs(&registry, &names, &instances, &provided, &rows)?;
+    let adding: Vec<Json> = chosen
+        .iter()
+        .filter(|c| c["present"] != true)
+        .cloned()
+        .collect();
+    // Only what's added can still need a login or buckets; it isn't opened again here.
+    let mut access = workload_access(org, &env, &target, &targets, &registry, &adding).await;
+    access["public"] = json!([]);
+    d["access"] = access;
+    d["adding"] = json!(adding.iter().map(|c| st(&c["name"])).collect::<Vec<_>>());
+    d["removing"] = json!(edit_removing(&rows, &chosen));
+    d["instancesCsv"] = json!(
+        instances
+            .iter()
+            .map(Instance::token)
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    d["depsAdded"] = json!(chosen.iter().filter(|c| c["added"] == true).count());
+    d["links"] = new_link_options(&registry, &chosen);
+    d["startOptions"] = json!(start_options(&registry, &chosen));
+    d["afterNow"] = json!(current_after(&rows));
+    d["svcInfo"] = svc_info(&chosen);
+    d["needsDropped"] = json!(
+        chosen
+            .iter()
+            .map(|c| c["dropped"].as_u64().unwrap_or(0))
+            .sum::<u64>()
+    );
+    // A present service's values as set now (else the image's default); a secret set
+    // stays empty, which keeps it.
+    let dv: Vec<String> = needs
+        .iter()
+        .map(|n| match &n["current"] {
+            Json::String(v) => v.clone(),
+            _ if n["keep"] == true => String::new(),
+            _ => st(&n["default"]),
+        })
+        .chain(std::iter::repeat(String::new()))
+        .take(MAX_WORKLOAD_NEEDS)
+        .collect();
+    d["dv"] = json!(dv);
+    d["chosen"] = json!(chosen);
+    d["asked"] = json!(asked_sig(&needs));
+    d["needs"] = json!(needs);
+    d["servicesCsv"] = json!(names.join(","));
     Ok(d)
 }
 
@@ -2741,7 +3335,7 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
         "envByVersion": env_by_version,
         "envHistory": env_history,
         "inUse": usage.len(),
-        "wire": wire_card(&wire),
+        "wire": wire_card(&wire, &entry),
         "categoryOptions": category_options(),
         "crumbs": [
             { "label": "Services", "href": format!("/registry?org={org}") },
@@ -2751,19 +3345,34 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
 }
 
 /// The service page's "Values ikit can set" card, from `ikit registry wire --dry-run`: what
-/// ikit would set (and how), what stays asked, and hints; `show` is false with nothing to set.
-fn wire_card(report: &Json) -> Json {
+/// ikit would set (and how), what stays asked, what's ruled out (`kept`: ikit leaves them,
+/// `--keep`), and hints; `show` is false with nothing to set or ruled out. A row the
+/// service declares (`own`) can be ruled out; the others (DB_NAME, …) come with one.
+fn wire_card(report: &Json, entry: &Json) -> Json {
     let r = arr(report).into_iter().next().unwrap_or(Json::Null);
+    let newest = arr(&entry["versions"])
+        .into_iter()
+        .max_by_key(|v| v["id"].as_i64().unwrap_or(0))
+        .unwrap_or(Json::Null);
+    let declared = |n: &Json| arr(&newest["spec"]["env"]).iter().any(|e| e["name"] == *n);
     let set: Vec<Json> = arr(&r["set"])
         .iter()
-        .map(|w| json!({ "name": w["name"], "how": w["how"] }))
+        .map(|w| json!({ "name": w["name"], "how": w["how"], "own": declared(&w["name"]) }))
         .collect();
-    let asked: Vec<String> = arr(&r["asked"]).iter().map(st).collect();
+    let kept: Vec<String> = arr(&r["kept"]).iter().map(st).collect();
+    let asked: Vec<String> = arr(&r["asked"])
+        .iter()
+        .map(st)
+        .filter(|n| !kept.contains(n))
+        .collect();
+    let can_set = set.iter().any(|w| w["own"] == true);
     json!({
         // Hints show alone too: why a value (a database URL) stays as it is.
-        "show": !arr(&r["versions"]).is_empty() || !arr(&r["hints"]).is_empty(),
+        "show": can_set || !kept.is_empty() || !arr(&r["hints"]).is_empty(),
+        "canSet": can_set,
         "set": set,
         "asked": asked.join(", "),
+        "kept": kept,
         "hints": arr(&r["hints"]),
         "versions": arr(&r["versions"]).len(),
     })
@@ -3007,31 +3616,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_workloads_values_can_link_to_its_other_services() {
+    fn start_after_keeps_picks_and_refuses_loops() {
         let registry = json!([
-            { "name": "web", "versions": [{ "id": 1, "version": "1.0.0", "spec": { "ports": [{ "container": 3000 }] } }] },
-            { "name": "freightd", "versions": [
-                { "id": 2, "version": "1.0.0", "spec": { "ports": [{ "container": 9000 }] } },
-                { "id": 3, "version": "2.0.0", "spec": { "ports": [{ "container": 8077 }] } },
-            ] },
+            { "name": "postgres", "versions": [ { "id": 1, "version": "16.0.0", "spec": {} } ] },
+            { "name": "api", "versions": [ { "id": 2, "version": "1.0.0", "spec": { "depends_on": ["postgres@^16"] } } ] },
         ]);
-        let chosen = [
-            json!({ "name": "web", "category": "app", "version": "1.0.0" }),
-            // A named instance: its registry service is `service`, on the version picked.
-            json!({ "name": "fd", "service": "freightd", "category": "app", "version": "2.0.0" }),
+        let chosen = vec![
+            json!({ "name": "postgres", "version": "16.0.0", "label": "PostgreSQL" }),
+            json!({ "name": "api", "version": "1.0.0", "label": "API" }),
+            json!({ "name": "worker", "service": "api", "instance": true, "version": "1.0.0", "label": "worker" }),
         ];
-        let needs = with_links(
-            &registry,
-            &chosen,
-            vec![json!({ "service": "web", "key": "FREIGHTD_URL" })],
-        );
-        assert_eq!(
-            needs[0]["links"],
-            json!([
-                { "value": "", "label": "Link to a service…" },
-                { "value": "template:{{service:fd.internal_url}}", "label": "fd · http://fd:8077" },
-            ])
-        );
+        let opts = start_options(&registry, &chosen);
+        assert_eq!(opts[1]["registry"], json!(["postgres"]));
+        assert_eq!(opts[1]["others"], json!(["worker"]));
+        assert_eq!(opts[2]["registry"], json!(["postgres"]));
+
+        // Duplicates, unknown picks and the registry's own are dropped.
+        let got = start_after(
+            &opts,
+            &json!([
+                "worker>api",
+                "worker>api",
+                "worker>nope",
+                "api>postgres",
+                "gone>api"
+            ]),
+        )
+        .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got["worker"], ["api"]);
+
+        let e = start_after(&opts, &json!(["worker>api", "api>worker"])).unwrap_err();
+        assert!(e.contains("loop"), "{e}");
+        // Through the registry's: api waits for postgres already.
+        let e = start_after(&opts, &json!(["postgres>api"])).unwrap_err();
+        assert!(e.contains("postgres → api → postgres"), "{e}");
     }
 
     #[test]
@@ -3058,6 +3677,106 @@ mod tests {
         assert_eq!(apps[0]["default"], "postgres");
         let values: Vec<_> = opts.iter().map(|o| st(&o["value"])).collect();
         assert_eq!(values, ["postgres", "pg2"]);
+    }
+
+    #[test]
+    fn create_workload_offers_every_plain_var_after_the_asked_ones() {
+        let registry = json!([
+            { "name": "api", "category": "app", "versions": [{ "id": 1, "version": "1.0.0", "spec": {
+                "ports": [{ "container": 3000 }],
+                "env": [
+                    { "name": "LOG_LEVEL", "default": "info" },
+                    { "name": "TOKEN", "required": true },
+                    { "name": "WORKER_URL" },
+                    { "name": "DB_URL", "from": "template:{{service:worker.host}}" },
+                    { "name": "SALT", "generate": "hex32" },
+                    { "name": "PASS", "default": "x", "secret": true }
+                ] } }] },
+            { "name": "worker", "category": "app", "versions": [{ "id": 2, "version": "1.0.0", "spec": {
+                "ports": [{ "container": 8077 }] } }] }
+        ]);
+        let (chosen, needs) =
+            workload_needs(&registry, &["api".into(), "worker".into()], &[]).unwrap();
+        let rows: Vec<(String, bool, String)> = needs
+            .iter()
+            .map(|n| (st(&n["id"]), n["optional"] == true, st(&n["default"])))
+            .collect();
+        // The asked value first, then all the others; a secret's default isn't shown, and
+        // what ikit builds or generates starts empty (left so, ikit fills it).
+        assert_eq!(
+            rows,
+            [
+                ("api.TOKEN".into(), false, "".into()),
+                ("api.LOG_LEVEL".into(), true, "info".into()),
+                ("api.WORKER_URL".into(), true, "".into()),
+                ("api.DB_URL".into(), true, "".into()),
+                ("api.SALT".into(), true, "".into()),
+                ("api.PASS".into(), true, "".into()),
+            ]
+        );
+        assert_eq!(needs[3]["auto"], "built from worker");
+        assert_eq!(needs[4]["auto"], "generated, kept in the org's secrets");
+        assert_eq!(needs[5]["secret"], true);
+        assert_eq!(
+            (needs[0]["first"].clone(), needs[5]["last"].clone()),
+            (json!(true), json!(true))
+        );
+        assert_eq!(
+            needs[1]["count"], 1,
+            "the header counts only the asked ones"
+        );
+        // Each pick can link a value to the others' internal URLs.
+        let links = new_link_options(&registry, &chosen);
+        assert_eq!(
+            links["api"][1]["value"],
+            "template:{{service:worker.internal_url}}"
+        );
+        assert_eq!(links["api"][1]["label"], "worker · http://worker:8077");
+    }
+
+    #[test]
+    fn a_database_url_can_be_given_its_own_database_on_a_picked_postgres() {
+        let registry = json!([
+            { "name": "freightflow-hawkd", "category": "app", "versions": [{ "id": 1, "version": "1.0.0", "spec": {
+                "env": [{ "name": "HAWK_DATABASE_URL" }] } }] },
+            { "name": "postgres", "category": "data", "versions": [{ "id": 2, "version": "17.0.0", "spec": {
+                "ports": [{ "container": 5432 }] } }] }
+        ]);
+        let (chosen, needs) = workload_needs(
+            &registry,
+            &["freightflow-hawkd".into(), "postgres".into()],
+            &[],
+        )
+        .unwrap();
+        let url = needs
+            .iter()
+            .find(|n| n["key"] == "HAWK_DATABASE_URL")
+            .unwrap();
+        assert_eq!(url["dbUrl"], true);
+        let hawk = chosen
+            .iter()
+            .find(|c| c["name"] == "freightflow-hawkd")
+            .unwrap();
+        assert!(
+            !has_db_user(&registry, hawk),
+            "it gets one when the workload is created"
+        );
+        let opts = db_url_options(&registry, &chosen);
+        assert_eq!(
+            opts["freightflow-hawkd"][1]["value"],
+            postgres_url("postgres")
+        );
+        assert_eq!(
+            opts["freightflow-hawkd"][1]["label"],
+            "postgres: own database freightflow_hawkd, user freightflow_hawkd_app · postgresql://freightflow_hawkd_app:•••@postgres:5432/freightflow_hawkd"
+        );
+        assert!(is_db_url("DATABASE_URL") && !is_db_url("LOG_LEVEL"));
+        let url = shared_postgres_url("freightflow-freightd", "postgres");
+        assert_eq!(
+            shared_postgres_parts(&url),
+            Some(("freightflow-freightd".into(), "postgres".into()))
+        );
+        assert_eq!(shared_postgres_parts(&postgres_url("postgres")), None);
     }
 
     #[test]

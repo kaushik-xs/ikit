@@ -235,7 +235,7 @@ fragments:
       - { type: text, props: { value: "Named instances", tag: div }, attrs: { class: k-cat } }
       - { type: text, props: { value: "Run a service more than once, or under a name of its own, each on its own version: e.g. service-kit as core1 and core2. Each one is asked for its own values." }, attrs: { class: mut } }
       - type: list
-        props: { items: "{{ inst }}", as: x, index: i }
+        props: { items: "{{ inst }}", as: x, index: i, key: "{{ x.id }}" }
         children:
           - type: element
             style: { display: grid, gap: 10, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto", align-items: end, "@media (max-width: 800px)": { grid-template-columns: "minmax(0, 1fr)" } }
@@ -298,6 +298,15 @@ fragments:
       style:
         color: $color.muted
         font-size: 14
+  # A workload's two views: its Dashboard (/workloads/{wl}) and Edit (/workloads/{wl}/edit).
+  # With: wl, org, on (dashboard or edit).
+  wl-views:
+    type: element
+    attrs: { role: group, aria-label: Workload views }
+    style: { display: inline-flex, gap: 4, padding: 3, border-radius: 9, background: "color-mix(in srgb, var(--color-muted) 10%, transparent)" }
+    children:
+      - { type: ui-button, props: { label: Dashboard, icon: home, size: sm, variant: "{{ on == 'dashboard' ? 'default' : 'ghost' }}", href: "{{ '/workloads/' + wl + '?org=' + org }}" }, attrs: { aria-current: "{{ on == 'dashboard' ? 'page' : 'false' }}" } }
+      - { type: ui-button, props: { label: Edit, icon: edit, size: sm, variant: "{{ on == 'edit' ? 'default' : 'ghost' }}", href: "{{ '/workloads/' + wl + '/edit?org=' + org }}" }, attrs: { aria-current: "{{ on == 'edit' ? 'page' : 'false' }}", title: "Change its services and their values, as when it was created" } }
   search-item:
     type: ui-command-item
     props:

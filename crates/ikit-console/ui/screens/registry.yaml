@@ -103,7 +103,7 @@ root:
                     # digest (deploys then use image@sha256:…), in one job.
                     - type: ui-button
                       props: { label: Pin latest versions, size: sm, variant: outline, disabled: "{{ readOnly }}" }
-                      attrs: { title: "Pin each selected service's latest version to its image's current digest" }
+                      attrs: { title: "Pin each selected service's latest version to its image's current digest; its other versions are unpinned" }
                       on:
                         click:
                           - action: submit
