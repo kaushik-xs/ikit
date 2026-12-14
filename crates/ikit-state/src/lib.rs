@@ -183,6 +183,14 @@ pub trait WorkloadRepo: Send + Sync {
         name: &str,
         uses: &BTreeMap<String, String>,
     ) -> Result<bool>;
+    /// Sets the other services of the workload a service starts after, over its registry
+    /// version's `depends_on` (empty: none); false when there is no such service.
+    async fn set_service_depends_on(
+        &self,
+        workload_id: i64,
+        name: &str,
+        depends_on: &[String],
+    ) -> Result<bool>;
     async fn update_service(
         &self,
         workload_id: i64,

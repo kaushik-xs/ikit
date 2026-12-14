@@ -250,6 +250,35 @@ pub(crate) fn service_refs(spec: &ServiceSpec) -> BTreeSet<String> {
         .collect()
 }
 
+/// A loop through `from` in a dependency graph (instance → the ones it starts after), as
+/// the path `from → … → from`.
+fn depends_cycle(graph: &BTreeMap<String, BTreeSet<String>>, from: &str) -> Option<Vec<String>> {
+    fn walk(
+        graph: &BTreeMap<String, BTreeSet<String>>,
+        from: &str,
+        at: &str,
+        path: &mut Vec<String>,
+        seen: &mut BTreeSet<String>,
+    ) -> bool {
+        for next in graph.get(at).into_iter().flatten() {
+            if next == from {
+                path.push(next.clone());
+                return true;
+            }
+            if seen.insert(next.clone()) {
+                path.push(next.clone());
+                if walk(graph, from, next, path, seen) {
+                    return true;
+                }
+                path.pop();
+            }
+        }
+        false
+    }
+    let mut path = vec![from.to_owned()];
+    walk(graph, from, from, &mut path, &mut BTreeSet::new()).then_some(path)
+}
+
 impl App {
     pub async fn services_list(&self, workload: &str) -> Result<Vec<ServiceInstance>> {
         Ok(self.workload_show(workload).await?.services)
@@ -1111,6 +1140,80 @@ impl App {
         Ok(changed)
     }
 
+    /// Sets the other services of this workload `name` starts after, on top of its registry
+    /// version's `depends_on` (empty: none). Refuses unknown names, itself, and a cycle with
+    /// the registry's dependencies. Returns whether it changed. Takes effect on the next
+    /// apply.
+    pub async fn service_depends(
+        &self,
+        workload: &str,
+        name: &str,
+        deps: &[String],
+    ) -> Result<bool> {
+        let wl = self.workload_get(workload).await?;
+        let services = self.store.workloads().services(wl.id).await?;
+        let svc = services
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| AppError::NotFound(format!("service `{name}` in {workload}")))?;
+        let mut wanted: Vec<String> = Vec::new();
+        for d in deps {
+            if d == name {
+                return Err(AppError::Invalid(format!(
+                    "`{name}` can't depend on itself"
+                )));
+            }
+            if !services.iter().any(|s| &s.name == d) {
+                return Err(AppError::NotFound(format!("service `{d}` in {workload}")));
+            }
+            if !wanted.contains(d) {
+                wanted.push(d.clone());
+            }
+        }
+        if wanted == svc.depends_on {
+            return Ok(false);
+        }
+        // Every service's dependencies, by instance name: its registry version's (resolved
+        // as compose does) and the ones it adds, with `name`'s new ones.
+        let mut graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for s in &services {
+            let (_, version) = self.service_show(workload, &s.name).await?;
+            let mut out: BTreeSet<String> = version
+                .spec
+                .depends_on
+                .iter()
+                .filter_map(|dep| match s.uses.get(&dep.name) {
+                    Some(p) => Some(p.clone()),
+                    None => services
+                        .iter()
+                        .find(|o| {
+                            o.registry_service == dep.name && dep.constraint.matches(&o.version)
+                        })
+                        .map(|o| o.name.clone()),
+                })
+                .collect();
+            let extra = if s.name == name {
+                &wanted
+            } else {
+                &s.depends_on
+            };
+            out.extend(extra.iter().cloned());
+            graph.insert(s.name.clone(), out);
+        }
+        if let Some(path) = depends_cycle(&graph, name) {
+            return Err(AppError::Invalid(format!(
+                "that makes a loop: {}",
+                path.join(" → ")
+            )));
+        }
+        self.store
+            .workloads()
+            .set_service_depends_on(wl.id, name, &wanted)
+            .await?;
+        self.write_spec(workload).await?;
+        Ok(true)
+    }
+
     /// Removes services and their keychain secrets. Unknown names are an error.
     pub async fn services_remove(&self, workload: &str, names: &[String]) -> Result<()> {
         let wl = self.workload_get(workload).await?;
@@ -1152,6 +1255,21 @@ impl App {
             });
         }
         self.store.workloads().remove_services(wl.id, names).await?;
+        // The ones left stop waiting for them.
+        for s in services.iter().filter(|s| !names.contains(&s.name)) {
+            if s.depends_on.iter().any(|d| names.contains(d)) {
+                let kept: Vec<String> = s
+                    .depends_on
+                    .iter()
+                    .filter(|d| !names.contains(d))
+                    .cloned()
+                    .collect();
+                self.store
+                    .workloads()
+                    .set_service_depends_on(wl.id, &s.name, &kept)
+                    .await?;
+            }
+        }
         self.remove_service_routes(&wl, names).await?;
         for s in services
             .iter()
@@ -1351,6 +1469,78 @@ mod tests {
             app.service_scale(wl, "orders-api", Some(1)).await.is_ok(),
             "one is always fine"
         );
+    }
+
+    #[tokio::test]
+    async fn depends_adds_start_order_and_refuses_loops() {
+        let (_dir, app, _) = setup().await;
+        let wl = "dev-wl-acme-00001";
+        app.services_add(
+            wl,
+            vec![
+                req(
+                    "postgres",
+                    "^16",
+                    Category::Data,
+                    &[("POSTGRES_PASSWORD", "pw")],
+                ),
+                req("orders-api", "*", Category::App, &[]),
+            ],
+        )
+        .await
+        .unwrap();
+        let mut worker = req("orders-api", "*", Category::App, &[]);
+        worker.name = Some("orders-worker".into());
+        app.services_add(wl, vec![worker]).await.unwrap();
+        let deps = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        assert!(
+            app.service_depends(wl, "orders-worker", &deps(&["orders-api", "orders-api"]))
+                .await
+                .unwrap()
+        );
+        let svc = app.service_show(wl, "orders-worker").await.unwrap().0;
+        assert_eq!(svc.depends_on, ["orders-api"]);
+        let spec =
+            std::fs::read_to_string(app.org().dir.join("workloads").join(format!("{wl}.yaml")))
+                .unwrap();
+        assert!(spec.contains("depends_on"), "{spec}");
+        // Unchanged: nothing to do.
+        assert!(
+            !app.service_depends(wl, "orders-worker", &deps(&["orders-api"]))
+                .await
+                .unwrap()
+        );
+
+        let e = app
+            .service_depends(wl, "orders-api", &deps(&["orders-api"]))
+            .await;
+        assert!(e.unwrap_err().to_string().contains("itself"));
+        let e = app
+            .service_depends(wl, "orders-api", &deps(&["nope"]))
+            .await;
+        assert!(e.is_err());
+        let e = app
+            .service_depends(wl, "orders-api", &deps(&["orders-worker"]))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("loop"), "{e}");
+        // With the registry's: orders-api waits for postgres already.
+        let e = app
+            .service_depends(wl, "postgres", &deps(&["orders-api"]))
+            .await
+            .unwrap_err();
+        assert!(
+            e.to_string().contains("postgres → orders-api → postgres"),
+            "{e}"
+        );
+
+        // Removing what it waits for drops it from the list.
+        app.services_remove(wl, &deps(&["orders-api"]))
+            .await
+            .unwrap();
+        let svc = app.service_show(wl, "orders-worker").await.unwrap().0;
+        assert!(svc.depends_on.is_empty());
     }
 
     #[tokio::test]

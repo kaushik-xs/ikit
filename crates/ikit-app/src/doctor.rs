@@ -399,6 +399,7 @@ mod tests {
             hardening: Default::default(),
             replicas: None,
             uses: Default::default(),
+            depends_on: vec![],
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

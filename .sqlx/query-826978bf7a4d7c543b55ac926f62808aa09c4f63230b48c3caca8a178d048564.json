@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT s.id AS \"id!\", s.name, g.kind AS \"group_kind!\", r.name AS \"registry_service!\",\n                      s.version_constraint, v.id AS \"version_id!\", v.version AS \"version!\", v.image AS \"image!\",\n                      v.digest,\n                      v.deprecated AS \"deprecated!: bool\",\n                      s.env_json AS \"env_json: Json<BTreeMap<String, String>>\",\n                      s.secret_env_json AS \"secret_env_json: Json<Vec<String>>\",\n                      s.publish_json AS \"publish_json: Json<Vec<PublishedPort>>\",\n                      s.hardening_json AS \"hardening_json: Json<ikit_core::hardening::Hardening>\",\n                      s.replicas,\n                      s.uses_json AS \"uses_json: Json<BTreeMap<String, String>>\",\n                      s.created_at AS \"created_at: DateTime<Utc>\", s.updated_at AS \"updated_at: DateTime<Utc>\"\n               FROM services s\n               JOIN service_groups g ON g.id = s.group_id\n               JOIN registry_services r ON r.id = s.registry_service_id\n               JOIN registry_versions v ON v.id = s.registry_version_id\n               WHERE s.workload_id = ?\n               ORDER BY CASE g.kind WHEN 'app' THEN 0 WHEN 'platform' THEN 1 ELSE 2 END, s.name",
+  "query": "SELECT s.id AS \"id!\", s.name, g.kind AS \"group_kind!\", r.name AS \"registry_service!\",\n                      s.version_constraint, v.id AS \"version_id!\", v.version AS \"version!\", v.image AS \"image!\",\n                      v.digest,\n                      v.deprecated AS \"deprecated!: bool\",\n                      s.env_json AS \"env_json: Json<BTreeMap<String, String>>\",\n                      s.secret_env_json AS \"secret_env_json: Json<Vec<String>>\",\n                      s.publish_json AS \"publish_json: Json<Vec<PublishedPort>>\",\n                      s.hardening_json AS \"hardening_json: Json<ikit_core::hardening::Hardening>\",\n                      s.replicas,\n                      s.uses_json AS \"uses_json: Json<BTreeMap<String, String>>\",\n                      s.depends_on_json AS \"depends_on_json: Json<Vec<String>>\",\n                      s.created_at AS \"created_at: DateTime<Utc>\", s.updated_at AS \"updated_at: DateTime<Utc>\"\n               FROM services s\n               JOIN service_groups g ON g.id = s.group_id\n               JOIN registry_services r ON r.id = s.registry_service_id\n               JOIN registry_versions v ON v.id = s.registry_version_id\n               WHERE s.workload_id = ?\n               ORDER BY CASE g.kind WHEN 'app' THEN 0 WHEN 'platform' THEN 1 ELSE 2 END, s.name",
   "describe": {
     "columns": [
       {
@@ -84,13 +84,18 @@
         "type_info": "Text"
       },
       {
-        "name": "created_at: DateTime<Utc>",
+        "name": "depends_on_json: Json<Vec<String>>",
         "ordinal": 16,
         "type_info": "Text"
       },
       {
-        "name": "updated_at: DateTime<Utc>",
+        "name": "created_at: DateTime<Utc>",
         "ordinal": 17,
+        "type_info": "Text"
+      },
+      {
+        "name": "updated_at: DateTime<Utc>",
+        "ordinal": 18,
         "type_info": "Text"
       }
     ],
@@ -115,8 +120,9 @@
       true,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "3e4e160ab6f6f399ea8a2f29df1a30c2786c964f927ac1a9e223ed36bbdbeba1"
+  "hash": "826978bf7a4d7c543b55ac926f62808aa09c4f63230b48c3caca8a178d048564"
 }

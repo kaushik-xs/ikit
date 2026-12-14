@@ -1559,6 +1559,14 @@ Pick the postgres a service uses when the workload runs several (`ikit svc add p
 - `<INSTANCE>` The postgres instance in this workload
 - `--reset` Use the default postgres again
 
+### `ikit svc depends`
+
+Set the other services of this workload a service starts after, on top of its registry version's `depends_on`: `ikit svc depends orders-worker orders-api migrate`. Replaces what it had; `--reset` clears it. Takes effect on the next apply
+
+- `<NAME>`
+- `<AFTER>` Services of this workload to start first
+- `--reset` Start after only what the registry says
+
 ### `ikit svc harden`
 
 Harden a service over its env's profile: run as a user, a read-only root with tmpfs paths, drop every capability (and add some back), no-new-privileges, limits and log rotation. Unset fields take the profile's value. Takes effect on the next apply, e.g. `ikit svc harden nginx --user 101 --tmpfs /var/cache/nginx --tmpfs /var/run`

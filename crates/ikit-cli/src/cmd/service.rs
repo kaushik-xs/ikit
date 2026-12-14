@@ -173,6 +173,18 @@ pub enum ServiceCmd {
         #[arg(long)]
         reset: bool,
     },
+    /// Set the other services of this workload a service starts after, on top of its
+    /// registry version's `depends_on`: `ikit svc depends orders-worker orders-api
+    /// migrate`. Replaces what it had; `--reset` clears it. Takes effect on the next apply.
+    Depends {
+        name: String,
+        /// Services of this workload to start first.
+        #[arg(required_unless_present = "reset", conflicts_with = "reset")]
+        after: Vec<String>,
+        /// Start after only what the registry says.
+        #[arg(long)]
+        reset: bool,
+    },
     /// Harden a service over its env's profile: run as a user, a read-only root with tmpfs
     /// paths, drop every capability (and add some back), no-new-privileges, limits and log
     /// rotation. Unset fields take the profile's value. Takes effect on the next apply, e.g.
@@ -660,6 +672,22 @@ pub async fn run(ctx: &Ctx, cmd: ServiceCmd) -> anyhow::Result<()> {
                 (None, false) => {
                     println!("{} use(s) the default postgres again.", changed.join(", "))
                 }
+            }
+            println!("Run `ikit plan` to review, then `ikit apply`.");
+        }
+        ServiceCmd::Depends {
+            name,
+            after,
+            reset: _,
+        } => {
+            let changed = app.service_depends(&wl, &name, &after).await?;
+            if ctx.output == Output::Json {
+                return print_json(&serde_json::json!({ "changed": changed, "depends_on": after }));
+            }
+            match (changed, after.is_empty()) {
+                (false, _) => println!("{name} already starts after those; nothing changed."),
+                (true, true) => println!("{name} starts after only what the registry says."),
+                (true, false) => println!("{name} starts after {}.", after.join(", ")),
             }
             println!("Run `ikit plan` to review, then `ikit apply`.");
         }

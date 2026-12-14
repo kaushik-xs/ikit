@@ -238,6 +238,10 @@ pub struct ServiceInstance {
     /// runs several of a service (`postgres → pg-analytics`, set by `ikit svc db`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uses: BTreeMap<String, String>,
+    /// Other services of this workload it starts after, on top of its registry version's
+    /// `depends_on` (set by `ikit svc depends`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

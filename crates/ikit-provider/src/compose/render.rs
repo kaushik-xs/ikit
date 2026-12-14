@@ -808,6 +808,17 @@ pub fn render(input: &WorkloadInput) -> Result<Rendered, RenderError> {
                 depends_on.insert(p.instance.name.clone(), DependsOn { condition });
             }
         }
+        // The ones this workload adds (`ikit svc depends`), by instance name.
+        for name in &inst.depends_on {
+            if let Some(p) = input.services.iter().find(|o| &o.instance.name == name) {
+                let condition = if p.spec.healthcheck.is_some() {
+                    "service_healthy"
+                } else {
+                    "service_started"
+                };
+                depends_on.insert(p.instance.name.clone(), DependsOn { condition });
+            }
+        }
 
         let healthcheck = s.spec.healthcheck.as_ref().map(|h| ComposeHealthcheck {
             test: std::iter::once("CMD".to_owned())
@@ -1062,6 +1073,7 @@ pub(crate) mod tests {
             hardening: Default::default(),
             replicas: None,
             uses: Default::default(),
+            depends_on: vec![],
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -1206,6 +1218,20 @@ pub(crate) mod tests {
             e.contains("pg-main, pg-analytics") && e.contains("ikit svc db orders-api"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn a_service_starts_after_the_ones_its_workload_adds() {
+        let mut input = sample();
+        // postgres has a healthcheck; orders-api has none.
+        input.services[0].instance.depends_on = vec!["orders-api".into(), "gone".into()];
+        let c = yaml(&render(&input).unwrap().compose);
+        let pg = &c["services"]["postgres"];
+        assert_eq!(
+            pg["depends_on"]["orders-api"]["condition"],
+            "service_started"
+        );
+        assert!(pg["depends_on"].get("gone").is_none());
     }
 
     #[test]

@@ -529,6 +529,7 @@ mod tests {
             hardening: Default::default(),
             replicas: None,
             uses: BTreeMap::new(),
+            depends_on: vec![],
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };

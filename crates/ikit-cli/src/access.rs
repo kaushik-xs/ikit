@@ -194,6 +194,7 @@ impl Command {
                 | ServiceCmd::Harden { .. }
                 | ServiceCmd::Scale { .. }
                 | ServiceCmd::Db { .. }
+                | ServiceCmd::Depends { .. }
                 | ServiceCmd::Rm { .. } => Write,
             },
             Command::Hook(c) => match c {

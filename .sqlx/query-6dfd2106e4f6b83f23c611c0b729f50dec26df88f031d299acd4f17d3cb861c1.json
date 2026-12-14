@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE services SET depends_on_json = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "6dfd2106e4f6b83f23c611c0b729f50dec26df88f031d299acd4f17d3cb861c1"
+}

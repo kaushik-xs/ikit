@@ -80,6 +80,7 @@ struct ServiceRow {
     hardening_json: Json<ikit_core::hardening::Hardening>,
     replicas: Option<i64>,
     uses_json: Json<BTreeMap<String, String>>,
+    depends_on_json: Json<Vec<String>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -116,6 +117,7 @@ impl TryFrom<ServiceRow> for ServiceInstance {
             hardening: r.hardening_json.0,
             replicas,
             uses: r.uses_json.0,
+            depends_on: r.depends_on_json.0,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -233,6 +235,7 @@ impl WorkloadRepo for SqliteWorkloads {
                       s.hardening_json AS "hardening_json: Json<ikit_core::hardening::Hardening>",
                       s.replicas,
                       s.uses_json AS "uses_json: Json<BTreeMap<String, String>>",
+                      s.depends_on_json AS "depends_on_json: Json<Vec<String>>",
                       s.created_at AS "created_at: DateTime<Utc>", s.updated_at AS "updated_at: DateTime<Utc>"
                FROM services s
                JOIN service_groups g ON g.id = s.group_id
@@ -342,6 +345,26 @@ impl WorkloadRepo for SqliteWorkloads {
         let result = sqlx::query!(
             "UPDATE services SET uses_json = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
             uses,
+            now,
+            workload_id,
+            name,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn set_service_depends_on(
+        &self,
+        workload_id: i64,
+        name: &str,
+        depends_on: &[String],
+    ) -> Result<bool> {
+        let now = Utc::now();
+        let depends_on = Json(depends_on);
+        let result = sqlx::query!(
+            "UPDATE services SET depends_on_json = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
+            depends_on,
             now,
             workload_id,
             name,
