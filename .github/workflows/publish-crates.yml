@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 120
     environment: crates-io
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # keyring's Secret Service backend links against libdbus on Linux.
