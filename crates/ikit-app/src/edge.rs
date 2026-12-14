@@ -1558,6 +1558,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exposing_again_replaces_the_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = std::sync::Arc::new(FakeHost::default());
+        let acme = org_app(dir.path(), "acme", host.clone()).await;
+        acme.edge_install("box", req(EdgeKind::Caddy))
+            .await
+            .unwrap();
+        let wl = "dev-wl-acme-00001";
+        let (first, _, replaced) = acme
+            .expose(wl, "web", "app.acme.invalid", None, None, false)
+            .await
+            .unwrap();
+        assert!(replaced.is_none());
+
+        // The same domain again: replaced, not "already exists".
+        let (second, _, replaced) = acme
+            .expose(wl, "web", "app.acme.invalid", None, None, false)
+            .await
+            .unwrap();
+        assert_eq!(replaced.map(|r| r.id), Some(first.id));
+        let routes = acme.route_list(wl).await.unwrap().routes;
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].id, second.id);
+
+        // A path is its own route, beside the whole domain.
+        let (_, _, replaced) = acme
+            .expose(
+                wl,
+                "web",
+                "app.acme.invalid",
+                None,
+                Some("/api".into()),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(replaced.is_none());
+        assert_eq!(acme.route_list(wl).await.unwrap().routes.len(), 2);
+
+        // A replacement that fails keeps the old route.
+        assert!(
+            acme.expose(wl, "nope", "app.acme.invalid", None, None, false)
+                .await
+                .is_err()
+        );
+        let routes = acme.route_list(wl).await.unwrap().routes;
+        assert_eq!(routes.len(), 2);
+        assert!(
+            routes
+                .iter()
+                .any(|r| r.host == "app.acme.invalid" && r.path.is_none() && r.service == "web")
+        );
+    }
+
+    #[tokio::test]
     async fn static_and_address_routes_go_live() {
         let dir = tempfile::tempdir().unwrap();
         let host = std::sync::Arc::new(FakeHost::default());

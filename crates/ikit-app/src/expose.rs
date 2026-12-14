@@ -6,6 +6,8 @@
 //! invalid one keeps the previous site.
 
 use ikit_core::Route;
+use ikit_core::edge::parse_route_path;
+use ikit_state::NewRoute;
 use serde::Serialize;
 
 use crate::{App, AppError, Result, RouteRequest};
@@ -96,6 +98,11 @@ impl App {
     /// Routes `domain` (and `path`) to `service`'s browser port, or `port`. Refuses without
     /// a reverse proxy on the target; a domain whose DNS isn't there yet is routed anyway
     /// (the certificate follows once it is), with the check saying so. Takes effect on apply.
+    ///
+    /// Exposing again replaces the workload's route on the same domain and path (returned
+    /// third), so re-running expose is how a route is moved to another service or port. If
+    /// the new route can't be added, the old one is put back. A route of another workload
+    /// on the same target is still refused.
     pub async fn expose(
         &self,
         workload: &str,
@@ -104,12 +111,33 @@ impl App {
         port: Option<String>,
         path: Option<String>,
         keep_prefix: bool,
-    ) -> Result<(Route, DomainCheck)> {
+    ) -> Result<(Route, DomainCheck, Option<Route>)> {
         let check = self.expose_check(workload, domain).await?;
         if !check.proxy {
             return Err(AppError::Invalid(check.todo[0].clone()));
         }
-        let route = self
+        let wl = self.workload_get(workload).await?;
+        let host = domain.to_ascii_lowercase();
+        let key_path = path
+            .as_deref()
+            .map(parse_route_path)
+            .transpose()
+            .map_err(AppError::Invalid)?
+            .flatten();
+        let replaced = self
+            .store
+            .edge()
+            .routes(wl.id)
+            .await?
+            .into_iter()
+            .find(|r| r.host == host && r.path == key_path);
+        if let Some(old) = &replaced {
+            self.store
+                .edge()
+                .delete_route(wl.id, &old.host, old.path.as_deref())
+                .await?;
+        }
+        let added = self
             .route_add(
                 workload,
                 RouteRequest {
@@ -124,8 +152,31 @@ impl App {
                     keep_prefix,
                 },
             )
-            .await?;
-        Ok((route, check))
+            .await;
+        match added {
+            Ok(route) => Ok((route, check, replaced)),
+            Err(e) => {
+                if let Some(old) = &replaced {
+                    // Put the old route back as it was; the error that matters is `e`.
+                    let restore = NewRoute {
+                        service: &old.service,
+                        port: old.port,
+                        host: &old.host,
+                        path: old.path.as_deref(),
+                        tls: old.tls,
+                        upstream_port: old.upstream_port,
+                        origin: old.origin,
+                        backend: &old.backend,
+                        snippet: old.snippet.as_deref(),
+                        keep_prefix: old.keep_prefix,
+                    };
+                    if let Err(re) = self.store.edge().insert_route(wl.id, restore).await {
+                        tracing::warn!("could not restore route {}: {re}", old.key());
+                    }
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Each route's health: whether its DNS points at the target and HTTPS answers.

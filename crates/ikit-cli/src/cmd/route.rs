@@ -369,11 +369,20 @@ pub async fn expose(
         }
         return Ok(());
     }
-    let (route, check) = app
+    let (route, check, replaced) = app
         .expose(&wl, service, domain, port, path, keep_prefix)
         .await?;
     if ctx.output == Output::Json {
-        return print_json(&serde_json::json!({ "route": route, "check": check }));
+        return print_json(
+            &serde_json::json!({ "route": route, "check": check, "replaced": replaced }),
+        );
+    }
+    if let Some(old) = &replaced {
+        println!(
+            "Replaced the route on {} (it went to {}).",
+            old.key(),
+            old.target()
+        );
     }
     println!(
         "Routed {}{} to {service} (port {}). `ikit apply` puts it on the proxy and gets the certificate.",
