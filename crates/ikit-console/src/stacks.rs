@@ -766,13 +766,14 @@ pub async fn save_page(
         for (group, services) in &w.groups {
             for s in services {
                 let (service, version) = s.split_once('@').unwrap_or((s, ""));
+                let (name, registry) = service.split_once('=').unwrap_or((service, service));
                 rows.push(json!({
-                    "key": format!("{}/{service}", w.role),
+                    "key": format!("{}/{name}", w.role),
                     "role": w.role,
                     "group": group,
-                    "service": service,
+                    "service": shown(name, registry),
                     "version": version,
-                    "moving": moving.contains(s),
+                    "moving": moving.contains(&format!("{registry}@{version}")),
                 }));
             }
         }
@@ -952,6 +953,14 @@ pub fn save_start(jobs: &crate::jobs::Jobs, key: u64, r: SaveRequest) -> Result<
 
 /// One stack's page: what it deploys (every service at its pinned version), what it asks
 /// and its files, with Launch, Update from workload and Delete.
+/// A stack's service as a row shows it: an instance with the service it runs.
+fn shown(name: &str, registry: &str) -> String {
+    match name == registry {
+        true => name.to_owned(),
+        false => format!("{name} ({registry})"),
+    }
+}
+
 pub async fn view_page(id: &str, wanted: Option<&str>) -> Result<Json> {
     let org = current_org(wanted).await;
     let stack = get(id, &org)
@@ -962,11 +971,12 @@ pub async fn view_page(id: &str, wanted: Option<&str>) -> Result<Json> {
         for (group, services) in &w.groups {
             for s in services {
                 let (service, version) = s.split_once('@').unwrap_or((s, "latest"));
+                let (name, registry) = service.split_once('=').unwrap_or((service, service));
                 rows.push(json!({
-                    "key": format!("{}/{service}", w.role),
+                    "key": format!("{}/{name}", w.role),
                     "role": w.role,
                     "group": group,
-                    "service": service,
+                    "service": shown(name, registry),
                     "version": version,
                 }));
             }

@@ -212,7 +212,8 @@ impl Recipe {
         self.asks.iter().find(|a| a.name == name)
     }
 
-    /// Each service's group and registry name; a pinned entry (`core@1.4.2`) without its version.
+    /// Each service's group and name in the workload; a pinned entry (`core@1.4.2`) without
+    /// its version, an instance (`web-admin=web@1.4.2`) by its own name.
     pub fn services(w: &RecipeWorkload) -> impl Iterator<Item = (Category, &str)> {
         Self::pinned(w).map(|(g, s, _)| (g, s))
     }
@@ -220,10 +221,25 @@ impl Recipe {
     /// [`Recipe::services`] with each entry's version: `core@1.4.2` (or `core@^1.4`) runs that
     /// version, so a stack deploys the same versions every time; plain `core` takes the newest.
     pub fn pinned(w: &RecipeWorkload) -> impl Iterator<Item = (Category, &str, Option<&str>)> {
+        Self::entries(w).map(|(g, name, _, v)| (g, name, v))
+    }
+
+    /// `(group, name in the workload, registry service, version)` of each entry. A second
+    /// copy of a service is an instance with its own name: `web-admin=web@1.4.2` runs the
+    /// registry's `web` as `web-admin`; plain `web@1.4.2` runs it as `web`.
+    pub fn entries(
+        w: &RecipeWorkload,
+    ) -> impl Iterator<Item = (Category, &str, &str, Option<&str>)> {
         w.groups.iter().flat_map(|(g, s)| {
-            s.iter().map(|s| match s.split_once('@') {
-                Some((name, v)) => (*g, name, Some(v)),
-                None => (*g, s.as_str(), None),
+            s.iter().map(|s| {
+                let (service, v) = match s.split_once('@') {
+                    Some((name, v)) => (name, Some(v)),
+                    None => (s.as_str(), None),
+                };
+                match service.split_once('=') {
+                    Some((name, registry)) => (*g, name, registry, v),
+                    None => (*g, service, service, v),
+                }
             })
         })
     }
@@ -278,6 +294,18 @@ impl Recipe {
         for w in &self.workloads {
             if !crate::is_slug(&w.role) || roles.contains(&w.role.as_str()) {
                 return Err(format!("role `{}` is listed twice or not a slug", w.role));
+            }
+            let mut seen = BTreeSet::new();
+            for (_, s, registry, _) in Self::entries(w) {
+                if !crate::is_slug(s) || !crate::is_slug(registry) {
+                    return Err(format!(
+                        "role `{}`: `{s}={registry}`: an instance is <name>=<service>[@version]",
+                        w.role
+                    ));
+                }
+                if !seen.insert(s) {
+                    return Err(format!("role `{}` runs `{s}` twice", w.role));
+                }
             }
             for (_, s, v) in Self::pinned(w) {
                 if let Some(v) = v
@@ -409,6 +437,28 @@ checks: [{name: UI, url: '{{scheme}}://{{ui}}/', expect: [200]}]
         assert!(Recipe::pinned(app).any(|(_, s, v)| s == "web" && v == Some("1.4.2")));
         let bad = Recipe::parse(&OK.replace("app: [web]", "app: [web@nope]")).unwrap_err();
         assert!(bad.contains("web@nope"), "{bad}");
+    }
+
+    /// A second copy of a service is an instance under its own name; env and routes use it.
+    #[test]
+    fn instances_run_a_service_under_another_name() {
+        let yaml = OK
+            .replace("app: [web]", "app: [web@1.4.2, web-admin=web@1.4.2]")
+            .replace(
+                "routes: [{service: web, host: '{{ui}}'}]",
+                "routes: [{service: web, host: '{{ui}}'}, {service: web-admin, host: '{{ui}}'}]",
+            );
+        let r = Recipe::parse(&yaml).unwrap();
+        let app = &r.workloads[1];
+        assert!(
+            Recipe::entries(app)
+                .any(|(_, n, reg, v)| n == "web-admin" && reg == "web" && v == Some("1.4.2"))
+        );
+        assert!(Recipe::entries(app).any(|(_, n, reg, _)| n == "web" && reg == "web"));
+        let twice = OK.replace("app: [web]", "app: [web, web=web@1.4.2]");
+        assert!(Recipe::parse(&twice).unwrap_err().contains("twice"));
+        let bad = OK.replace("app: [web]", "app: [Admin=web]");
+        assert!(Recipe::parse(&bad).is_err());
     }
 
     /// A one-role stack is not mistaken for any workload that runs postgres.

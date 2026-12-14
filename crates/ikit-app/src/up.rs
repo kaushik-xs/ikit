@@ -181,7 +181,7 @@ fn read_registry(path: &Path) -> Result<RegistryFile> {
 /// them is enough), without repeats.
 fn needed_apis(recipe: &Recipe, registry: &RegistryFile) -> Vec<Vec<ResourceApi>> {
     let mut sets: Vec<Vec<ResourceApi>> = Vec::new();
-    for (_, s) in recipe.workloads.iter().flat_map(Recipe::services) {
+    for (_, _, s, _) in recipe.workloads.iter().flat_map(Recipe::entries) {
         let def = registry.services.iter().find(|x| x.name == s);
         for v in def.into_iter().flat_map(|d| &d.versions) {
             for apis in v.spec().needs.iter().map(|n| n.apis()) {
@@ -1035,7 +1035,7 @@ impl App {
             None => Vec::new(),
         };
         let mut add: BTreeMap<Category, Vec<ServiceRequest>> = BTreeMap::new();
-        for (group, service, pin) in Recipe::pinned(w) {
+        for (group, service, registry, pin) in Recipe::entries(w) {
             let constraint: Option<VersionConstraint> =
                 match pin {
                     Some(v) => Some(v.parse().map_err(|e| {
@@ -1051,8 +1051,8 @@ impl App {
             }
             let Some(s) = existing.iter().find(|s| s.name == service) else {
                 add.entry(group).or_default().push(ServiceRequest {
-                    name: None,
-                    registry: service.to_owned(),
+                    name: (service != registry).then(|| service.to_owned()),
+                    registry: registry.to_owned(),
                     constraint: constraint.unwrap_or(VersionConstraint::Latest),
                     group,
                     env: wanted,
@@ -1088,7 +1088,10 @@ impl App {
             }
         }
         for (group, requests) in add {
-            let names: Vec<&str> = requests.iter().map(|r| r.registry.as_str()).collect();
+            let names: Vec<&str> = requests
+                .iter()
+                .map(|r| r.name.as_deref().unwrap_or(&r.registry))
+                .collect();
             let what = format!("{}: add {group} services {}", w.role, names.join(", "));
             if run.change(what) {
                 self.services_add(workload.expect("created above"), requests)

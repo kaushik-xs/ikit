@@ -338,17 +338,12 @@ impl App {
             let mut groups: BTreeMap<Category, Vec<String>> = BTreeMap::new();
             let mut env: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
             for s in &services {
-                if s.name != s.registry_service {
-                    skipped.push(format!(
-                        "{wl}: {} (an instance of {}: stacks run each service once)",
-                        s.name, s.registry_service
-                    ));
-                    continue;
-                }
-                groups
-                    .entry(s.group)
-                    .or_default()
-                    .push(format!("{}@{}", s.name, s.version));
+                // A second copy runs under its own name: `web-admin=web@1.4.2`.
+                let entry = match s.name == s.registry_service {
+                    true => format!("{}@{}", s.name, s.version),
+                    false => format!("{}={}@{}", s.name, s.registry_service, s.version),
+                };
+                groups.entry(s.group).or_default().push(entry);
                 pinned
                     .entry(s.registry_service.clone())
                     .or_default()
@@ -709,6 +704,56 @@ services:
         assert!(s.edit_ask("nope", Some("x"), None).is_err());
         assert!(s.edit_ask("web_gw_url", Some("two\nlines"), None).is_err());
         assert!(s.files().unwrap()[0].1.contains("Gateway URL"));
+    }
+
+    /// A second copy of a service goes in as an instance under its own name, its route
+    /// with it (it was left out, so its route pointed at nothing and the stack was refused).
+    #[tokio::test]
+    async fn keeps_instances_and_their_routes() {
+        let (_dir, app, _) = app().await;
+        let file: ikit_core::registry::RegistryFile = serde_yaml_ng::from_str(APPS).unwrap();
+        app.registry_import(&file, ikit_core::registry::ImportMode::Merge)
+            .await
+            .unwrap();
+        app.target_attach("laptop", Connection::Local)
+            .await
+            .unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        let wl = "dev-wl-acme-00001";
+        let mut web = req("web", &[("GW_URL", "https://gw"), ("SMTP_PASS", "x")]);
+        web.group = Category::App;
+        let mut admin = web.clone();
+        admin.name = Some("web-admin".into());
+        app.services_add(wl, vec![web, admin]).await.unwrap();
+        app.route_add(
+            wl,
+            crate::RouteRequest {
+                service: "web-admin".into(),
+                host: Some("dev-admin.acme.io".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let s = app
+            .stack_from_workload(wl, "demo", "", false, false)
+            .await
+            .unwrap();
+        let w = &s.recipe.workloads[0];
+        assert_eq!(
+            w.groups[&Category::App],
+            ["web@1.0.0", "web-admin=web@1.0.0"]
+        );
+        assert_eq!(w.routes.len(), 1);
+        assert_eq!(w.routes[0].service, "web-admin");
+        assert!(w.env.contains_key("web-admin"));
+        assert!(s.skipped.is_empty(), "{:?}", s.skipped);
+        assert_eq!(
+            s.registry.services.len(),
+            1,
+            "one registry service, run twice"
+        );
     }
 
     /// The hand-written regere-app stack: every value it asks a person for (not a domain,
