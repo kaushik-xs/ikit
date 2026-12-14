@@ -1,0 +1,85 @@
+# Promote (src/promote.rs): move one workload to the versions another runs, e.g. uat to
+# what dev runs now (`ikit wl promote`), then deploy it. Values stay with each environment.
+# Data: org, from, to, wlOptions, rows [{ service, from, to, action, label }], moving, crumbs.
+version: 1
+state:
+  pFrom: "{{ from }}"
+  pTo: "{{ to }}"
+  deploy: true
+  resp: null
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - { type: include, props: { name: head-text, with: { title: Promote, text: "Bring an environment to the versions another runs, e.g. uat to what dev runs now. Only versions move: each environment keeps its own values." } } }
+    - type: if
+      props: { when: "{{ wlOptions.length < 2 }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: ui-empty
+              props: { illustration: no-data, title: Two workloads needed, description: "Promote moves one workload to another's versions. Bring up a second environment first: save the first as a stack and launch it." }
+              children: [ { type: ui-button, props: { label: Save as stack, href: "{{ '/stacks/save?org=' + org }}" } } ]
+    - type: if
+      props: { when: "{{ wlOptions.length >= 2 }}" }
+      children:
+        - type: element
+          style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: ui-card
+                  children:
+                    - type: element
+                      style: { display: grid, gap: 12, grid-template-columns: "1fr 1fr" }
+                      children:
+                        - type: ui-field
+                          props: { label: Take the versions of }
+                          children:
+                            - type: ui-select
+                              props: { options: "{{ wlOptions }}", bind: pFrom }
+                              attrs: { aria-label: From }
+                              on: { change: { action: navigate, url: "{{ '/environments/promote?org=' + org + '&from=' + pFrom + '&to=' + pTo }}" } }
+                        - type: ui-field
+                          props: { label: Into }
+                          children:
+                            - type: ui-select
+                              props: { options: "{{ wlOptions }}", bind: pTo }
+                              attrs: { aria-label: Into }
+                              on: { change: { action: navigate, url: "{{ '/environments/promote?org=' + org + '&from=' + pFrom + '&to=' + pTo }}" } }
+                - type: if
+                  props: { when: "{{ from == to }}" }
+                  children: [ { type: ui-alert, props: { variant: warning, title: Pick two different workloads } } ]
+                - type: if
+                  props: { when: "{{ from != to }}" }
+                  children:
+                    - type: ui-data-table
+                      props: { rows: "{{ rows }}", rowKey: service, pageSize: 100, title: "{{ from + ' → ' + to }}", emptyText: "Neither runs any services." }
+                      children:
+                        - { type: ui-data-table-column, props: { field: service, label: Service } }
+                        - { type: ui-data-table-column, props: { field: from, label: "{{ from }}" } }
+                        - { type: ui-data-table-column, props: { field: to, label: "{{ to }}" } }
+                        - type: ui-data-table-column
+                          props: { field: label, label: Change, filter: select }
+                          children: [ { type: ui-badge, props: { text: "{{ row.label }}", variant: "{{ row.action == 'upgrade' ? 'success' : (row.action == 'downgrade' ? 'warning' : 'outline') }}" } } ]
+            - type: ui-card
+              props: { title: Promote }
+              children:
+                - type: stack
+                  props: { gap: 14 }
+                  children:
+                    - type: ui-description-list
+                      props: { divided: true }
+                      children:
+                        - { type: ui-description-item, props: { label: Services that move, value: "{{ moving }}" } }
+                        - { type: ui-description-item, props: { label: Values, value: "Stay as each environment has them" } }
+                    - { type: ui-switch, props: { label: Deploy it afterwards, bind: deploy } }
+                    - type: ui-button
+                      props: { label: "{{ moving == 0 ? 'Nothing to promote' : 'Promote ' + moving + ' service' + (moving == 1 ? '' : 's') }}", disabled: "{{ moving == 0 || from == to }}" }
+                      style: { width: 100% }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/promote, body: { org: "{{ org }}", from: "{{ from }}", to: "{{ to }}", deploy: "{{ deploy }}" }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

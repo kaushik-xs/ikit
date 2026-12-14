@@ -1,0 +1,114 @@
+# One stack (src/stacks.rs view_page): every service at the version it's pinned to, the
+# questions a launch asks and the files, with Launch, Update from workload (save it again
+# from the workload it was saved from) and Delete (saved stacks only).
+# Data: org, crumbs, stack { id, name, description, savedFrom, saved, roles, services,
+# launch, update }, rows [{ key, role, group, service, version }],
+# questions [{ name, kind, prompt }], files [{ file, text }].
+version: 1
+state:
+  resp: null
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: element
+      style: { display: flex, gap: 12, align-items: flex-start, flex-wrap: wrap }
+      children:
+        - type: stack
+          props: { gap: 4 }
+          style: { flex: 1, min-width: 280 }
+          children:
+            - type: element
+              style: { display: flex, gap: 10, align-items: center, flex-wrap: wrap }
+              children:
+                - { type: element, props: { tag: h1 }, style: { margin: 0, font-size: 26, font-weight: 650, letter-spacing: "-0.02em" }, children: [ { type: text, props: { value: "{{ stack.name }}" } } ] }
+                - { type: ui-badge, props: { text: "{{ stack.saved ? 'Saved in ' + org : 'Predefined' }}", variant: secondary } }
+            - type: element
+              style: { color: $color.muted, display: flex, gap: 4, flex-wrap: wrap }
+              children:
+                - { type: text, props: { value: "{{ stack.description }}" } }
+                - type: if
+                  props: { when: "{{ stack.savedFrom != '' }}" }
+                  children:
+                    - { type: text, props: { value: "· saved from" } }
+                    - type: element
+                      props: { tag: a }
+                      attrs: { href: "{{ '/workloads/' + stack.savedFrom + '?org=' + org }}" }
+                      children: [ { type: text, props: { value: "{{ stack.savedFrom }}" } } ]
+                - { type: text, props: { value: "{{ '· ' + stack.services + ' services, every one pinned' }}" } }
+        - type: element
+          style: { display: flex, gap: 8, flex-wrap: wrap }
+          children:
+            - type: if
+              props: { when: "{{ stack.update != '' }}" }
+              children:
+                - { type: ui-button, props: { label: Update from workload, variant: outline, href: "{{ stack.update }}" }, attrs: { title: "{{ 'Save it again from ' + stack.savedFrom + ', replacing it' }}" } }
+            - type: if
+              props: { when: "{{ stack.saved }}" }
+              children:
+                - { type: ui-button, props: { label: Delete, variant: outline }, attrs: { command: show-modal, commandfor: delete-dialog } }
+            - { type: ui-button, props: { label: Launch, href: "{{ stack.launch }}" } }
+
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: stack
+          props: { gap: 16 }
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ rows }}", rowKey: key, pageSize: 100, title: Pinned versions, emptyText: "It deploys no services." }
+              children:
+                - { type: ui-data-table-column, props: { field: role, label: Role } }
+                - { type: ui-data-table-column, props: { field: group, label: Group } }
+                - { type: ui-data-table-column, props: { field: service, label: Service } }
+                - type: ui-data-table-column
+                  props: { field: version, label: Pinned to }
+                  children: [ { type: text, props: { tag: code, value: "{{ row.version }}" } } ]
+            - type: ui-card
+              props: { title: "{{ 'Questions (' + questions.length + ')' }}", description: "{{ questions.length == 0 ? 'Nothing to ask: everything else is generated or set in each environment.' : 'What a launch asks for; each environment keeps its own answers.' }}" }
+              children:
+                - type: list
+                  props: { items: "{{ questions }}", as: q }
+                  children:
+                    - type: element
+                      style: { display: flex, gap: 10, align-items: center, padding: "8px 0", border-top: "1px solid var(--k-line)" }
+                      children:
+                        - { type: text, props: { value: "{{ q.prompt }}" }, style: { flex: 1 } }
+                        - { type: ui-badge, props: { text: "{{ q.kind }}", variant: outline } }
+                        - { type: text, props: { tag: code, value: "{{ q.name }}" }, attrs: { class: mut } }
+            - type: ui-card
+              props: { title: Files, description: "{{ stack.saved ? 'Kept with the org, and synced with its remote state when it has one.' : 'The predefined folder.' }}" }
+              children:
+                - type: stack
+                  props: { gap: 12 }
+                  children:
+                    - type: list
+                      props: { items: "{{ files }}", as: f }
+                      children:
+                        - { type: ui-code-block, props: { code: "{{ f.text }}", language: "{{ f.file == 'recipe.yaml' || f.file == 'registry.yaml' ? 'yaml' : 'text' }}", title: "{{ f.file }}" } }
+        - type: ui-card
+          props: { title: Summary }
+          children:
+            - type: ui-description-list
+              children:
+                - { type: ui-description-item, props: { label: "{{ stack.saved ? 'Saved in' : 'Kind' }}", value: "{{ stack.saved ? org : 'Predefined' }}" } }
+                - type: if
+                  props: { when: "{{ stack.savedFrom != '' }}" }
+                  children:
+                    - { type: ui-description-item, props: { label: Saved from, value: "{{ stack.savedFrom }}" } }
+                - { type: ui-description-item, props: { label: Workloads, value: "{{ stack.roles }}" } }
+                - { type: ui-description-item, props: { label: Launch with, value: "{{ 'ikit up ' + stack.id }}" } }
+
+    - type: ui-dialog
+      props: { id: delete-dialog, title: "{{ 'Delete the stack ' + stack.name + '?' }}", description: "{{ 'It is removed for everyone in ' + org + '. Workloads already launched from it keep running and keep their versions. To have it again, save a workload as a stack.' }}" }
+      children:
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-dialog-close
+              props: { label: Delete stack, variant: destructive }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/stacks/delete, body: { org: "{{ org }}", stack: "{{ stack.id }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

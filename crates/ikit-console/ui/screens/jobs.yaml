@@ -15,15 +15,25 @@ root:
             props: { title: No jobs yet, description: "Actions such as attach, deploy and launch run as jobs and show here.", illustration: no-data, illustrationSize: 140 }
       - type: else
         children:
-          - type: ui-data-table
-            props: { rows: "{{ jobs }}", rowKey: id, search: Search jobs, pageSize: 20, title: Jobs }
+          - type: if
+            props: { when: "{{ !jobs || jobs.length == 0 }}" }
             children:
-              - { type: ui-data-table-column, props: { field: id, label: "#", width: 60 } }
-              - type: ui-data-table-column
-                props: { field: title, label: Job }
-                children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.href }}" }, style: { font-weight: 500, color: $color.primary }, children: [ { type: text, props: { value: "{{ row.title }}" } } ] } ]
-              - { type: ui-data-table-column, props: { field: kind, label: Kind, filter: select } }
-              - type: ui-data-table-column
-                props: { field: status, label: Status, filter: select }
-                children: [ { type: ui-status-badge, props: { status: "{{ row.status }}", tones: { Running: info, Succeeded: success, Failed: danger } } } ]
-              - { type: ui-data-table-column, props: { field: started, label: Started } }
+              - type: ui-empty
+                props: { illustration: empty-inbox, title: Nothing has run yet, description: "Everything you start here (deploys, imports, new workloads) shows up with its steps and log." }
+                children:
+                  - { type: ui-button, props: { label: Getting started, variant: outline, href: "/#start" } }
+          - type: if
+            props: { when: "{{ jobs.length > 0 }}" }
+            children:
+              - type: ui-data-table
+                props: { rows: "{{ jobs }}", rowKey: id, search: Search jobs, pageSize: 20, title: Jobs }
+                children:
+                  - { type: ui-data-table-column, props: { field: id, label: "#", width: 60 } }
+                  - type: ui-data-table-column
+                    props: { field: title, label: Job }
+                    children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.href }}" }, style: { font-weight: 500, color: $color.primary }, children: [ { type: text, props: { value: "{{ row.title }}" } } ] } ]
+                  - { type: ui-data-table-column, props: { field: kind, label: Kind, filter: select } }
+                  - type: ui-data-table-column
+                    props: { field: status, label: Status, filter: select }
+                    children: [ { type: ui-status-badge, props: { status: "{{ row.status }}", tones: { Running: info, Succeeded: success, Failed: danger } } } ]
+                  - { type: ui-data-table-column, props: { field: started, label: Started } }

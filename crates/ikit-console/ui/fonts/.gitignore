@@ -1,0 +1,3 @@
+# Product Sans: a personal-use-only licence, so it stays on the machine it was put on and
+# never goes into git or a release. console.css falls back to Public Sans without it.
+product-sans-*.ttf

@@ -71,6 +71,11 @@ impl OrgPaths {
         self.dir.join("mcp-tokens.yaml")
     }
 
+    /// Saved stacks, `stacks/<name>/`: synced with the org's remote state.
+    pub fn stacks_dir(&self) -> PathBuf {
+        self.dir.join("stacks")
+    }
+
     /// Generated spec for a workload, `workloads/<name>.yaml`.
     pub fn workload_spec(&self, name: &str) -> PathBuf {
         self.dir.join("workloads").join(format!("{name}.yaml"))

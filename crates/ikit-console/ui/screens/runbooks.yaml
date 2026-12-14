@@ -1,0 +1,47 @@
+# Runbooks: the org's scripts, each with when it last ran and how that went.
+# Data: org, orgOptions, cards [{ name, description, runsOn, params, runs, last, lastBad, href }].
+version: 1
+state:
+  pickOrg: "{{ org }}"
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - type: element
+      style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: head-text, with: { title: Runbooks, text: "The org's scripts as forms: pick the environment, change a value if you need to, preview, run. Every run is kept." } } }
+        - type: ui-field
+          props: { label: Org, orientation: horizontal }
+          children:
+            - type: ui-select
+              props: { options: "{{ orgOptions }}", bind: pickOrg }
+              on: { change: { action: navigate, url: "/runbooks?org={{ pickOrg }}" } }
+        - { type: ui-button, props: { label: New runbook, icon: add, href: "/scripts/edit?org={{ org }}" } }
+    - type: if
+      props: { when: "{{ cards.length == 0 }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: ui-empty
+              props: { illustration: empty-inbox, title: "No runbooks in {{ org }} yet", description: "A runbook is a script of the org: write one, or import the recipe's scripts." }
+              children:
+                - { type: ui-button, props: { label: Write one, href: "/scripts/edit?org={{ org }}" } }
+    - type: element
+      style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fill, minmax(300px, 1fr))" }
+      children:
+        - type: list
+          props: { items: "{{ cards }}", as: c }
+          style: { display: contents }
+          children:
+            - type: element
+              props: { tag: a }
+              attrs: { href: "{{ c.href }}", class: k-tile }
+              children:
+                - type: element
+                  style: { display: flex, align-items: baseline, gap: 8 }
+                  children:
+                    - { type: text, props: { value: "{{ c.name }}", tag: b } }
+                    - { type: text, props: { value: "{{ c.runsOn }}", tag: small }, style: { margin-left: auto, color: $color.muted } }
+                - { type: text, props: { value: "{{ c.description }}", tag: small }, style: { color: $color.muted } }
+                - { type: text, props: { value: "{{ 'Last: ' + c.last }}", tag: small }, style: { color: "{{ c.lastBad ? 'var(--k-bad)' : 'var(--k-fg2)' }}" } }

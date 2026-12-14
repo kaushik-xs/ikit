@@ -1,0 +1,83 @@
+# The regere app alone, on one VM, against a platform that already runs elsewhere (another
+# env's platform workload, or a shared one): `ikit up deploy/regere-app`.
+#
+# Two domains, both HTTPS:
+#   ui_domain  -> dwigital-shell
+#   api_domain -> launchpad
+# launchpad calls the platform through its platform-gw URL with the app key that platform's
+# seed-platform-gw issued. That key only works from the addresses the platform allows
+# (platform-gw's APP_ALLOWED_IPS), so add this VM's address there.
+#
+# The services, their versions and the scripts are regere's own (deploy/regere).
+name: regere-app
+description: regere app only, against an existing platform
+registry: ../regere/registry.yaml
+scripts:
+- ../regere/scripts/create-service-dbs.sh
+- ../regere/scripts/seed-app.sh
+logins: [ghcr.io]
+
+asks:
+- {name: ui_domain, kind: domain, prompt: Domain for the UI, role: app, label: ui}
+- {name: api_domain, kind: domain, prompt: Domain for the API (launchpad), role: app, label: api}
+- name: platform_gw_url
+  kind: text
+  prompt: The platform's gateway URL, e.g. https://gw.stg.regere.ai
+- name: platform_gw_key
+  kind: secret
+  prompt: The platform's app key for its gateway (pgw_...)
+  reuse: [launchpad.PLATFORM_GW_API_KEY]
+- name: sockudo_url
+  kind: text
+  prompt: The platform's sockudo URL for browsers, e.g. https://gw.stg.regere.ai
+- name: smtp_pass
+  kind: secret
+  prompt: SMTP password (ZeptoMail)
+  scope: org
+  reuse: [common-services.SMTP_PASS, authrs.SMTP_PASS, message-flow.MF_CHANNELS__EMAIL__PASSWORD]
+# Not asked; change with --set tenant=... .
+- name: tenant
+  kind: text
+  prompt: Tenant ID
+  default: siemens_energy
+- name: tenant_name
+  kind: text
+  prompt: Tenant name
+  default: Siemens Energy
+- name: logo_url
+  kind: text
+  prompt: Login page logo
+  default: https://upload.wikimedia.org/wikipedia/commons/thumb/f/f2/Siemens_Energy_logo.svg/1280px-Siemens_Energy_logo.svg.png
+
+workloads:
+- role: app
+  groups:
+    data: [postgres, redis, rabbitmq]
+    app: [authrs, core, launchpad, workflow-engine, decision-hub, dwigital-shell]
+  env:
+    authrs:
+      SMTP_PASS: '{{smtp_pass}}'
+      FRONTEND_URL: '{{scheme}}://{{ui_domain}}'
+    dwigital-shell:
+      TENANT: '{{tenant}}'
+      LOGO_URL: '{{logo_url}}'
+      BASE_URL: '{{scheme}}://{{ui_domain}}'
+    launchpad:
+      PUBLIC_URL: '{{scheme}}://{{api_domain}}'
+      PLATFORM_GW_URL: '{{platform_gw_url}}'
+      PLATFORM_GW_API_KEY: '{{platform_gw_key}}'
+  hooks:
+  - {name: service-dbs, script: create-service-dbs, phase: post-data}
+  - name: seed
+    script: seed-app
+    phase: post-apply
+    params:
+      TENANT_NAME: '{{tenant_name}}'
+      SOCKUDO_URL: '{{sockudo_url}}'
+  routes:
+  - {service: dwigital-shell, host: '{{ui_domain}}'}
+  - {service: launchpad, host: '{{api_domain}}'}
+
+checks:
+- {name: UI, url: '{{scheme}}://{{ui_domain}}/', expect: [200, 302, 303, 307]}
+- {name: API, url: '{{scheme}}://{{api_domain}}/launchpad/api/v1/health', expect: [200]}

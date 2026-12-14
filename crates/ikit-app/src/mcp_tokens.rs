@@ -168,23 +168,23 @@ mod tests {
         app.target_attach("laptop", ikit_core::Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
 
         let e = app
-            .mcp_token_create("ci", &["wl-acme-dev-009".into()])
+            .mcp_token_create("ci", &["dev-wl-acme-00009".into()])
             .await
             .unwrap_err();
-        assert!(e.to_string().contains("wl-acme-dev-009"), "{e}");
+        assert!(e.to_string().contains("dev-wl-acme-00009"), "{e}");
         assert!(app.mcp_token_list().unwrap().is_empty());
 
         let wls = [
-            "wl-acme-dev-002".into(),
-            "wl-acme-dev-001".into(),
-            "wl-acme-dev-002".into(),
+            "dev-wl-acme-00002".into(),
+            "dev-wl-acme-00001".into(),
+            "dev-wl-acme-00002".into(),
         ];
         let (record, token) = app.mcp_token_create("ci", &wls).await.unwrap();
-        assert_eq!(record.workloads, ["wl-acme-dev-001", "wl-acme-dev-002"]);
+        assert_eq!(record.workloads, ["dev-wl-acme-00001", "dev-wl-acme-00002"]);
         let found = mcp_token_verify(app.org(), &token).unwrap().unwrap();
         assert_eq!(found.workloads, record.workloads);
 

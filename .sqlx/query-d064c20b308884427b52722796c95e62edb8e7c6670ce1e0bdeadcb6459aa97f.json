@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO env_changes\n                 (batch, workload_id, service, registry_service_id, version, name, change,\n                  secret, old_value, new_value, detail, actor, at)\n             VALUES (?, (SELECT id FROM workloads WHERE name = ?), ?,\n                     (SELECT id FROM registry_services WHERE name = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "d064c20b308884427b52722796c95e62edb8e7c6670ce1e0bdeadcb6459aa97f"
+}

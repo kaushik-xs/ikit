@@ -1,0 +1,67 @@
+# Access: read-only links for whoever is on call. A link is shown once, when it's made.
+# Data: viewers [{ name, created }], local (this console's address), share (the address
+# teammates reach, or '').
+version: 1
+state:
+  who: ''
+  made: null
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: include, props: { name: head-text, with: { title: Access, text: "Read-only links: whoever opens one sees every page (status, logs, timeline, runbooks) but can't run, change or reveal anything." } } }
+    - type: if
+      props: { when: "{{ share == '' }}" }
+      children:
+        - { type: ui-alert, props: { title: "Links work on this machine only", description: "To let teammates in, start the console with IKIT_CONSOLE_SHARE_ADDR set to a private address of this machine (a ZeroTier, Tailscale or LAN address, e.g. 10.147.20.5:7700). Only read-only links work there." } }
+    - type: if
+      props: { when: "{{ share != '' }}" }
+      children:
+        - { type: ui-alert, props: { title: "{{ 'Teammates reach this console at ' + share }}", description: "Only read-only links work there; your own sign-in link doesn't." } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-card
+          props: { title: Make a link }
+          children:
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - type: ui-field
+                  props: { label: Who it's for, description: "A person or a rota, e.g. alice or on-call. Revoke it to lock them out." }
+                  children: [ { type: ui-input, props: { bind: who, placeholder: on-call } } ]
+                - type: ui-button
+                  props: { label: Make the link, disabled: "{{ who == '' }}" }
+                  on:
+                    click:
+                      - { action: submit, endpoint: /api/access, body: { name: "{{ who }}" }, into: made }
+                - type: if
+                  props: { when: "{{ made && made.ok }}" }
+                  children:
+                    - { type: ui-alert, props: { title: Copy it now, description: "It isn't shown again; only a fingerprint of it is kept. Reload the page to see it in the list." } }
+                    - type: if
+                      props: { when: "{{ made.share != '' }}" }
+                      children:
+                        - { type: ui-code-block, props: { code: "{{ made.share }}", language: text, title: For teammates } }
+                    - { type: ui-code-block, props: { code: "{{ made.local }}", language: text, title: On this machine } }
+                - type: if
+                  props: { when: "{{ made && made.error }}" }
+                  children:
+                    - { type: ui-alert, props: { variant: destructive, title: "{{ made.error }}" } }
+        - type: ui-card
+          props: { title: Links }
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ viewers }}", rowKey: name, pageSize: 20, title: Links, emptyText: "No read-only links yet." }
+              children:
+                - { type: ui-data-table-column, props: { field: name, label: For } }
+                - { type: ui-data-table-column, props: { field: created, label: Made } }
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 100, sortable: false, hideable: false }
+                  children:
+                    - type: ui-button
+                      props: { label: Revoke, size: sm, variant: destructive }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/access/revoke, body: { name: "{{ row.name }}" }, into: resp }
+                          - { action: navigate, url: "{{ resp.ok ? '/access' : '#notice' }}" }

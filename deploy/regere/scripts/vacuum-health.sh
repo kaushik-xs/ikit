@@ -1,0 +1,1 @@
+../../../crates/ikit-app/seeds/vacuum-health.sh

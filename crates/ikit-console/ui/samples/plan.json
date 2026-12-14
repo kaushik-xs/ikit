@@ -1,0 +1,202 @@
+{
+ "org": "acme",
+ "wl": {
+  "name": "uat-wl-acme-00001",
+  "target": "this-machine"
+ },
+ "crumbs": [
+  {
+   "label": "Workloads",
+   "href": "/workloads"
+  },
+  {
+   "label": "acme",
+   "href": "/workloads?org=acme"
+  },
+  {
+   "label": "uat-wl-acme-00001",
+   "href": "/workloads/uat-wl-acme-00001?org=acme"
+  },
+  {
+   "label": "Plan"
+  }
+ ],
+ "locked": false,
+ "lockedBy": null,
+ "services": [
+  {
+   "name": "api",
+   "action": "update",
+   "badge": "Will recreate",
+   "tone": "warning",
+   "image": null,
+   "fields": [
+    {
+     "id": "security_opt",
+     "field": "security_opt",
+     "from": "\u2014",
+     "to": "[\"no-new-privileges:true\"]",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "pids_limit",
+     "field": "pids_limit",
+     "from": "\u2014",
+     "to": "512",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "user",
+     "field": "user",
+     "from": "\u2014 (root)",
+     "to": "\"101\"",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "read_only",
+     "field": "read_only",
+     "from": "\u2014",
+     "to": "true",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "tmpfs",
+     "field": "tmpfs",
+     "from": "\u2014",
+     "to": "[\"/var/cache/nginx\",\"/var/run\"]",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "cap_drop",
+     "field": "cap_drop",
+     "from": "\u2014",
+     "to": "[\"ALL\"]",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "cap_add",
+     "field": "cap_add",
+     "from": "\u2014",
+     "to": "[\"NET_BIND_SERVICE\"]",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "logging",
+     "field": "logging",
+     "from": "\u2014 (json-file, unbounded)",
+     "to": "{\"driver\":\"json-file\",\"options\":{\"max-size\":\"10m\",\"max-file\":\"3\"}}",
+     "kind": "Runtime",
+     "tone": "secondary"
+    },
+    {
+     "id": "shm_size",
+     "field": "shm_size",
+     "from": "\"64m\"",
+     "to": "\"256m\"",
+     "kind": "Resources",
+     "tone": "secondary"
+    },
+    {
+     "id": "restart",
+     "field": "restart",
+     "from": "\"unless-stopped\"",
+     "to": "\"on-failure:3\"",
+     "kind": "Runtime",
+     "tone": "secondary"
+    },
+    {
+     "id": "labels",
+     "field": "labels",
+     "from": "4 labels",
+     "to": "+ ikit.hardening=restricted",
+     "kind": "Metadata",
+     "tone": "outline"
+    },
+    {
+     "id": "extra_hosts",
+     "field": "extra_hosts",
+     "from": "\u2014",
+     "to": "[\"host.docker.internal:host-gateway\"]",
+     "kind": "Network",
+     "tone": "outline"
+    }
+   ],
+   "count": 12,
+   "before": "api:\n  image: nginx:1.27.3-alpine\n  restart: unless-stopped\n  shm_size: 64m\n  environment:\n    APP_ENV: uat\n    FEATURE_X: 'on'\n  networks: [app]\n  labels:\n    ikit.org: acme\n    ikit.workload: uat-wl-acme-00001\n    ikit.service: api\n",
+   "after": "api:\n  image: nginx:1.27.3-alpine\n  restart: on-failure:3\n  shm_size: 256m\n  user: '101'\n  read_only: true\n  tmpfs:\n  - /var/cache/nginx\n  - /var/run\n  cap_drop: [ALL]\n  cap_add: [NET_BIND_SERVICE]\n  security_opt:\n  - no-new-privileges:true\n  pids_limit: 512\n  logging:\n    driver: json-file\n    options: {max-size: 10m, max-file: '3'}\n  environment:\n    APP_ENV: uat\n    FEATURE_X: 'on'\n  extra_hosts:\n  - host.docker.internal:host-gateway\n  networks: [app]\n  labels:\n    ikit.org: acme\n    ikit.workload: uat-wl-acme-00001\n    ikit.service: api\n    ikit.hardening: restricted\n"
+  },
+  {
+   "name": "web",
+   "action": "update",
+   "badge": "Will recreate",
+   "tone": "warning",
+   "image": null,
+   "fields": [
+    {
+     "id": "env LOG_LEVEL",
+     "field": "env LOG_LEVEL",
+     "from": "debug",
+     "to": "info",
+     "kind": "Env",
+     "tone": "secondary"
+    },
+    {
+     "id": "security_opt",
+     "field": "security_opt",
+     "from": "\u2014",
+     "to": "[\"no-new-privileges:true\"]",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "pids_limit",
+     "field": "pids_limit",
+     "from": "\u2014",
+     "to": "512",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "user",
+     "field": "user",
+     "from": "\u2014 (root)",
+     "to": "\"65532\"",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "cap_drop",
+     "field": "cap_drop",
+     "from": "\u2014",
+     "to": "[\"ALL\"]",
+     "kind": "Security",
+     "tone": "info"
+    },
+    {
+     "id": "deploy",
+     "field": "deploy",
+     "from": "\u2014",
+     "to": "{\"resources\":{\"limits\":{\"memory\":\"256M\",\"cpus\":\"1.0\"}}}",
+     "kind": "Resources",
+     "tone": "secondary"
+    }
+   ],
+   "count": 6,
+   "before": "web:\n  image: ghcr.io/acme/web:3.1.0\n",
+   "after": "web:\n  image: ghcr.io/acme/web:3.1.0\n  user: '65532'\n"
+  }
+ ],
+ "fieldsChanging": 18,
+ "recreated": 2,
+ "warnings": [],
+ "blockers": [],
+ "drift": [],
+ "upToDate": false
+}

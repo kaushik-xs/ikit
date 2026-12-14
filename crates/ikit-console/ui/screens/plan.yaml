@@ -1,0 +1,167 @@
+# What a deploy would change, field by field (`ikit plan -o json`), what runs differently from
+# ikit's files (`ikit status --drift`), or that another run is changing the workload now.
+# Data: org, wl { name, target }, crumbs, locked, lockedBy, services [{ name, action, badge,
+#       tone, image, fields [{ id, field, from, to, kind, tone }], count, before, after }],
+#       fieldsChanging, recreated, warnings, blockers, drift [{ service, kind, detail,
+#       modified, fields [{ id, field, ikit, running, why, next }] }], upToDate, openTab.
+version: 1
+state:
+  tab: "{{ openTab || 'changes' }}"
+  showYaml: ""
+root:
+  type: stack
+  props: { gap: 16 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: ui-card
+      children:
+        - type: element
+          style: { display: flex, gap: 12, align-items: center, flex-wrap: wrap }
+          children:
+            - { type: element, props: { tag: h1 }, children: [ { type: text, props: { value: "Plan for {{ wl.name }} on {{ wl.target }}" } } ] }
+            - type: if
+              props: { when: "{{ !locked && !upToDate }}" }
+              children: [ { type: ui-badge, props: { text: "{{ fieldsChanging }} change{{ fieldsChanging == 1 ? '' : 's' }}", variant: info } } ]
+            - type: element
+              style: { margin-left: auto, display: flex, gap: 8 }
+              children:
+                - { type: ui-button, props: { label: Back to the workload, variant: outline, size: sm, href: "/workloads/{{ wl.name }}?org={{ org }}" } }
+                - type: if
+                  props: { when: "{{ !locked && !upToDate && blockers.length == 0 }}" }
+                  children:
+                    - type: ui-button
+                      props: { label: Deploy these changes, icon: "it:deploy", size: sm }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/workloads/action, body: { org: "{{ org }}", wl: "{{ wl.name }}", action: apply }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    # Another run holds the lock: a plan now would read a target that is mid-change.
+    - type: if
+      props: { when: "{{ locked }}" }
+      children:
+        - type: ui-alert
+          props:
+            variant: warning
+            title: "Another deploy of {{ wl.name }} is running"
+            description: "{{ lockedBy }} holds the lock. While it runs the target is changing, so a plan now could wrongly say up to date. This page plans again when it finishes."
+        - { type: ui-button, props: { label: Plan again now, variant: outline, size: sm, href: "/workloads/{{ wl.name }}/plan?org={{ org }}" } }
+        # Plans again every 10 s until the lock is released.
+        - { type: element, props: { tag: meta }, attrs: { http-equiv: refresh, content: "10" } }
+    - type: list
+      props: { items: "{{ blockers }}", as: b }
+      children: [ { type: ui-alert, props: { variant: destructive, title: Deploy is blocked, description: "{{ b }}" } } ]
+    - type: list
+      props: { items: "{{ warnings }}", as: w }
+      children: [ { type: ui-alert, props: { variant: warning, title: "{{ includes(w, 'all interfaces') ? 'Exposure' : 'Worth a look' }}", description: "{{ w }}" } } ]
+    - type: if
+      props: { when: "{{ !locked }}" }
+      children:
+        - type: ui-tabs
+          props: { bind: tab }
+          children:
+            - type: ui-tab-panel
+              props: { value: changes, label: Changes }
+              children:
+                - type: stack
+                  props: { gap: 16 }
+                  children:
+                    - type: if
+                      props: { when: "{{ upToDate }}" }
+                      children: [ { type: ui-alert, props: { variant: success, title: Up to date, description: "Every field ikit sets is already on {{ wl.target }}. Drift shows what runs differently from ikit's files." } } ]
+                    - type: if
+                      props: { when: "{{ !upToDate }}" }
+                      children:
+                        - type: element
+                          style: { display: grid, grid-template-columns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }
+                          children:
+                            - { type: ui-stat, props: { label: Fields changing, value: "{{ fieldsChanging }}", description: "across {{ services.length }} service{{ services.length == 1 ? '' : 's' }}" } }
+                            - { type: ui-stat, props: { label: Containers recreated, value: "{{ recreated }}", description: replaced by the deploy } }
+                            - { type: ui-stat, props: { label: Warnings, value: "{{ warnings.length }}", description: "{{ blockers.length }} blocking" } }
+                    - type: list
+                      props: { items: "{{ services }}", as: s }
+                      children:
+                        - type: ui-card
+                          children:
+                            - type: stack
+                              props: { gap: 12 }
+                              children:
+                                - type: element
+                                  style: { display: flex, gap: 10, align-items: center }
+                                  children:
+                                    - { type: text, props: { value: "{{ s.name }}" }, style: { font-family: var(--k-mono), font-weight: 600 } }
+                                    - { type: ui-badge, props: { text: "{{ s.badge }}", variant: "{{ s.tone }}" } }
+                                    - { type: text, props: { value: "{{ s.action == 'update' ? s.count + ' field' + (s.count == 1 ? '' : 's') : s.image }}" }, style: { margin-left: auto, color: var(--k-fg2), font-size: 13 } }
+                                - type: if
+                                  props: { when: "{{ s.fields.length > 0 }}" }
+                                  children:
+                                    - type: ui-data-table
+                                      props: { rows: "{{ s.fields }}", rowKey: id, pageSize: 0, pageSizes: [], columnsMenu: false, title: "{{ s.name }} fields" }
+                                      children:
+                                        - type: ui-data-table-column
+                                          props: { field: field, label: Field }
+                                          children: [ { type: text, props: { value: "{{ row.field }}" }, style: { font-family: var(--k-mono), font-size: 13 } } ]
+                                        - type: ui-data-table-column
+                                          props: { field: from, label: Now }
+                                          children: [ { type: text, props: { value: "{{ row.from }}" }, style: { font-family: var(--k-mono), font-size: 13, color: var(--k-fg2) } } ]
+                                        - type: ui-data-table-column
+                                          props: { field: to, label: After deploy }
+                                          children: [ { type: text, props: { value: "{{ row.to }}" }, style: { font-family: var(--k-mono), font-size: 13 } } ]
+                                        - type: ui-data-table-column
+                                          props: { field: kind, label: Kind, filter: select }
+                                          children: [ { type: ui-badge, props: { text: "{{ row.kind }}", variant: "{{ row.tone }}" } } ]
+                                - type: if
+                                  props: { when: "{{ s.action == 'update' }}" }
+                                  children:
+                                    - type: element
+                                      children:
+                                        - type: ui-button
+                                          props: { label: "{{ showYaml == s.name ? 'Hide compose.yaml' : 'Show compose.yaml before and after' }}", variant: ghost, size: sm }
+                                          on: { click: [ { action: set_state, key: showYaml, value: "{{ showYaml == s.name ? '' : s.name }}" } ] }
+                                - type: if
+                                  props: { when: "{{ showYaml == s.name }}" }
+                                  children:
+                                    - { type: ui-diff, props: { before: "{{ s.before }}", after: "{{ s.after }}", language: yaml, view: split, labels: ["On the target now", "After deploy"], title: "compose.yaml of {{ s.name }}" } }
+                                    - { type: ui-text, props: { variant: muted, text: "The plain compose file only: secret values live in another file and are never shown." } }
+            - type: ui-tab-panel
+              props: { value: drift, label: "Drift ({{ drift.length }})" }
+              children:
+                - type: stack
+                  props: { gap: 16 }
+                  children:
+                    - type: if
+                      props: { when: "{{ drift.length == 0 }}" }
+                      children: [ { type: ui-alert, props: { variant: success, title: No drift, description: "What runs on {{ wl.target }} matches the files ikit applied." } } ]
+                    - type: list
+                      props: { items: "{{ drift }}", as: d }
+                      children:
+                        - type: ui-card
+                          children:
+                            - type: stack
+                              props: { gap: 12 }
+                              children:
+                                - type: element
+                                  style: { display: flex, gap: 10, align-items: center }
+                                  children:
+                                    - { type: text, props: { value: "{{ d.service }}" }, style: { font-family: var(--k-mono), font-weight: 600 } }
+                                    - { type: ui-badge, props: { text: "{{ d.kind }}", variant: warning } }
+                                    - { type: text, props: { value: "{{ d.detail }}" }, style: { color: var(--k-fg2), font-size: 13 } }
+                                - type: if
+                                  props: { when: "{{ d.fields.length > 0 }}" }
+                                  children:
+                                    - type: ui-data-table
+                                      props: { rows: "{{ d.fields }}", rowKey: id, pageSize: 0, pageSizes: [], columnsMenu: false, title: "{{ d.service }} drift" }
+                                      children:
+                                        - type: ui-data-table-column
+                                          props: { field: field, label: Field }
+                                          children: [ { type: text, props: { value: "{{ row.field }}" }, style: { font-family: var(--k-mono), font-size: 13 } } ]
+                                        - type: ui-data-table-column
+                                          props: { field: ikit, label: In ikit }
+                                          children: [ { type: text, props: { value: "{{ row.ikit }}" }, style: { font-family: var(--k-mono), font-size: 13 } } ]
+                                        - type: ui-data-table-column
+                                          props: { field: running, label: Running }
+                                          children: [ { type: text, props: { value: "{{ row.running }}" }, style: { font-family: var(--k-mono), font-size: 13, color: var(--k-warn) } } ]
+                                        - { type: ui-data-table-column, props: { field: why, label: Why it differs } }
+                                        - { type: ui-data-table-column, props: { field: next, label: Next deploy } }
+                                - type: if
+                                  props: { when: "{{ d.modified }}" }
+                                  children: [ { type: ui-text, props: { variant: muted, text: "To keep what runs, set it in ikit (the service's env or settings) before the next deploy; otherwise the deploy puts ikit's value back." } } ]

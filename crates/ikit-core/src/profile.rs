@@ -1,6 +1,6 @@
 //! Provider profiles: named connection settings for a cloud, cluster or network API.
 //!
-//! Non-secret fields are stored in the state database; secret fields go to the OS keychain.
+//! Non-secret fields are stored in the state database; secret fields go to the org's encrypted secrets file.
 
 use std::collections::BTreeMap;
 use std::fmt;

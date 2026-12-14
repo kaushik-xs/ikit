@@ -1,0 +1,68 @@
+# Alerts: where the console posts when something starts needing someone, and when it's
+# fixed. Data: enabled, hasUrl, urlHint, format, problems, resolved, backups, backupHours,
+# sent [{ at, when, title, result, error }].
+version: 1
+state:
+  enabled: "{{ enabled }}"
+  url: ''
+  format: "{{ format }}"
+  problems: "{{ problems }}"
+  resolved: "{{ resolved }}"
+  backups: "{{ backups }}"
+  hours: "{{ backupHours }}"
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: include, props: { name: head-text, with: { title: Alerts, text: "Tell a Slack channel (or any webhook) when something starts needing someone and when it's fixed. Sent while the console runs." } } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-card
+          props: { title: Where and what }
+          children:
+            - type: stack
+              props: { gap: 14 }
+              children:
+                - { type: ui-switch, props: { label: Send alerts, bind: enabled } }
+                - type: ui-field
+                  props: { label: Webhook URL, description: "{{ hasUrl ? 'Set (' + urlHint + '/…). Leave blank to keep it.' : 'A Slack incoming webhook, or any URL that takes a JSON POST.' }}" }
+                  children: [ { type: ui-input, props: { bind: url, type: password, placeholder: "https://hooks.slack.com/services/…" } } ]
+                - type: ui-field
+                  props: { label: Format }
+                  children:
+                    - type: ui-select
+                      props: { bind: format, options: [ { value: slack, label: "Slack ({ text })" }, { value: json, label: "JSON ({ event, title, detail, link })" } ] }
+                - { type: ui-switch, props: { label: "A problem starts (failed deploy, container restarting or down, target not answering, disk full)", bind: problems } }
+                - { type: ui-switch, props: { label: It's fixed, bind: resolved } }
+                - { type: ui-switch, props: { label: "A database's newest backup gets too old", bind: backups } }
+                - type: ui-field
+                  props: { label: Too old after (hours) }
+                  children: [ { type: ui-input, props: { bind: hours, type: number } } ]
+                - type: element
+                  style: { display: flex, gap: 8, justify-content: flex-end }
+                  children:
+                    - type: ui-button
+                      props: { label: Save and send a test, variant: outline }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/alerts, body: { enabled: "{{ enabled }}", url: "{{ url }}", format: "{{ format }}", problems: "{{ problems }}", resolved: "{{ resolved }}", backups: "{{ backups }}", backup_hours: "{{ hours }}", test: true }, into: resp }
+                          - { action: navigate, url: "{{ resp.ok ? '/alerts' : '#notice' }}" }
+                    - type: ui-button
+                      props: { label: Save }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/alerts, body: { enabled: "{{ enabled }}", url: "{{ url }}", format: "{{ format }}", problems: "{{ problems }}", resolved: "{{ resolved }}", backups: "{{ backups }}", backup_hours: "{{ hours }}", test: false }, into: resp }
+                          - { action: navigate, url: "{{ resp.ok ? '/alerts' : '#notice' }}" }
+        - type: ui-card
+          props: { title: Sent }
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ sent }}", rowKey: at, pageSize: 20, title: Sent, emptyText: "Nothing sent since the console started." }
+              children:
+                - { type: ui-data-table-column, props: { field: when, label: When, width: 110 } }
+                - { type: ui-data-table-column, props: { field: title, label: What } }
+                - type: ui-data-table-column
+                  props: { field: result, label: "", width: 100 }
+                  children: [ { type: ui-status-badge, props: { status: "{{ row.result }}", tones: { Sent: success, Failed: danger } } } ]
+                - { type: ui-data-table-column, props: { field: error, label: Why not } }

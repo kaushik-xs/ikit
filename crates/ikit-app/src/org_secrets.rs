@@ -1,5 +1,5 @@
-//! Choosing an org's secret store (keychain or encrypted file), this machine's identity, and
-//! moving an org's secrets from the keychain into its encrypted file.
+//! An org's secret store (always its encrypted file), this machine's identity (a key file),
+//! and moving what older versions kept in the OS keychain into them.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -8,24 +8,34 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::age_store::{
-    AgeFileStore, IDENTITY_KEY, LocalIdentity, ORG_SCOPE, RecipientEntry, ScopeInfo,
-    recipients_file, secrets_file, uses_secrets_file,
+    AgeFileStore, LocalIdentity, ORG_SCOPE, RecipientEntry, ScopeInfo, recipients_file,
+    secrets_file, uses_secrets_file, write_identity_file,
 };
-use crate::{App, AppError, KeyringStore, Paths, Result, SecretStore};
+use crate::{App, AppError, KeyringStore, Paths, Result, SecretError, SecretStore};
 
 pub use crate::age_store::{
     IDENTITY_ENV, RecipientEntry as SecretsRecipient, ScopeInfo as SecretsScope,
 };
 
-/// Where this machine's private key comes from, besides `IKIT_AGE_IDENTITY` and the keychain.
+/// This machine's identity file: `~/.config/ikit/identity.txt`.
+pub fn default_identity_file() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".config").join("ikit").join("identity.txt"))
+}
+
+/// Where this machine's private key comes from.
 #[derive(Debug, Clone)]
 pub struct IdentityOptions {
     /// An age key file, or an unencrypted SSH private key with its `.pub` beside it.
     pub file: Option<PathBuf>,
     /// A private key given directly (`AGE-SECRET-KEY-…`); wins over everything else.
     pub secret: Option<String>,
-    /// Whether to look further (`IKIT_AGE_IDENTITY`, the keychain) when neither is given.
+    /// Whether to look further (`IKIT_AGE_IDENTITY`, `default_file`) when neither is given.
     pub lookup: bool,
+    /// This machine's identity file ([`default_identity_file`]), where `identity create`
+    /// writes. `None` in tests, so they never touch the real one.
+    pub default_file: Option<PathBuf>,
+    /// Whether to move a key older versions kept in the OS keychain into `default_file`.
+    pub legacy_keychain: bool,
 }
 
 impl Default for IdentityOptions {
@@ -34,6 +44,8 @@ impl Default for IdentityOptions {
             file: None,
             secret: None,
             lookup: true,
+            default_file: None,
+            legacy_keychain: false,
         }
     }
 }
@@ -47,7 +59,14 @@ impl IdentityOptions {
         if !self.lookup && self.file.is_none() {
             return Ok(None);
         }
-        Ok(LocalIdentity::resolve(self.file.as_deref(), &KeyringStore)?)
+        let legacy = self
+            .legacy_keychain
+            .then_some(&KeyringStore as &dyn SecretStore);
+        Ok(LocalIdentity::resolve(
+            self.file.as_deref(),
+            self.default_file.as_deref(),
+            legacy,
+        )?)
     }
 
     /// Options that find no identity, for reading only who can read the secrets.
@@ -56,7 +75,21 @@ impl IdentityOptions {
             secret: None,
             file: None,
             lookup: false,
+            default_file: None,
+            legacy_keychain: false,
         }
+    }
+
+    /// This machine's identity, created in `default_file` when it has none.
+    fn require_or_create(&self) -> Result<LocalIdentity> {
+        if let Some(me) = self.resolve()? {
+            return Ok(me);
+        }
+        let Some(path) = &self.default_file else {
+            return self.require();
+        };
+        let (secret, _) = LocalIdentity::generate();
+        Ok(write_identity_file(path, &secret, false)?)
     }
 
     fn require(&self) -> Result<LocalIdentity> {
@@ -69,8 +102,10 @@ impl IdentityOptions {
     }
 }
 
-/// The secret store `org` uses: its encrypted file once `ikit org secrets init` has run,
-/// otherwise the OS keychain.
+/// The secret store `org` uses: its encrypted file. An org whose secrets are still in the
+/// OS keychain (from an older version) gets a store that refuses every use until a command
+/// that changes the org moves them ([`org_secrets_migrate`]); the keychain itself is never
+/// read or written here.
 pub fn org_secret_store(
     paths: &Paths,
     org: &str,
@@ -78,23 +113,124 @@ pub fn org_secret_store(
 ) -> Result<Arc<dyn SecretStore>> {
     let org = paths.org(org);
     if !uses_secrets_file(&org) {
-        return Ok(Arc::new(KeyringStore));
+        return Ok(Arc::new(NotMigrated(org.name)));
     }
     let identity = identity.resolve()?.map(Arc::new);
     Ok(Arc::new(AgeFileStore::new(org, identity)))
 }
 
-/// Creates this machine's identity in the keychain and returns its public key.
-pub fn identity_create(keychain: &dyn SecretStore, replace: bool) -> Result<String> {
-    if !replace && keychain.get(IDENTITY_KEY)?.is_some() {
+/// The store of an org that has no encrypted secrets file yet.
+struct NotMigrated(String);
+
+impl NotMigrated {
+    fn refuse(&self) -> SecretError {
+        SecretError::new(format!(
+            "org `{0}` has no encrypted secrets file yet; run a command that changes it \
+             (e.g. `ikit --org {0} org secrets init`) to move its secrets out of the keychain",
+            self.0
+        ))
+    }
+}
+
+impl SecretStore for NotMigrated {
+    fn get(&self, _: &str) -> std::result::Result<Option<String>, SecretError> {
+        Err(self.refuse())
+    }
+    fn set(&self, _: &str, _: &str) -> std::result::Result<(), SecretError> {
+        Err(self.refuse())
+    }
+    fn delete(&self, _: &str) -> std::result::Result<(), SecretError> {
+        Err(self.refuse())
+    }
+}
+
+/// Holds `orgs/<org>/.secrets.lock` (never synced) while one process moves the org's
+/// secrets, so parallel commands don't each start a file.
+struct MigrationLock(#[allow(dead_code)] std::fs::File);
+
+impl MigrationLock {
+    fn take(org: &crate::paths::OrgPaths) -> Result<Self> {
+        let path = org.dir.join(".secrets.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| AppError::Invalid(format!("opening {}: {e}", path.display())))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // Blocks until the other process is done; the lock goes when the file closes.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(AppError::Invalid(format!(
+                    "locking {}: {}",
+                    path.display(),
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }
+        Ok(Self(file))
+    }
+}
+
+/// Starts `org`'s encrypted secrets file if it has none, moving in what `legacy` (the OS
+/// keychain older versions used) holds for it, readable by this machine's key (created if
+/// needed) and `extra`. Every moved secret is read back from the new file before its
+/// keychain copy is deleted. `None` when the org already had its file.
+///
+/// Run it only while holding the org's remote lock (a write command): two machines starting
+/// the file at once would each push one only they can read.
+pub async fn org_secrets_migrate(
+    paths: &Paths,
+    org: &str,
+    identity: &IdentityOptions,
+    legacy: Arc<dyn SecretStore>,
+    extra: Vec<RecipientEntry>,
+) -> Result<Option<SecretsInitReport>> {
+    let org_paths = paths.org(org);
+    if uses_secrets_file(&org_paths) || !org_paths.state_db().exists() {
+        return Ok(None);
+    }
+    let _lock = MigrationLock::take(&org_paths)?;
+    if uses_secrets_file(&org_paths) {
+        return Ok(None);
+    }
+    identity.require_or_create()?;
+    let app = App::open(paths, org, legacy.clone()).await?;
+    let report = app.secrets_init(identity, extra).await?;
+    // Read every secret back with the key as stored before deleting the keychain's copy.
+    let me = identity.require()?;
+    let check = AgeFileStore::new(org_paths, Some(Arc::new(me)));
+    for key in &report.moved {
+        let want = legacy.get(key)?;
+        if check.get(key)? != want {
+            return Err(AppError::Invalid(format!(
+                "{} doesn't hold `{key}` as the keychain does; the keychain copies were kept",
+                secrets_file(&app.org).display()
+            )));
+        }
+    }
+    for key in &report.moved {
+        legacy.delete(key)?;
+    }
+    Ok(Some(report))
+}
+
+/// Creates this machine's identity in its identity file and returns its public key.
+pub fn identity_create(identity: &IdentityOptions, replace: bool) -> Result<String> {
+    let Some(path) = &identity.default_file else {
+        return Err(AppError::Invalid(
+            "no home directory for the identity file".to_owned(),
+        ));
+    };
+    if !replace && identity.resolve()?.is_some() {
         return Err(AppError::AlreadyExists(
             "an identity on this machine (see `ikit identity show`; --replace makes a new one)"
                 .to_owned(),
         ));
     }
-    let (secret, identity) = LocalIdentity::generate();
-    keychain.set(IDENTITY_KEY, &secret)?;
-    Ok(identity.public)
+    let (secret, _) = LocalIdentity::generate();
+    Ok(write_identity_file(path, &secret, replace)?.public)
 }
 
 /// A new key pair that is not stored anywhere: (private key, public key). For a recovery

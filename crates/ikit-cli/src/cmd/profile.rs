@@ -135,11 +135,10 @@ pub async fn run(ctx: &Ctx, cmd: ProfileCmd) -> anyhow::Result<()> {
                 if !ctx.interactive {
                     bail!("refusing to remove {kind}/{name} without confirmation; pass --yes");
                 }
-                let confirmed = Confirm::new(&format!(
-                    "Remove profile {kind}/{name} and its keychain secrets?"
-                ))
-                .with_default(false)
-                .prompt()?;
+                let confirmed =
+                    Confirm::new(&format!("Remove profile {kind}/{name} and its secrets?"))
+                        .with_default(false)
+                        .prompt()?;
                 if !confirmed {
                     return Ok(());
                 }
@@ -231,7 +230,7 @@ fn render_profile(ctx: &Ctx, p: &Profile) -> anyhow::Result<()> {
         t.add_row(vec![k.clone(), v.clone()]);
     }
     for k in &p.secret_keys {
-        t.add_row(vec![k.clone(), "•••••• (keychain)".to_owned()]);
+        t.add_row(vec![k.clone(), "•••••• (secrets file)".to_owned()]);
     }
     t.add_row(vec!["created".to_owned(), p.created_at.to_rfc3339()]);
     t.add_row(vec!["updated".to_owned(), p.updated_at.to_rfc3339()]);

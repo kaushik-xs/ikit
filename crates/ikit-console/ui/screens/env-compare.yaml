@@ -1,0 +1,83 @@
+# One registry service's env side by side in every environment that runs it (src/env.rs,
+# `ikit registry env-compare`): each var a row, each environment's service a column. A
+# value set there shows as is, the image's default muted; rows whose values differ are
+# marked. Secrets show only whether they are set. Each column links to that Env page.
+# Data: org, name, differ, columns [{ env, workload, service, version, href }],
+# rows [{ name, secret, differs, cells [{ text, tone: set|default|none }] }].
+version: 1
+state:
+  onlyDiffer: false
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: element
+      style: { display: flex, gap: 16, align-items: center, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: head-text, with: { title: "{{ name }} env across environments", text: "{{ columns.length }} environment{{ columns.length == 1 ? '' : 's' }} run it · {{ differ }} variable{{ differ == 1 ? '' : 's' }} differ. A value set in an environment shows as is; the image's default is muted." } } }
+        - type: element
+          style: { display: flex, gap: 8, margin-left: auto, flex-wrap: wrap, align-items: center }
+          children:
+            - { type: ui-switch, props: { label: Only the ones that differ, bind: onlyDiffer } }
+            - { type: ui-button, props: { label: Image defaults, variant: outline, href: "/registry/edit?org={{ org }}&name={{ name }}#env" } }
+    - type: if
+      props: { when: "{{ columns.length == 0 }}" }
+      children:
+        - { type: ui-alert, props: { title: "No environment runs {{ name }}", description: "Add it to a workload, then compare here." } }
+    - type: if
+      props: { when: "{{ columns.length > 0 }}" }
+      children:
+        - type: ui-card
+          children:
+            - type: element
+              props: { tag: div }
+              attrs: { class: k-scroll }
+              children:
+                - type: element
+                  props: { tag: table }
+                  attrs: { class: k-cmp }
+                  children:
+                    - type: element
+                      props: { tag: thead }
+                      children:
+                        - type: element
+                          props: { tag: tr }
+                          children:
+                            - { type: text, props: { tag: th, value: Variable } }
+                            - type: list
+                              props: { items: "{{ columns }}", as: c }
+                              children:
+                                - type: element
+                                  props: { tag: th }
+                                  children:
+                                    - type: element
+                                      props: { tag: a }
+                                      attrs: { href: "{{ c.href }}", title: "Open {{ c.service }}'s env in {{ c.workload }}" }
+                                      children:
+                                        - { type: text, props: { tag: div, value: "{{ c.env }}" }, attrs: { class: env } }
+                                        - { type: text, props: { tag: div, value: "{{ c.workload }} · {{ c.version }}" }, attrs: { class: mut } }
+                    - type: element
+                      props: { tag: tbody }
+                      children:
+                        - type: list
+                          props: { items: "{{ onlyDiffer ? filter(rows, 'differs', true) : rows }}", as: r }
+                          children:
+                            - type: element
+                              props: { tag: tr }
+                              attrs: { class: "{{ r.differs ? 'differs' : '' }}" }
+                              children:
+                                - type: element
+                                  props: { tag: td }
+                                  children:
+                                    - { type: text, props: { tag: div, value: "{{ r.name }}" }, attrs: { class: var } }
+                                    - type: if
+                                      props: { when: "{{ r.differs }}" }
+                                      children: [ { type: ui-badge, props: { text: Differs, variant: warning } } ]
+                                - type: list
+                                  props: { items: "{{ r.cells }}", as: cell }
+                                  children:
+                                    - { type: text, props: { tag: td, value: "{{ cell.text }}" }, attrs: { class: "{{ cell.tone }}" } }
+            - type: if
+              props: { when: "{{ onlyDiffer && differ == 0 }}" }
+              children: [ { type: text, props: { value: "Every environment has the same values." }, attrs: { class: mut } } ]

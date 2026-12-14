@@ -158,6 +158,7 @@ mod tests {
             constraint: "7".parse().unwrap(),
             group,
             env: BTreeMap::new(),
+            backends: Vec::new(),
         }
     }
 
@@ -168,10 +169,14 @@ mod tests {
             .await
             .unwrap();
         app.target_attach("other", Connection::Local).await.unwrap();
-        let (a, p, far) = ("wl-acme-dev-001", "wl-acme-dev-002", "wl-acme-dev-003");
-        app.workload_create("dev", "laptop").await.unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
-        app.workload_create("dev", "other").await.unwrap();
+        let (a, p, far) = (
+            "dev-wl-acme-00001",
+            "dev-wl-acme-00002",
+            "dev-wl-acme-00003",
+        );
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
+        app.workload_create("dev", "other", None).await.unwrap();
         app.services_add(a, vec![redis(Category::App)])
             .await
             .unwrap();
@@ -193,13 +198,13 @@ mod tests {
         let links = app.workload_links(p).await.unwrap();
         assert_eq!(links.linked_from, [a]);
         let provider = app.render_workload(p).await.unwrap().compose;
-        assert!(provider.contains("wl-acme-dev-002-link"), "{provider}");
-        assert!(provider.contains("wl-acme-dev-002-redis"), "{provider}");
+        assert!(provider.contains("dev-wl-acme-00002-link"), "{provider}");
+        assert!(provider.contains("dev-wl-acme-00002-redis"), "{provider}");
         let consumer = app.render_workload(a).await.unwrap().compose;
-        assert!(consumer.contains("wl-acme-dev-002-link"), "{consumer}");
+        assert!(consumer.contains("dev-wl-acme-00002-link"), "{consumer}");
         let notes = app.deploy_plan(a).await.unwrap().warnings;
         assert!(
-            notes.iter().any(|n| n.contains("apply wl-acme-dev-002")),
+            notes.iter().any(|n| n.contains("apply dev-wl-acme-00002")),
             "{notes:?}"
         );
 

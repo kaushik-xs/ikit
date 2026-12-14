@@ -1,0 +1,99 @@
+# A target's host ports (src/ports.rs, `ikit target ports`): who holds each, what ikit keeps
+# off and what it can still hand out. ikit picks published ports from the range itself and
+# moves its own picks when something else takes them; reserve a port to keep ikit off it.
+# Data: org, target, error, range, free, next, upstream, reserved [text], notes [text],
+# rows [{ key, port, protocol, address, kind, ikit, holder, workload }], outside, crumbs.
+version: 1
+state:
+  port: ""
+  resp: null
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: element
+      style: { display: flex, gap: 12, align-items: flex-start, flex-wrap: wrap }
+      children:
+        - { type: element, style: { flex: 1, min-width: 280 }, children: [ { type: include, props: { name: head-text, with: { title: "{{ 'Ports on ' + target }}", text: "Every host port in use, and who holds it. ikit picks free ports from its range by itself and never takes one held by something else." } } } ] }
+        - { type: ui-button, props: { label: Rescan, icon: refresh, variant: outline, href: "{{ '/targets/ports?org=' + org + '&name=' + target }}" } }
+    - type: if
+      props: { when: "{{ error }}" }
+      children: [ { type: ui-alert, props: { variant: destructive, title: "{{ error }}", description: "Is the target reachable? Test it from Targets." } } ]
+    - type: if
+      props: { when: "{{ notes && notes.length > 0 }}" }
+      children: [ { type: ui-alert, props: { variant: warning, title: Not everything could be seen, description: "{{ join(notes, ' ') }}" } } ]
+    - type: element
+      style: { display: grid, gap: 12, grid-template-columns: "repeat(auto-fit, minmax(170px, 1fr))" }
+      children:
+        - { type: ui-stat, props: { label: Free in ikit's range, value: "{{ free }}", description: "{{ range }}" } }
+        - { type: ui-stat, props: { label: Next ikit picks, value: "{{ next ? next : '—' }}", description: published ports } }
+        - { type: ui-stat, props: { label: Held outside ikit, value: "{{ outside }}", description: "containers, processes, other orgs" } }
+        - { type: ui-stat, props: { label: Reserved, value: "{{ reserved ? reserved.length : 0 }}", description: ikit never hands these out } }
+    - type: element
+      style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ rows }}", rowKey: key, search: Search ports, pageSize: 50, title: In use, emptyText: "Nothing listens on this host." }
+          children:
+            - { type: ui-data-table-column, props: { field: port, label: Port, align: right } }
+            - { type: ui-data-table-column, props: { field: protocol, label: Proto, filter: select } }
+            - { type: ui-data-table-column, props: { field: address, label: Address } }
+            - type: ui-data-table-column
+              props: { field: kind, label: Held by, filter: select }
+              children: [ { type: ui-badge, props: { text: "{{ row.kind }}", variant: "{{ row.ikit ? 'success' : 'outline' }}" } } ]
+            - type: ui-data-table-column
+              props: { field: holder, label: Who }
+              children:
+                - type: if
+                  props: { when: "{{ row.workload }}" }
+                  children: [ { type: element, props: { tag: a }, attrs: { href: "{{ '/workloads/' + row.workload + '?org=' + org }}" }, style: { color: $color.primary }, children: [ { type: text, props: { value: "{{ row.holder }}" } } ] } ]
+                - type: if
+                  props: { when: "{{ !row.workload }}" }
+                  children: [ { type: text, props: { value: "{{ row.holder }}" } } ]
+            - type: ui-data-table-column
+              props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+              children:
+                - type: if
+                  props: { when: "{{ !row.ikit }}" }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - type: ui-menu-item
+                          props: { label: "Reserve it (keep ikit off)" }
+                          on:
+                            click:
+                              - { action: submit, endpoint: /api/targets/ports/reserve, body: { org: "{{ org }}", target: "{{ target }}", port: "{{ row.port }}", reserve: true }, into: resp }
+                              - { action: navigate, url: "{{ resp.ok ? '/targets/ports?org=' + org + '&name=' + target : '#notice' }}" }
+        - type: ui-card
+          props: { title: Reserved, description: "Ports ikit never hands out: something outside ikit needs them (set in the org's config.yaml)." }
+          children:
+            - type: stack
+              props: { gap: 12 }
+              children:
+                - type: if
+                  props: { when: "{{ !reserved || reserved.length == 0 }}" }
+                  children: [ { type: ui-text, props: { variant: muted, text: "None yet." } } ]
+                - type: list
+                  props: { items: "{{ reserved }}", as: r }
+                  style: { display: flex, flex-direction: column, gap: 4 }
+                  children: [ { type: text, props: { value: "{{ r }}" }, style: { font-size: 13 } } ]
+                - type: ui-field
+                  props: { label: Port }
+                  children: [ { type: ui-input, props: { bind: port, placeholder: "e.g. 9000" } } ]
+                - type: element
+                  style: { display: flex, gap: 8 }
+                  children:
+                    - type: ui-button
+                      props: { label: Reserve, size: sm, disabled: "{{ trim(port) == '' }}" }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/targets/ports/reserve, body: { org: "{{ org }}", target: "{{ target }}", port: "{{ trim(port) }}", reserve: true }, into: resp }
+                          - { action: navigate, url: "{{ resp.ok ? '/targets/ports?org=' + org + '&name=' + target : '#notice' }}" }
+                    - type: ui-button
+                      props: { label: Free it, size: sm, variant: outline, disabled: "{{ trim(port) == '' }}" }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/targets/ports/reserve, body: { org: "{{ org }}", target: "{{ target }}", port: "{{ trim(port) }}", reserve: false }, into: resp }
+                          - { action: navigate, url: "{{ resp.ok ? '/targets/ports?org=' + org + '&name=' + target : '#notice' }}" }

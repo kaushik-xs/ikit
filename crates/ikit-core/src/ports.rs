@@ -109,6 +109,9 @@ pub struct PortDefaults {
     pub reserved: Vec<PortRange>,
     /// Check the target's listening sockets and container ports before picking or applying.
     pub probe: bool,
+    /// Envs where nothing may be published on every interface (`0.0.0.0` / `::`): publish
+    /// refuses it and apply is blocked until it is bound to one address.
+    pub refuse_all_interfaces: Vec<String>,
 }
 
 impl Default for PortDefaults {
@@ -117,6 +120,7 @@ impl Default for PortDefaults {
             range: [10000, 19999],
             reserved: Vec::new(),
             probe: true,
+            refuse_all_interfaces: vec!["prod".to_owned()],
         }
     }
 }

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.name AS \"target!\", r.role, r.params_json,\n                      r.updated_at AS \"updated_at: DateTime<Utc>\"\n               FROM target_roles r JOIN targets t ON t.id = r.target_id\n               WHERE r.target_id = ? ORDER BY r.role",
+  "describe": {
+    "columns": [
+      {
+        "name": "target!",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "role",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "params_json",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "updated_at: DateTime<Utc>",
+        "ordinal": 3,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e61387fabdb5cfed51ff4db44f9139cd56b5af1a6d83e76a2157e2681aebe233"
+}

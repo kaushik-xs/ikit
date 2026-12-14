@@ -512,10 +512,29 @@ impl Ctx {
         })
         .await?;
         if !out.ok {
+            // Some commands say why on stdout (a table of checks, say) and nothing on stderr.
+            // Only output that may be shown: quiet calls' stdout can hold a secret.
+            let why = match ikit::last_lines(&out.stderr, 3) {
+                e if e.trim().is_empty() && show => ikit::last_lines(&out.stdout, 3),
+                e => e,
+            };
+            // Name the subcommand, not the global flags before it (`--org x target test`).
+            let mut it = args.iter().map(String::as_str);
+            let mut what = Vec::new();
+            while let Some(a) = it.next() {
+                if a.starts_with('-') {
+                    it.next();
+                } else {
+                    what.push(a);
+                    if what.len() == 2 {
+                        break;
+                    }
+                }
+            }
             return Err(anyhow!(
                 "ikit {} failed: {}",
-                args.first().map(String::as_str).unwrap_or(""),
-                self.mask(&ikit::last_lines(&out.stderr, 3))
+                what.join(" "),
+                self.mask(why.trim())
             ));
         }
         Ok(out.stdout)

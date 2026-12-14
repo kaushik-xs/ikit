@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kaushik-xs/ikit"
 
@@ -17,7 +17,6 @@ ikit-app = { path = "crates/ikit-app", version = "0.3.0" }
 ikit-provider = { path = "crates/ikit-provider", version = "0.3.0" }
 ikit-mcp = { path = "crates/ikit-mcp", version = "0.3.0" }
 ikit-net = { path = "crates/ikit-net", version = "0.3.0" }
-ikit-tui = { path = "crates/ikit-tui", version = "0.3.0" }
 
 age = "0.11"
 anyhow = "1"

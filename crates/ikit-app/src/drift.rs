@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use ikit_core::WorkloadStatus;
-use ikit_provider::compose::COMPOSE_FILE;
+use ikit_provider::compose::{COMPOSE_FILE, FieldChange, FieldKind};
 use serde::Serialize;
 
 use crate::deploy::{QUICK, failed, parse_ps};
@@ -55,6 +55,153 @@ pub struct DriftItem {
     pub service: String,
     pub kind: DriftKind,
     pub detail: String,
+    /// `modified`: the fields that differ, `from` as in ikit's applied files and `to` as
+    /// the container runs. Secret env values never.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldChange>,
+}
+
+/// Fields of a running container (`docker inspect`) that differ from its service in the
+/// applied compose file: image, user, read-only root, capabilities, security options, pids
+/// limit, restart policy and the plain env the file sets.
+pub fn field_drift(
+    applied: &serde_yaml_ng::Value,
+    inspect: &serde_json::Value,
+) -> Vec<FieldChange> {
+    use serde_json::Value as J;
+    use serde_yaml_ng::Value as Y;
+    let y = |k: &str| applied.get(k).filter(|v| !v.is_null());
+    let ystr = |v: Option<&Y>| match v {
+        Some(Y::String(s)) => Some(s.clone()),
+        Some(Y::Number(n)) => Some(n.to_string()),
+        Some(Y::Bool(b)) => Some(b.to_string()),
+        _ => None,
+    };
+    let ylist = |v: Option<&Y>| -> Vec<String> {
+        let mut l: Vec<String> = v
+            .and_then(Y::as_sequence)
+            .map(|s| s.iter().filter_map(|x| ystr(Some(x))).collect())
+            .unwrap_or_default();
+        l.sort();
+        l
+    };
+    let (cfg, host) = (&inspect["Config"], &inspect["HostConfig"]);
+    let jlist = |v: &J| -> Vec<String> {
+        let mut l: Vec<String> = v
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        l.sort();
+        l
+    };
+    let none = |s: Option<String>| s.filter(|s| !s.is_empty() && s != "false" && s != "0");
+    let shown = |s: &Option<String>| s.clone().unwrap_or_else(|| "—".to_owned());
+    let list = |l: &[String]| {
+        if l.is_empty() {
+            "—".to_owned()
+        } else {
+            l.join(", ")
+        }
+    };
+    let restart = match (
+        host["RestartPolicy"]["Name"].as_str().unwrap_or(""),
+        host["RestartPolicy"]["MaximumRetryCount"]
+            .as_u64()
+            .unwrap_or(0),
+    ) {
+        ("" | "no", _) => None,
+        ("on-failure", n) if n > 0 => Some(format!("on-failure:{n}")),
+        (name, _) => Some(name.to_owned()),
+    };
+    let mut out = Vec::new();
+    let mut one = |field: &str, ikit: String, running: String| {
+        if ikit != running {
+            out.push(FieldChange {
+                field: field.to_owned(),
+                from: ikit,
+                to: running,
+                kind: FieldKind::of(field),
+            });
+        }
+    };
+    one(
+        "image",
+        shown(&ystr(y("image"))),
+        cfg["Image"].as_str().unwrap_or("—").to_owned(),
+    );
+    one(
+        "user",
+        shown(&none(ystr(y("user")))),
+        shown(&none(cfg["User"].as_str().map(str::to_owned))),
+    );
+    one(
+        "read_only",
+        shown(&none(ystr(y("read_only")))),
+        shown(&none(
+            host["ReadonlyRootfs"].as_bool().map(|b| b.to_string()),
+        )),
+    );
+    one(
+        "cap_add",
+        list(&ylist(y("cap_add"))),
+        list(&jlist(&host["CapAdd"])),
+    );
+    one(
+        "cap_drop",
+        list(&ylist(y("cap_drop"))),
+        list(&jlist(&host["CapDrop"])),
+    );
+    one(
+        "security_opt",
+        list(&ylist(y("security_opt"))),
+        list(&jlist(&host["SecurityOpt"])),
+    );
+    one(
+        "pids_limit",
+        shown(&none(ystr(y("pids_limit")))),
+        shown(&none(
+            host["PidsLimit"]
+                .as_i64()
+                .filter(|n| *n > 0)
+                .map(|n| n.to_string()),
+        )),
+    );
+    one(
+        "restart",
+        shown(&none(ystr(y("restart")).filter(|r| r != "no"))),
+        shown(&restart),
+    );
+    // Plain env only: what the applied file sets, so secrets (another file) never show.
+    let running: std::collections::BTreeMap<&str, &str> = cfg["Env"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.as_str()?.split_once('='))
+        .collect();
+    if let Some(env) = y("environment").and_then(Y::as_mapping) {
+        for (k, v) in env {
+            let (Some(k), Some(v)) = (k.as_str(), ystr(Some(v))) else {
+                continue;
+            };
+            let v = v.replace("$$", "$");
+            let now = running
+                .get(k)
+                .map_or_else(|| "—".to_owned(), |r| (*r).to_owned());
+            if now != v {
+                out.push(FieldChange {
+                    field: format!("env {k}"),
+                    from: v,
+                    to: now,
+                    kind: FieldKind::Env,
+                });
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +250,7 @@ impl App {
                 service: "*".into(),
                 kind: DriftKind::Proxy,
                 detail,
+                fields: vec![],
             });
         }
         for (service, detail) in self.port_drift(&wl).await? {
@@ -110,18 +258,21 @@ impl App {
                 service,
                 kind: DriftKind::Port,
                 detail,
+                fields: vec![],
             });
         }
-        if self.read_file(&place, COMPOSE_FILE).await?.is_none() {
+        let Some(applied) = self.read_file(&place, COMPOSE_FILE).await? else {
             if wl.status == WorkloadStatus::Applied {
                 report.items.push(DriftItem {
                     service: "*".into(),
                     kind: DriftKind::Undeployed,
                     detail: format!("the compose files are missing on {}", target.name),
+                    fields: vec![],
                 });
             }
             return Ok(report);
-        }
+        };
+        let applied: serde_yaml_ng::Value = serde_yaml_ng::from_str(&applied).unwrap_or_default();
 
         let out = self
             .compose(&place, workload, &["config", "--hash", "*"], QUICK)
@@ -148,8 +299,10 @@ impl App {
                 service: service.to_owned(),
                 kind,
                 detail,
+                fields: vec![],
             })
         };
+        let mut modified: Vec<(String, String)> = Vec::new();
         for (service, hash) in &expected {
             let mine: Vec<_> = containers
                 .iter()
@@ -170,6 +323,7 @@ impl App {
                     item(service, DriftKind::Unhealthy, c.status.clone());
                 }
                 if !c.config_hash.is_empty() && &c.config_hash != hash {
+                    modified.push((service.clone(), c.name.clone()));
                     item(
                         service,
                         DriftKind::Modified,
@@ -191,6 +345,25 @@ impl App {
                 format!("{} is not in the applied files", c.image),
             );
         }
+        // What differs, field by field, for the modified ones.
+        for (service, name) in modified {
+            if name.is_empty() {
+                continue;
+            }
+            let out = self.docker(&place, &["inspect", &name]).await?;
+            let Some(inspect) = serde_json::from_str::<serde_json::Value>(&out.stdout)
+                .ok()
+                .and_then(|v| v.get(0).cloned())
+            else {
+                continue;
+            };
+            let fields = field_drift(&applied["services"][service.as_str()], &inspect);
+            if let Some(i) = report.items.iter_mut().find(|i| {
+                i.service == service && i.kind == DriftKind::Modified && i.fields.is_empty()
+            }) {
+                i.fields = fields;
+            }
+        }
         Ok(report)
     }
 
@@ -208,6 +381,32 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn field_drift_names_what_runs_differently() {
+        let applied: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+            "image: nginx:1.27\nuser: '101'\ncap_drop: [ALL]\nrestart: unless-stopped\nenvironment:\n  LOG_LEVEL: info\n  PRICE: a$$b\n",
+        )
+        .unwrap();
+        let inspect = serde_json::json!({
+            "Config": { "Image": "nginx:1.27", "User": "", "Env": ["LOG_LEVEL=debug", "PRICE=a$b", "DB_PASS=s3cret"] },
+            "HostConfig": { "CapDrop": ["ALL"], "RestartPolicy": { "Name": "always", "MaximumRetryCount": 0 }, "PidsLimit": null, "ReadonlyRootfs": false }
+        });
+        let f = field_drift(&applied, &inspect);
+        let got: Vec<(&str, &str, &str)> = f
+            .iter()
+            .map(|c| (c.field.as_str(), c.from.as_str(), c.to.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("user", "101", "—"),
+                ("restart", "unless-stopped", "always"),
+                ("env LOG_LEVEL", "info", "debug")
+            ]
+        );
+        assert!(!format!("{f:?}").contains("s3cret"));
+    }
+
     use std::io;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -268,7 +467,7 @@ mod tests {
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        app.workload_create("dev", "laptop").await.unwrap();
+        app.workload_create("dev", "laptop", None).await.unwrap();
         for svc in ["redis", "nginx"] {
             let req = ServiceRequest {
                 name: None,
@@ -276,12 +475,13 @@ mod tests {
                 constraint: "latest".parse().unwrap(),
                 group: Category::Data,
                 env: BTreeMap::new(),
+                backends: Vec::new(),
             };
-            app.services_add("wl-acme-dev-001", vec![req])
+            app.services_add("dev-wl-acme-00001", vec![req])
                 .await
                 .unwrap();
         }
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         let none = app.deploy_drift(wl).await.unwrap();
         assert!(
             !none.drifted(),

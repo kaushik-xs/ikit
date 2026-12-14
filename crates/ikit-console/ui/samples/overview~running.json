@@ -1,0 +1,183 @@
+{
+ "org": "acme",
+ "orgCount": 1,
+ "search": {
+  "workloads": [
+   {
+    "label": "wl-acme-qa-001",
+    "href": "/workloads/wl-acme-qa-001",
+    "keywords": "acme qa"
+   }
+  ],
+  "targets": [],
+  "orgs": [
+   {
+    "label": "acme",
+    "href": "/targets?org=acme",
+    "keywords": "wl-acme"
+   }
+  ]
+ },
+ "notifications": [
+  {
+   "id": 1,
+   "title": "Launch qa",
+   "body": "Finished",
+   "when": "1 min ago",
+   "tone": "success",
+   "read": true
+  }
+ ],
+ "orgSwitch": [
+  {
+   "value": "acme",
+   "label": "acme"
+  }
+ ],
+ "runningJobs": 1,
+ "o": {
+  "ready": true,
+  "empty": false,
+  "security": {
+   "exposed": [
+    {
+     "id": "x",
+     "title": "dev-wl-demo-00001 \u00b7 web listens on 0.0.0.0:18080 + [::]:18080",
+     "href": "/workloads/dev-wl-demo-00001?org=acme&openTab=network",
+     "org": "acme",
+     "wl": "dev-wl-demo-00001",
+     "key": "web:18080"
+    }
+   ],
+   "exposedCount": 1,
+   "root": 8,
+   "total": 8,
+   "any": true,
+   "rootHref": "/environments/security?org=acme&env=dev"
+  },
+  "problem": null,
+  "problems": [],
+  "more": 0,
+  "status": {
+   "text": "1 port open on every interface",
+   "tone": "warn"
+  },
+  "stats": [
+   {
+    "icon": "laptop",
+    "label": "Targets answering",
+    "value": "1 / 1",
+    "tone": "ok"
+   },
+   {
+    "icon": "box",
+    "label": "Containers up",
+    "value": "8 / 8",
+    "tone": "ok"
+   },
+   {
+    "icon": "layers",
+    "label": "Deploys healthy",
+    "value": "3 / 3",
+    "tone": "ok"
+   },
+   {
+    "icon": "bell",
+    "label": "Last problem",
+    "value": "none",
+    "tone": ""
+   }
+  ],
+  "rings": [
+   {
+    "label": "CPU",
+    "text": "12%",
+    "dash": "25.6 213.6",
+    "color": "var(--k-fg)",
+    "track": "var(--k-line)"
+   },
+   {
+    "label": "Memory",
+    "text": "41%",
+    "dash": "87.6 213.6",
+    "color": "var(--k-fg)",
+    "track": "var(--k-line)"
+   },
+   {
+    "label": "Disk",
+    "text": "63%",
+    "dash": "134.6 213.6",
+    "color": "var(--k-fg)",
+    "track": "var(--k-line)"
+   }
+  ],
+  "services": [],
+  "events": [],
+  "envs": [],
+  "topo": {
+   "nodes": [],
+   "links": [],
+   "boxes": [],
+   "hidden": ""
+  },
+  "trend": {
+   "cpu": "",
+   "mem": "",
+   "disk": "",
+   "ticks": []
+  }
+ },
+ "gs": {
+  "steps": [
+   {
+    "n": 1,
+    "title": "Create an org",
+    "text": "x",
+    "href": "/orgs/new",
+    "cta": "Create org",
+    "done": true,
+    "next": false,
+    "cls": "k-step done"
+   },
+   {
+    "n": 2,
+    "title": "Attach a target",
+    "text": "y",
+    "href": "/targets/new",
+    "cta": "Attach",
+    "done": true,
+    "next": false,
+    "cls": "k-step done"
+   }
+  ],
+  "done": 1,
+  "total": 6,
+  "percent": 16,
+  "complete": false,
+  "show": false
+ },
+ "orgMenu": [
+  {
+   "name": "acme",
+   "label": "Acme Corp",
+   "sub": "acme \u00b7 2 workloads \u00b7 dev, qa",
+   "initial": "A",
+   "color": "#22c55e",
+   "logo": "",
+   "active": true
+  },
+  {
+   "name": "globex",
+   "label": "globex",
+   "sub": "0 workloads \u00b7 dev",
+   "initial": "G",
+   "color": "",
+   "logo": "https://example.com/l.png",
+   "active": false
+  }
+ ],
+ "orgLabel": "Acme Corp",
+ "orgInitial": "A",
+ "orgColor": "",
+ "orgLogo": ""
+}

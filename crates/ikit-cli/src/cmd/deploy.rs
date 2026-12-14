@@ -7,8 +7,14 @@ use ikit_provider::edge::EdgeChange;
 use crate::output::{Output, print_json, table};
 use crate::{Ctx, warn};
 
-/// Who is acting, recorded on runs and locks.
+/// Who is acting, recorded on runs, locks and env changes: `IKIT_ACTOR` when a tool
+/// running ikit says who it acts for (ikit-console: `console:<user>`), else `cli:<user>`.
 pub fn actor() -> String {
+    if let Ok(a) = std::env::var("IKIT_ACTOR")
+        && !a.trim().is_empty()
+    {
+        return a.trim().chars().take(128).collect();
+    }
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "unknown".into());
@@ -36,9 +42,47 @@ pub async fn render(ctx: &Ctx) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub async fn open(ctx: &Ctx, bind: Option<&str>, status: bool) -> anyhow::Result<()> {
+    let (app, wl) = workload(ctx).await?;
+    let ports = if status {
+        app.workload_open_status(&wl).await?
+    } else {
+        app.workload_open(&wl, bind).await?
+    };
+    if ctx.output == Output::Json {
+        return print_json(&ports);
+    }
+    if ports.is_empty() {
+        println!("Nothing in {wl} faces browsers (no port is `public: true` in the registry).");
+        return Ok(());
+    }
+    let mut t = table(&["WORKLOAD", "SERVICE", "PORT", "OPEN AT"]);
+    for p in &ports {
+        t.add_row(vec![
+            p.workload.clone(),
+            p.service.clone(),
+            p.container.to_string(),
+            p.url.clone().unwrap_or_else(|| "not published".into()),
+        ]);
+    }
+    println!("{t}");
+    if !status {
+        println!("Run `ikit apply` on each workload above to make it take effect.");
+    }
+    Ok(())
+}
+
 pub async fn plan(ctx: &Ctx) -> anyhow::Result<()> {
     let (app, wl) = workload(ctx).await?;
     let plan = app.deploy_plan(&wl).await?;
+    if let Some(by) = &plan.locked_by {
+        // The target is changing under another run: a plan now could say "up to date".
+        if ctx.output == Output::Json {
+            print_json(&plan)?;
+        }
+        eprintln!("{wl} is being changed by another run ({by}); plan again when it finishes.");
+        std::process::exit(3);
+    }
     if ctx.output == Output::Json {
         return print_json(&plan);
     }
@@ -60,7 +104,7 @@ pub async fn apply(
     if let Some(services) = &pull {
         app.deploy_check_pull(&wl, services).await?;
     }
-    let plan = app.deploy_plan(&wl).await?;
+    let plan = app.deploy_plan_for_apply(&wl).await?;
     // A pull can change what a tag points at without any change to the plan.
     if !plan.needs_apply() && !force && pull.is_none() {
         if ctx.output == Output::Json {
@@ -166,6 +210,13 @@ fn print_drift(r: &DriftReport) {
             i.kind.to_string(),
             i.detail.clone(),
         ]);
+        for f in &i.fields {
+            t.add_row(vec![
+                String::new(),
+                String::new(),
+                format!("{}: ikit {} · running {}", f.field, f.from, f.to),
+            ]);
+        }
     }
     println!("{t}");
     println!("`ikit apply --force` recreates the containers from the applied files.");
@@ -248,10 +299,22 @@ pub fn print_plan(p: &DeployPlan) {
     for r in &p.resources {
         let kind = r.api.kind();
         let on = r.backend.as_deref().unwrap_or("no backend yet");
+        if let Some(old) = &r.replaces {
+            let was = old.backend.as_deref().unwrap_or("its backend");
+            println!("  ~ {}  {was} ({}) → {on} ({})", r.resource, old.api, r.api);
+        }
         println!(
             "  + {kind:<6} {}  ({} via {on}, for {})",
             r.external_id, r.api, r.resource
         );
+        if let Some(old) = &r.replaces {
+            println!(
+                "    ! {} stays on {}: nothing in it is copied. Drain or copy it, then `ikit res rm {} --replaced`.",
+                old.external_id,
+                old.backend.as_deref().unwrap_or("its backend"),
+                r.resource
+            );
+        }
     }
     for i in &p.identities {
         let n = i.covers.len();
@@ -294,7 +357,9 @@ pub fn print_plan(p: &DeployPlan) {
         match c {
             Change::Add { service, image } => println!("  + {service:<20} {image}"),
             Change::Remove { service } => println!("  - {service}"),
-            Change::Update { service, details } => {
+            Change::Update {
+                service, details, ..
+            } => {
                 println!("  ~ {service}");
                 for d in details {
                     println!("      {d}");
@@ -425,6 +490,45 @@ fn print_containers(containers: &[ContainerStatus]) {
 
 /// `docker compose logs` on the workload's target, with the terminal attached so
 /// `--follow` streams until Ctrl-C. Exits with compose's status.
+/// `ikit restart`: `docker compose restart` on the target, for all services or these.
+pub async fn restart(ctx: &Ctx, services: &[String]) -> anyhow::Result<()> {
+    let (app, wl) = workload(ctx).await?;
+    let known: Vec<String> = app
+        .services_list(&wl)
+        .await?
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    if let Some(s) = services.iter().find(|s| !known.contains(s)) {
+        anyhow::bail!(
+            "{wl} has no service `{s}` (its services: {})",
+            known.join(", ")
+        );
+    }
+    let mut args = vec!["restart"];
+    args.extend(services.iter().map(String::as_str));
+    let (program, argv) = app.compose_command(&wl, &args).await?;
+    let status = tokio::process::Command::new(&program)
+        .args(&argv)
+        .status()
+        .await
+        .map_err(|e| anyhow::anyhow!("running {program}: {e}"))?;
+    if !status.success() {
+        anyhow::bail!("docker compose restart failed on {wl}'s target");
+    }
+    if ctx.output == crate::output::Output::Json {
+        return crate::output::print_json(
+            &serde_json::json!({ "workload": wl, "restarted": services }),
+        );
+    }
+    if services.is_empty() {
+        println!("Restarted every container of {wl}.");
+    } else {
+        println!("Restarted {} in {wl}.", services.join(", "));
+    }
+    Ok(())
+}
+
 pub async fn logs(
     ctx: &Ctx,
     services: &[String],

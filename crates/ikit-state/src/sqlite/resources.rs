@@ -75,6 +75,7 @@ struct ResourceRow {
     origin: String,
     status: String,
     orphaned: i64,
+    replaced_by: Option<i64>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -95,6 +96,7 @@ impl TryFrom<ResourceRow> for Resource {
             external_id: r.external_id,
             outputs: r.outputs_json.0,
             orphaned: r.orphaned != 0,
+            replaced_by: r.replaced_by,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -265,14 +267,14 @@ impl ResourceRepo for SqliteResources {
             r#"SELECT r.id AS "id!", w.name AS workload, r.service, r.name, r.api,
                       b.name AS "backend?", r.external_id,
                       r.outputs_json AS "outputs_json: Json<BTreeMap<String, String>>",
-                      r.origin, r.status, r.orphaned,
+                      r.origin, r.status, r.orphaned, r.replaced_by,
                       r.created_at AS "created_at: DateTime<Utc>",
                       r.updated_at AS "updated_at: DateTime<Utc>"
                FROM workload_resources r
                JOIN workloads w ON w.id = r.workload_id
                LEFT JOIN resource_backends b ON b.id = r.backend_id
                WHERE ?1 IS NULL OR r.workload_id = ?1
-               ORDER BY w.name, r.service, r.name"#,
+               ORDER BY w.name, r.service, r.name, r.replaced_by IS NULL, r.id"#,
             workload_id,
         )
         .fetch_all(&self.pool)
@@ -323,11 +325,102 @@ impl ResourceRepo for SqliteResources {
             .ok_or_else(|| StateError::NotFound(format!("resource {id}")))
     }
 
+    async fn insert_replacing(&self, workload_id: i64, new: NewResource<'_>) -> Result<Resource> {
+        let backend_id = match new.backend {
+            Some(b) => Some(self.backend_id(b).await?),
+            None => None,
+        };
+        let api = new.api.as_str();
+        let origin = new.origin.as_str();
+        let status = new.status.as_str();
+        let outputs = Json(new.outputs);
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+        // The current row points at itself for a moment, so the new one can be inserted
+        // without breaking "one current row per address".
+        sqlx::query!(
+            r#"UPDATE workload_resources SET replaced_by = id
+               WHERE workload_id = ? AND service = ? AND name = ? AND replaced_by IS NULL"#,
+            workload_id,
+            new.service,
+            new.name,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let id = sqlx::query_scalar!(
+            r#"INSERT INTO workload_resources
+                   (workload_id, service, name, api, backend_id, external_id, outputs_json,
+                    origin, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               RETURNING id AS "id!""#,
+            workload_id,
+            new.service,
+            new.name,
+            api,
+            backend_id,
+            new.external_id,
+            outputs,
+            origin,
+            status,
+            now,
+            now,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query!(
+            r#"UPDATE workload_resources SET replaced_by = ?1, orphaned = 1, updated_at = ?2
+               WHERE workload_id = ?3 AND service = ?4 AND name = ?5 AND id != ?1"#,
+            id,
+            now,
+            workload_id,
+            new.service,
+            new.name,
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        self.list(Some(workload_id))
+            .await?
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| StateError::NotFound(format!("resource {id}")))
+    }
+
+    async fn make_current(&self, id: i64) -> Result<()> {
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await?;
+        // Others first (the current one points at `id`), then `id` itself, so there is never
+        // more than one current row.
+        sqlx::query!(
+            r#"UPDATE workload_resources SET replaced_by = ?1, orphaned = 1, updated_at = ?2
+               WHERE id != ?1 AND (workload_id, service, name) =
+                     (SELECT workload_id, service, name FROM workload_resources WHERE id = ?1)"#,
+            id,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let me = sqlx::query!(
+            r#"UPDATE workload_resources SET replaced_by = NULL, orphaned = 0, updated_at = ?
+               WHERE id = ?"#,
+            now,
+            id,
+        )
+        .execute(&mut *tx)
+        .await?;
+        if me.rows_affected() == 0 {
+            return Err(StateError::NotFound(format!("resource {id}")));
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn update(&self, id: i64, u: ResourceUpdate<'_>) -> Result<()> {
         let backend_id = match u.backend {
             Some(b) => Some(self.backend_id(b).await?),
             None => None,
         };
+        let api = u.api.as_str();
         let origin = u.origin.as_str();
         let status = u.status.as_str();
         let outputs = Json(u.outputs);
@@ -335,15 +428,17 @@ impl ResourceRepo for SqliteResources {
         let now = Utc::now();
         let result = sqlx::query!(
             r#"UPDATE workload_resources
-               SET backend_id = ?, external_id = ?, outputs_json = ?, origin = ?, status = ?,
-                   orphaned = ?, updated_at = ?
+               SET api = ?, backend_id = ?, external_id = ?, outputs_json = ?, origin = ?, status = ?,
+                   orphaned = ?, replaced_by = ?, updated_at = ?
                WHERE id = ?"#,
+            api,
             backend_id,
             u.external_id,
             outputs,
             origin,
             status,
             orphaned,
+            u.replaced_by,
             now,
             id,
         )
@@ -485,7 +580,7 @@ mod tests {
             .unwrap();
         let wl = store
             .workloads()
-            .create("wl-acme", "dev", target.id)
+            .create("dev", target.id, &|n| format!("wl-acme-dev-{n:03}"))
             .await
             .unwrap();
         (dir, store, wl.id)
@@ -499,6 +594,62 @@ mod tests {
             profile: None,
             options,
         }
+    }
+
+    #[tokio::test]
+    async fn replacing_a_resource_keeps_the_old_one() {
+        let (_dir, store, wl) = store().await;
+        let r = store.resources();
+        let opts = BackendOptions::default();
+        r.insert_backend(backend("aws-sqs", ResourceApi::Sqs, &opts))
+            .await
+            .unwrap();
+        r.insert_backend(backend("nas-mq", ResourceApi::Sqs, &opts))
+            .await
+            .unwrap();
+        let outputs = BTreeMap::new();
+        let new = |backend, external_id| NewResource {
+            service: "sim",
+            name: "jobs",
+            api: ResourceApi::Sqs,
+            backend: Some(backend),
+            external_id,
+            outputs: &outputs,
+            origin: ResourceOrigin::Created,
+            status: ResourceStatus::Pending,
+        };
+        let first = r.insert(wl, new("aws-sqs", "q1")).await.unwrap();
+        // One current row per address.
+        assert!(matches!(
+            r.insert(wl, new("nas-mq", "q2")).await,
+            Err(StateError::Conflict(_))
+        ));
+        let second = r.insert_replacing(wl, new("nas-mq", "q2")).await.unwrap();
+        assert!(second.is_current() && !second.orphaned);
+        let rows = r.list(Some(wl)).await.unwrap();
+        let old = rows.iter().find(|x| x.id == first.id).unwrap();
+        assert_eq!(old.replaced_by, Some(second.id));
+        assert!(old.orphaned);
+        // Listed after the replaced one.
+        assert_eq!(rows.last().unwrap().id, second.id);
+
+        // A third, then back to the first: every other row points at the current one.
+        let third = r.insert_replacing(wl, new("aws-sqs", "q3")).await.unwrap();
+        r.make_current(first.id).await.unwrap();
+        let rows = r.list(Some(wl)).await.unwrap();
+        let current: Vec<_> = rows.iter().filter(|x| x.is_current()).collect();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].id, first.id);
+        assert!(!current[0].orphaned);
+        for id in [second.id, third.id] {
+            let x = rows.iter().find(|x| x.id == id).unwrap();
+            assert_eq!((x.replaced_by, x.orphaned), (Some(first.id), true));
+        }
+        // The current one can't go while others point at it.
+        assert!(r.delete(first.id).await.is_err());
+        assert!(r.delete(second.id).await.unwrap());
+        assert!(r.delete(third.id).await.unwrap());
+        assert!(r.delete(first.id).await.unwrap());
     }
 
     #[tokio::test]

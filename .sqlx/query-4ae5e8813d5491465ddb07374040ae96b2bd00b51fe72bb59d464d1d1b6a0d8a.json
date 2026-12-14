@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO hook_optouts (workload_id, name, created_at) VALUES (?, ?, ?)\n                 ON CONFLICT (workload_id, name) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "4ae5e8813d5491465ddb07374040ae96b2bd00b51fe72bb59d464d1d1b6a0d8a"
+}

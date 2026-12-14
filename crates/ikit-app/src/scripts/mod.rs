@@ -1,18 +1,19 @@
 //! The org's script library: shell (or Python) scripts imported once and run against any
 //! workload, with their env resolved from ikit's state. See `docs/scripts.md`.
 
+mod bind;
 mod engine;
 mod front_matter;
 mod resolve;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ikit_core::script::DEFAULT_TIMEOUT_SECS;
 use ikit_core::{
     Hook, HookAction, HookPhase, Interpreter, RunAction, RunResult, RunsOn, Script, ScriptAction,
-    ScriptParam, ScriptRunRecord, ScriptSpec, SqlEngine, Workload, WorkloadStatus,
+    ScriptParam, ScriptRunRecord, ScriptSpec, ScriptVersion, SqlEngine, Workload, WorkloadStatus,
 };
 use ikit_state::{NewRun, NewScript, ScriptExecution};
 use serde::Serialize;
@@ -57,6 +58,22 @@ pub struct ScriptAddReport {
     pub script: Script,
 }
 
+/// An env var a shell script sets in its body that ikit could set instead, found on add.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScriptSuggestion {
+    pub name: String,
+    /// The body line setting it (1-based).
+    pub line: usize,
+    /// The org's services whose env declares it, as sources (`service.<svc>.env.<NAME>`).
+    pub sources: Vec<String>,
+    /// The header already declares it as a param, so the line undoes what ikit sets.
+    pub declared: bool,
+    /// The line writes a password into the file.
+    pub literal_secret: bool,
+    /// The line sets it to nothing.
+    pub empty: bool,
+}
+
 /// `ikit script run`.
 #[derive(Debug, Clone, Default)]
 pub struct ScriptRunRequest {
@@ -76,6 +93,9 @@ pub struct ScriptRunRequest {
     pub expected_checksum: Option<String>,
     /// SQL scripts: the database to run in, instead of the script's own.
     pub database: Option<String>,
+    /// Run even when its `check:` says it's done, or it isn't safe to run twice and already
+    /// succeeded on the workload.
+    pub force: bool,
 }
 
 /// What a run would do, with secrets masked.
@@ -86,7 +106,7 @@ pub struct ScriptPreview {
     pub runs_on: RunsOn,
     pub workload: String,
     pub env: String,
-    /// Where it runs, e.g. `ssh ubuntu@10.0.0.5, in .ikit/acme/wl-acme-dev-001`.
+    /// Where it runs, e.g. `ssh ubuntu@10.0.0.5, in .ikit/acme/dev-wl-acme-00001`.
     pub location: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -95,6 +115,12 @@ pub struct ScriptPreview {
     pub input: Option<InputPreview>,
     pub command: String,
     pub timeout_secs: u64,
+    /// Why a run would skip (its check passed, or it ran once and isn't safe to rerun).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub already_done: Option<String>,
+    /// What it says it would do, for a script that honours `IKIT_DRY_RUN=1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub would: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,6 +136,9 @@ pub struct ScriptReport {
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
+    /// Why it didn't run, when it was already done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 /// Everything resolved for one execution.
@@ -202,6 +231,15 @@ fn validate_spec(spec: &ScriptSpec) -> Result<()> {
     if let Some(bad) = spec.args.iter().find(|a| a.contains('\0')) {
         return Err(invalid(format!("invalid argument {bad:?}")));
     }
+    if let Some(a) = &spec.attach
+        && !ikit_core::is_slug(&a.hook)
+    {
+        return Err(invalid(format!(
+            "attach.hook `{}`: use {}",
+            a.hook,
+            ikit_core::SLUG_RULE
+        )));
+    }
     if spec.timeout_secs == 0 || spec.timeout_secs > MAX_TIMEOUT_SECS {
         return Err(invalid(format!(
             "timeout must be between 1 and {MAX_TIMEOUT_SECS} seconds"
@@ -213,6 +251,92 @@ fn validate_spec(spec: &ScriptSpec) -> Result<()> {
 impl App {
     /// Imports a script file (or updates the script of the same name).
     pub async fn script_add(&self, req: ScriptAddRequest) -> Result<ScriptAddReport> {
+        self.script_add_by(req, "").await
+    }
+
+    /// What a shell script sets in its body that ikit should set: vars the org's services
+    /// declare, header params the body overwrites, passwords written into the file and vars
+    /// set to nothing. Empty for other interpreters and for a header that doesn't parse
+    /// (adding the script reports that).
+    pub async fn script_suggestions(
+        &self,
+        file: &Path,
+        interpreter: Option<Interpreter>,
+    ) -> Result<Vec<ScriptSuggestion>> {
+        let body = std::fs::read_to_string(file)
+            .map_err(|e| AppError::Invalid(format!("cannot read {}: {e}", file.display())))?;
+        let file_name = file
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let interpreter = interpreter.unwrap_or_else(|| Interpreter::guess(&file_name, &body));
+        if !matches!(interpreter, Interpreter::Sh | Interpreter::Bash) {
+            return Ok(Vec::new());
+        }
+        let Ok(header) = front_matter::parse(&body) else {
+            return Ok(Vec::new());
+        };
+        let declared: Vec<String> = header
+            .unwrap_or_default()
+            .params
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        let registry = self.store.registry().list().await?;
+        let mut out = Vec::new();
+        for a in bind::assignments(&body) {
+            let mut sources: Vec<String> = registry
+                .iter()
+                .filter(|e| {
+                    e.versions
+                        .iter()
+                        .any(|v| v.spec.env.iter().any(|x| x.name == a.name))
+                })
+                .map(|e| format!("service.{}.env.{}", e.service.name, a.name))
+                .collect();
+            sources.sort();
+            let s = ScriptSuggestion {
+                declared: declared.contains(&a.name),
+                literal_secret: bind::literal_secret(&a.name, &a.value),
+                empty: matches!(a.value.as_str(), "" | "\"\"" | "''"),
+                name: a.name,
+                line: a.line,
+                sources,
+            };
+            if s.declared || !s.sources.is_empty() || s.literal_secret || s.empty {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `body` with `params` (`NAME -> source`) added to its header and the body lines of
+    /// `lines` (1-based, with the var they set) replaced by a check that ikit set the var.
+    pub fn script_rewrite(
+        body: &str,
+        params: &[(String, String)],
+        lines: &[(usize, String)],
+    ) -> Result<String> {
+        let new = bind::rewrite(body, params, lines).map_err(invalid)?;
+        // The new header must still parse, with every param in it.
+        let header = front_matter::parse(&new)
+            .map_err(invalid)?
+            .unwrap_or_default();
+        if let Some((n, _)) = params
+            .iter()
+            .find(|(n, _)| !header.params.iter().any(|p| &p.name == n))
+        {
+            return Err(invalid(format!("could not add {n} to the script's header")));
+        }
+        Ok(new)
+    }
+
+    /// [`Self::script_add`], noting who added it on the version it makes.
+    pub async fn script_add_by(
+        &self,
+        req: ScriptAddRequest,
+        actor: &str,
+    ) -> Result<ScriptAddReport> {
         let body = std::fs::read_to_string(&req.file)
             .map_err(|e| AppError::Invalid(format!("cannot read {}: {e}", req.file.display())))?;
         if body.trim().is_empty() {
@@ -283,6 +407,10 @@ impl App {
             timeout_secs: header.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS),
             database: header.database,
             transaction: header.transaction.unwrap_or(false),
+            attach: header.attach,
+            check: header.check,
+            idempotent: header.idempotent.unwrap_or(true),
+            dry_run: header.dry_run.unwrap_or(false),
         };
         validate_spec(&spec)?;
         validate_kind(&spec, interpreter, &runs_on)?;
@@ -318,8 +446,15 @@ impl App {
                 checksum: &sum,
                 spec: &spec,
                 source: Some(&source),
+                saved_by: actor,
             })
             .await?;
+        // A script that attaches itself goes to the workloads that need it now.
+        if script.spec.attach.is_some()
+            || existing.as_ref().is_some_and(|o| o.spec.attach.is_some())
+        {
+            self.sync_auto_hooks_all().await;
+        }
         Ok(ScriptAddReport {
             status: if existing.is_some() {
                 ImportStatus::Updated
@@ -367,6 +502,24 @@ impl App {
         }
         self.store.scripts().delete(name).await?;
         Ok(())
+    }
+
+    /// The script's saved versions, newest first.
+    pub async fn script_versions(&self, name: &str, limit: i64) -> Result<Vec<ScriptVersion>> {
+        self.script_show(name).await?;
+        Ok(self.store.scripts().versions(name, limit).await?)
+    }
+
+    pub async fn script_version(&self, name: &str, id: i64) -> Result<ScriptVersion> {
+        self.store
+            .scripts()
+            .version(name, id)
+            .await?
+            .ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "version {id} of script `{name}` (see `ikit script versions {name}`)"
+                ))
+            })
     }
 
     pub async fn script_history(
@@ -489,7 +642,11 @@ impl App {
                 )
             }
             (None, Some(spec)) => {
-                let (content, preview) = self.render_csv(ctx, spec).await?;
+                let runs_in = match &script.runs_on {
+                    RunsOn::Service(n) => Some(n.as_str()),
+                    _ => None,
+                };
+                let (content, preview) = self.render_csv(ctx, spec, runs_in).await?;
                 (Some(content), Some(preview))
             }
             (None, None) => (None, None),
@@ -557,6 +714,8 @@ impl App {
                 input: input_preview,
                 command: engine::command_line(&payload),
                 timeout_secs,
+                already_done: None,
+                would: None,
             },
             env,
             input,
@@ -625,6 +784,55 @@ impl App {
         }
     }
 
+    /// Why `script` needn't run on the workload now, if it needn't: its `check:` passed
+    /// (run where the script runs, with its env), or it isn't safe to run twice and already
+    /// succeeded there.
+    async fn already_done(
+        &self,
+        script: &Script,
+        ctx: &Ctx,
+        prepared: &Prepared,
+    ) -> Result<Option<String>> {
+        let wl = &ctx.primary.wl;
+        if !script.spec.idempotent {
+            let past = self
+                .script_history(Some(&script.name), Some(&wl.name), 50)
+                .await?;
+            if let Some(r) = past.iter().find(|r| r.result == RunResult::Ok) {
+                return Ok(Some(format!(
+                    "it isn't safe to run twice and already succeeded on {} ({}); --force runs it anyway",
+                    wl.name,
+                    r.ran_at.format("%Y-%m-%d %H:%M")
+                )));
+            }
+        }
+        let Some(check) = &script.spec.check else {
+            return Ok(None);
+        };
+        // A service the script runs in that isn't up yet: nothing is done there.
+        if matches!(script.runs_on, RunsOn::Service(_)) && wl.status != WorkloadStatus::Applied {
+            return Ok(None);
+        }
+        let probe = Script {
+            body: format!("#!/bin/sh\n{check}\n"),
+            interpreter: Interpreter::Sh,
+            ..script.clone()
+        };
+        let p = Prepared {
+            preview: prepared.preview.clone(),
+            env: prepared.env.clone(),
+            input: prepared.input.clone(),
+            input_arg: prepared.input_arg,
+            args: Vec::new(),
+            timeout: prepared.timeout.min(Duration::from_secs(60)),
+            sql: None,
+        };
+        let out = self.execute(&probe, ctx, &p).await?;
+        Ok(out
+            .success()
+            .then(|| "its check passed: already done".to_owned()))
+    }
+
     /// What `script_run` would do, without running anything.
     pub async fn script_preview(&self, req: &ScriptRunRequest) -> Result<ScriptPreview> {
         let script = self.script_show(&req.script).await?;
@@ -637,7 +845,7 @@ impl App {
         }
         let ctx = self.script_ctx(wl, req.from.as_deref(), None, None).await?;
         let overrides = parse_overrides(&req.params)?;
-        Ok(self
+        let mut prepared = self
             .prepare(
                 &script,
                 &ctx,
@@ -647,8 +855,24 @@ impl App {
                 req.timeout,
                 req.database.as_deref(),
             )
-            .await?
-            .preview)
+            .await?;
+        prepared.preview.already_done = self.already_done(&script, &ctx, &prepared).await?;
+        // A script that honours IKIT_DRY_RUN=1 says what it would do, changing nothing.
+        if script.spec.dry_run
+            && (!matches!(script.runs_on, RunsOn::Service(_))
+                || ctx.primary.wl.status == WorkloadStatus::Applied)
+        {
+            prepared
+                .env
+                .push(("IKIT_DRY_RUN".to_owned(), "1".to_owned()));
+            let out = self.execute(&script, &ctx, &prepared).await?;
+            let mut said = out.stdout.clone();
+            if !out.success() {
+                said.push_str(&format!("\n(the dry run failed: {})", out.failure_detail()));
+            }
+            prepared.preview.would = Some(said);
+        }
+        Ok(prepared.preview)
     }
 
     /// Runs a script against a workload, recorded as a run of that workload (which is
@@ -706,11 +930,23 @@ impl App {
                         req.database.as_deref(),
                     )
                     .await?;
+                if !req.force
+                    && let Some(why) = self.already_done(&script, &ctx, &prepared).await?
+                {
+                    let out = ExecOutput {
+                        code: Some(0),
+                        stdout: format!("skipped: {why}\n"),
+                        stderr: String::new(),
+                        timed_out: false,
+                        raw_stdout: Vec::new(),
+                    };
+                    return Ok::<_, AppError>((prepared, out, Some(why)));
+                }
                 let out = self.execute(&script, &ctx, &prepared).await?;
-                Ok::<_, AppError>((prepared, out))
+                Ok::<_, AppError>((prepared, out, None))
             }
             .await;
-            let (prepared, out) = match outcome {
+            let (prepared, out, skipped) = match outcome {
                 Ok(v) => v,
                 Err(e) => {
                     self.store
@@ -762,6 +998,7 @@ impl App {
                 timed_out: out.timed_out,
                 stdout: out.stdout,
                 stderr: out.stderr,
+                skipped,
             })
         }
         .await;
@@ -793,8 +1030,8 @@ impl App {
         action: &ScriptAction,
         phase: HookPhase,
         run_id: Option<i64>,
-    ) -> std::result::Result<(), String> {
-        let script = self
+    ) -> std::result::Result<Option<String>, String> {
+        let mut script = self
             .store
             .scripts()
             .get(&action.script)
@@ -806,6 +1043,9 @@ impl App {
                     action.script
                 )
             })?;
+        if let Some(on) = &action.on {
+            run_in(&mut script, on);
+        }
         if script.spec.uses_from() {
             return Err(format!(
                 "script `{}` reads a --from workload, which hooks cannot give it",
@@ -820,10 +1060,18 @@ impl App {
             let prepared = self
                 .prepare(&script, &ctx, &overrides, None, &[], None, None)
                 .await?;
+            if let Some(why) = self.already_done(&script, &ctx, &prepared).await? {
+                return Ok::<_, AppError>(Err(why));
+            }
             let out = self.execute(&script, &ctx, &prepared).await?;
-            Ok::<_, AppError>((prepared, out))
+            Ok::<_, AppError>(Ok((prepared, out)))
         }
         .await;
+        let run = match run {
+            Ok(Err(why)) => return Ok(Some(why)),
+            Ok(Ok(v)) => Ok(v),
+            Err(e) => Err(e),
+        };
         match run {
             Err(e) => {
                 let e = e.to_string();
@@ -837,7 +1085,7 @@ impl App {
                 let detail = error.clone().unwrap_or_default();
                 self.record_hook_execution(&script, wl, hook, run_id, &params, Some(&out), &detail)
                     .await?;
-                error.map_or(Ok(()), Err)
+                error.map_or(Ok(None), Err)
             }
         }
     }
@@ -879,6 +1127,26 @@ impl App {
             .await
             .map_err(|e| e.to_string())
     }
+}
+
+/// Points a script that runs in a service at the instance `on` (a hook's `on`): its
+/// `runs_on` and the `service.<name>.…` params that read the service it ran in.
+pub(crate) fn run_in(script: &mut Script, on: &str) {
+    let RunsOn::Service(old) = &script.runs_on else {
+        return;
+    };
+    let old = old.clone();
+    for p in &mut script.spec.params {
+        if let Some(ikit_core::script::SourcePath {
+            field: ikit_core::script::Field::Service { name, .. },
+            ..
+        }) = &mut p.from
+            && *name == old
+        {
+            *name = on.to_owned();
+        }
+    }
+    script.runs_on = RunsOn::Service(on.to_owned());
 }
 
 #[cfg(test)]
@@ -946,6 +1214,7 @@ services:
           - {name: DB_NAME}
           - {name: DB_USER}
           - {name: DB_PASSWORD, secret: true}
+          - {name: DATABASE_URL, from: 'template:postgresql://{{env.DB_USER}}:{{env.DB_PASSWORD}}@db/{{env.DB_NAME}}'}
   - name: web
     category: app
     versions:
@@ -985,6 +1254,7 @@ echo "creating in $PGCONTAINER"
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
+            backends: Vec::new(),
         }
     }
 
@@ -998,7 +1268,7 @@ echo "creating in $PGCONTAINER"
         }
     }
 
-    /// An app with a recorder, an ssh target `vm` and `wl-acme-dev-001` on it holding
+    /// An app with a recorder, an ssh target `vm` and `dev-wl-acme-00001` on it holding
     /// postgres, core (with database env) and web.
     async fn setup() -> (tempfile::TempDir, App, Arc<Recorder>) {
         let (dir, app, _) = app().await;
@@ -1007,7 +1277,7 @@ echo "creating in $PGCONTAINER"
         let file: RegistryFile = serde_yaml_ng::from_str(APPS).unwrap();
         app.registry_import(&file, ImportMode::Merge).await.unwrap();
         app.target_attach("vm", ssh("10.0.0.5")).await.unwrap();
-        let wl = app.workload_create("dev", "vm").await.unwrap().name;
+        let wl = app.workload_create("dev", "vm", None).await.unwrap().name;
         app.services_add(
             &wl,
             vec![
@@ -1049,7 +1319,7 @@ echo "creating in $PGCONTAINER"
     fn run_req(script: &str) -> ScriptRunRequest {
         ScriptRunRequest {
             script: script.into(),
-            workload: "wl-acme-dev-001".into(),
+            workload: "dev-wl-acme-00001".into(),
             ..Default::default()
         }
     }
@@ -1082,7 +1352,18 @@ echo "creating in $PGCONTAINER"
         .await;
         assert_eq!(edited.status, ImportStatus::Updated);
         assert_ne!(edited.script.checksum, first.script.checksum);
-        assert_eq!(app.script_list().await.unwrap().len(), 1);
+        let names: Vec<String> = app
+            .script_list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(
+            names.iter().filter(|n| *n == "create-db").count(),
+            1,
+            "{names:?}"
+        );
 
         // No header: flags supply what it needs.
         let path = dir.path().join("plain.sh");
@@ -1142,6 +1423,71 @@ echo "creating in $PGCONTAINER"
     }
 
     #[tokio::test]
+    async fn suggests_registry_sources_for_vars_the_body_sets() {
+        let (dir, app, _) = setup().await;
+        let path = dir.path().join("seed.sh");
+        std::fs::write(&path, "#!/usr/bin/env bash\n# ikit:\n#   name: seed\n#   runs_on: target\n#   params:\n#     DB_NAME: service.core.env.DB_NAME\nDATABASE_URL=\nDB_NAME=core\nADMIN_PASSWORD=hunter2\nOTHER=1\n").unwrap();
+        let s = app.script_suggestions(&path, None).await.unwrap();
+        let got: Vec<_> = s
+            .iter()
+            .map(|s| {
+                (
+                    s.name.as_str(),
+                    s.sources.clone(),
+                    s.declared,
+                    s.literal_secret,
+                    s.empty,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "DATABASE_URL",
+                    vec!["service.core.env.DATABASE_URL".to_owned()],
+                    false,
+                    false,
+                    true
+                ),
+                (
+                    "DB_NAME",
+                    vec!["service.core.env.DB_NAME".to_owned()],
+                    true,
+                    false,
+                    false
+                ),
+                ("ADMIN_PASSWORD", vec![], false, true, false),
+            ]
+        );
+        let py = dir.path().join("seed.py");
+        std::fs::write(&py, "DATABASE_URL=\n").unwrap();
+        assert!(app.script_suggestions(&py, None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn templated_env_resolves_like_the_container_and_stays_secret() {
+        let (dir, app, rec) = setup().await;
+        let body = "#!/usr/bin/env bash\n# ikit:\n#   name: seed\n#   runs_on: target\n#   params:\n#     CORE_URL: service.core.env.DATABASE_URL\necho hi\n";
+        add(&app, &dir, "seed.sh", body).await;
+        let preview = app.script_preview(&run_req("seed")).await.unwrap();
+        let p = preview
+            .params
+            .iter()
+            .find(|p| p.name == "CORE_URL")
+            .unwrap();
+        assert!(p.secret && p.value == "<secret>", "{p:?}");
+        app.script_run(&run_req("seed"), "test").await.unwrap();
+        let (_, args, stdin) = &rec.calls()[0];
+        let url = "postgresql://core_user:core-s3cret@db/core";
+        assert!(
+            stdin.contains(&format!("export CORE_URL='{url}'")),
+            "{stdin}"
+        );
+        assert!(!args.iter().any(|a| a.contains(url)), "{args:?}");
+    }
+
+    #[tokio::test]
     async fn target_runs_get_secrets_on_stdin_only() {
         let (dir, app, rec) = setup().await;
         let script = add(&app, &dir, "create-db.sh", CREATE_DB).await.script;
@@ -1152,7 +1498,7 @@ echo "creating in $PGCONTAINER"
             .iter()
             .map(|p| (p.name.as_str(), p.value.as_str()))
             .collect();
-        assert_eq!(shown["PGCONTAINER"], "wl-acme-dev-001-postgres-1");
+        assert_eq!(shown["PGCONTAINER"], "dev-wl-acme-00001-postgres-1");
         assert_eq!(shown["PGSUPERUSER"], "postgres");
         assert_eq!(shown["PGSUPERPASS"], "<secret>");
         let input = preview.input.as_ref().unwrap();
@@ -1177,7 +1523,7 @@ echo "creating in $PGCONTAINER"
         assert!(args.contains(&"ubuntu@10.0.0.5".to_owned()), "{args:?}");
         assert_eq!(
             args.last().unwrap(),
-            "mkdir -p '.ikit/acme/wl-acme-dev-001' && cd '.ikit/acme/wl-acme-dev-001' && sh -s"
+            "mkdir -p '.ikit/acme/dev-wl-acme-00001' && cd '.ikit/acme/dev-wl-acme-00001' && sh -s"
         );
         for secret in ["pg-s3cret", "core-s3cret"] {
             assert!(
@@ -1205,7 +1551,7 @@ echo "creating in $PGCONTAINER"
         assert_eq!(history[0].params["PGSUPERPASS"], "<secret>");
         assert_eq!(history[0].run_id, Some(report.run_id));
         assert_eq!(history[0].checksum, script.checksum);
-        let runs = app.workload_runs("wl-acme-dev-001", 5).await.unwrap();
+        let runs = app.workload_runs("dev-wl-acme-00001", 5).await.unwrap();
         assert_eq!(
             (runs[0].action, runs[0].result),
             (RunAction::Script, RunResult::Ok)
@@ -1243,7 +1589,7 @@ echo "creating in $PGCONTAINER"
         let last = &app.script_history(None, None, 1).await.unwrap()[0];
         assert_eq!(last.result, RunResult::Failed);
         assert!(last.output_tail.as_deref().unwrap().contains("boom"));
-        let runs = app.workload_runs("wl-acme-dev-001", 1).await.unwrap();
+        let runs = app.workload_runs("dev-wl-acme-00001", 1).await.unwrap();
         assert_eq!(runs[0].result, RunResult::Failed);
     }
 
@@ -1275,14 +1621,21 @@ echo "creating in $PGCONTAINER"
         )
         .await;
         let e = app.script_preview(&run_req("y")).await.unwrap_err();
-        assert!(e.to_string().contains("service `nope`"), "{e}");
+        assert!(
+            e.to_string().contains("`service.nope.host` has no value"),
+            "{e}"
+        );
     }
 
     #[tokio::test]
     async fn local_runs_read_two_workloads() {
         let (dir, app, rec) = setup().await;
         app.target_attach("prod-vm", ssh("10.0.0.9")).await.unwrap();
-        let prod = app.workload_create("prod", "prod-vm").await.unwrap().name;
+        let prod = app
+            .workload_create("prod", "prod-vm", None)
+            .await
+            .unwrap()
+            .name;
         add(
             &app,
             &dir,
@@ -1294,7 +1647,7 @@ echo "creating in $PGCONTAINER"
         let e = app.script_preview(&run_req("copy-dump")).await.unwrap_err();
         assert!(e.to_string().contains("--from"), "{e}");
         let mut req = run_req("copy-dump");
-        req.from = Some("wl-acme-dev-001".into());
+        req.from = Some("dev-wl-acme-00001".into());
         let e = app.script_preview(&req).await.unwrap_err();
         assert!(e.to_string().contains("same"), "{e}");
 
@@ -1311,8 +1664,8 @@ echo "creating in $PGCONTAINER"
             "export SRC_SSH='ubuntu@10.0.0.9'",
             "export SRC_ARGS='-o BatchMode=yes -o ConnectTimeout=10 -p 2222'",
             "export DEST_SSH='ubuntu@10.0.0.5'",
-            "export DEST_DIR='.ikit/acme/wl-acme-dev-001'",
-            "export IKIT_FROM_WORKLOAD='wl-acme-prod-001'",
+            "export DEST_DIR='.ikit/acme/dev-wl-acme-00001'",
+            "export IKIT_FROM_WORKLOAD='prod-wl-acme-00001'",
             "export IKIT_TO_SSH='ubuntu@10.0.0.5'",
             "mktemp -d",
             "sh 'scripts/copy-dump.sh' -g platform </dev/null",
@@ -1338,16 +1691,16 @@ echo "creating in $PGCONTAINER"
             .await
             .unwrap_err();
         assert!(e.to_string().contains("must be deployed"), "{e}");
-        let runs = app.workload_runs("wl-acme-dev-001", 1).await.unwrap();
+        let runs = app.workload_runs("dev-wl-acme-00001", 1).await.unwrap();
         assert_eq!(runs[0].result, RunResult::Failed);
 
-        set_applied(&app, "wl-acme-dev-001").await;
+        set_applied(&app, "dev-wl-acme-00001").await;
         app.script_run(&run_req("vacuum"), "test").await.unwrap();
         let (program, args, stdin) = rec.calls().last().unwrap().clone();
         assert_eq!(program, "ssh");
         let remote = args.last().unwrap();
         assert!(
-            remote.contains("docker compose -p 'wl-acme-dev-001'")
+            remote.contains("docker compose -p 'dev-wl-acme-00001'")
                 && remote.ends_with("exec -T postgres sh -s"),
             "{remote}"
         );
@@ -1369,7 +1722,7 @@ echo "creating in $PGCONTAINER"
     #[tokio::test]
     async fn script_hooks_run_in_their_phase() {
         let (dir, app, rec) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         add(&app, &dir, "create-db.sh", CREATE_DB).await;
         add(
             &app,
@@ -1464,7 +1817,7 @@ echo "creating in $PGCONTAINER"
     #[tokio::test]
     async fn sql_scripts_run_in_the_database_container() {
         let (dir, app, rec) = setup().await;
-        let wl = "wl-acme-dev-001";
+        let wl = "dev-wl-acme-00001";
         let body = "-- ikit:\n--   name: grants\n--   runs_on: service:postgres\n--   database: core\n--   transaction: true\n--   params:\n--     PGPASS: service.postgres.env.POSTGRES_PASSWORD\n--     DB_OWNER: service.core.env.DB_USER\nALTER ROLE :\"DB_OWNER\" PASSWORD :'PGPASS';\n";
         let added = add(&app, &dir, "grants.sql", body).await.script;
         assert_eq!(added.interpreter, Interpreter::Sql);
@@ -1492,7 +1845,7 @@ echo "creating in $PGCONTAINER"
         for line in [
             "\\set PGPASS 'pg-s3cret'\n",
             "\\set DB_OWNER 'core_user'\n",
-            "\\set IKIT_WORKLOAD 'wl-acme-dev-001'\n",
+            "\\set IKIT_WORKLOAD 'dev-wl-acme-00001'\n",
             "--single-transaction -U \"${POSTGRES_USER:-postgres}\" -d 'app' -f 'scripts/grants.vars.sql' -f 'scripts/grants.sql'",
         ] {
             assert!(stdin.contains(line), "{line} missing from:\n{stdin}");
@@ -1568,7 +1921,11 @@ echo "creating in $PGCONTAINER"
         app.target_attach("laptop", Connection::Local)
             .await
             .unwrap();
-        let wl = app.workload_create("dev", "laptop").await.unwrap().name;
+        let wl = app
+            .workload_create("dev", "laptop", None)
+            .await
+            .unwrap()
+            .name;
         app.services_add(
             &wl,
             vec![svc(

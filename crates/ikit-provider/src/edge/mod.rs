@@ -26,9 +26,10 @@ use ikit_core::{EdgeConfig, EdgeKind, Redirect, Route, RouteBackend, TlsMode};
 use serde::Serialize;
 
 pub use host::{
-    HostProbe, InstalledServer, PkgFamily, adopt_script, firewall_script, install_script,
-    parse_probe, probe_script, prune_static_script, reload_script, remove_site_script,
-    uninstall_script, upgrade_script, upload_static_script, write_host_script, write_site_script,
+    HostProbe, InstalledServer, PkgFamily, ProxyConfig, ProxyRoute, adopt_script, firewall_script,
+    install_script, parse_probe, probe_script, prune_static_script, reload_script,
+    remove_site_script, uninstall_script, upgrade_script, upload_static_script, write_host_script,
+    write_site_script,
 };
 
 pub const EDGE_DIR: &str = "/etc/ikit/edge";
@@ -38,6 +39,8 @@ pub const HOST_FILE: &str = "/etc/ikit/edge/host.json";
 pub const WWW_DIR: &str = "/var/lib/ikit/edge/www";
 /// An empty site file, so the include glob always matches something.
 pub const PLACEHOLDER_SITE: &str = "000-ikit.conf";
+/// Caddy's main config, as its packages install it.
+pub const CADDY_MAIN_CONFIG: &str = "/etc/caddy/Caddyfile";
 
 /// Per-server facts: package, binary, service and config paths.
 pub(crate) struct Server {
@@ -53,7 +56,7 @@ pub(crate) fn server(kind: EdgeKind) -> Server {
             package: "caddy",
             binary: "caddy",
             service: "caddy",
-            main_config: "/etc/caddy/Caddyfile",
+            main_config: CADDY_MAIN_CONFIG,
         },
         EdgeKind::Ferron => Server {
             package: "ferron3",

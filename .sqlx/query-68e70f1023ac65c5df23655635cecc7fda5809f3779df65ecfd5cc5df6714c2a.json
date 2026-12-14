@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM target_roles WHERE target_id = ? AND role = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "68e70f1023ac65c5df23655635cecc7fda5809f3779df65ecfd5cc5df6714c2a"
+}

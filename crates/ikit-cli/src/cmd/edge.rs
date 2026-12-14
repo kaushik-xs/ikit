@@ -258,6 +258,13 @@ async fn pick_kind(ctx: &Ctx, app: &App, target: &str) -> anyhow::Result<EdgeKin
     if let [one] = installed.as_slice() {
         if ctx.output == Output::Table {
             println!("{one} is already installed on {target}; adopting it.");
+            let kept = probe.hand_written_hosts();
+            if !kept.is_empty() {
+                println!(
+                    "Its own sites stay as they are, and ikit won't route their domains: {}",
+                    kept.into_iter().collect::<Vec<_>>().join(", ")
+                );
+            }
         }
         return Ok(*one);
     }
@@ -321,6 +328,9 @@ fn print_status(s: &EdgeStatus) {
     }
     if !s.listeners.is_empty() {
         t.add_row(vec!["listening".to_owned(), s.listeners.join("\n")]);
+    }
+    if !s.hand_written.is_empty() {
+        t.add_row(vec!["not ikit's".to_owned(), s.hand_written.join("\n")]);
     }
     println!("{t}");
     if let Some(p) = &s.problem {

@@ -5,12 +5,35 @@ use crate::ports::{PortDefaults, PortRange};
 use crate::registry::Category;
 use crate::workload::is_env;
 
+/// A `#rrggbb` hex color.
+pub fn is_color(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+/// An `https://` URL without spaces, quotes or angle brackets, safe to put in a page.
+pub fn is_logo_url(u: &str) -> bool {
+    u.starts_with("https://")
+        && u.len() > "https://".len()
+        && u.len() <= 2048
+        && !u
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "\"'<>`".contains(c))
+}
+
 /// Contents of an org's `config.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    /// Workload names are `{prefix}-{env}-{nnn}`. Homes created before orgs existed keep `wl`.
+    /// The org's color, `#rrggbb`: the console's accent while it shows this org, so orgs
+    /// are told apart at a glance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// The org's logo, an `https://` image URL, shown by the console next to its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
+    /// Workload names are `{env}-{prefix}-{nnnnn}` by default. Homes created before orgs existed
+    /// keep `wl`.
     #[serde(default = "legacy_prefix")]
     pub prefix: String,
     /// Environments a workload can be created in.
@@ -24,6 +47,12 @@ pub struct Config {
     /// Host ports ikit hands out to services, and ports it never uses.
     #[serde(default, skip_serializing_if = "PortDefaults::is_default")]
     pub ports: PortDefaults,
+    /// Each env's hardening profile (user, read-only root, capabilities, limits).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::hardening::HardeningDefaults::is_default"
+    )]
+    pub hardening: crate::hardening::HardeningDefaults,
 }
 
 /// The `edge:` section of `config.yaml`.
@@ -100,11 +129,14 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             display_name: None,
+            color: None,
+            logo: None,
             prefix: legacy_prefix(),
             envs: DEFAULT_ENVS.map(String::from).to_vec(),
             require_digest_envs: default_digest_envs(),
             edge: EdgeDefaults::default(),
             ports: PortDefaults::default(),
+            hardening: Default::default(),
         }
     }
 }
@@ -119,6 +151,18 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(c) = &self.color
+            && !is_color(c)
+        {
+            return Err(format!(
+                "invalid color `{c}`: use a hex color such as #0d8af0"
+            ));
+        }
+        if let Some(l) = &self.logo
+            && !is_logo_url(l)
+        {
+            return Err(format!("invalid logo `{l}`: use an https:// image address"));
+        }
         if !crate::is_slug(&self.prefix) || self.prefix.len() > 32 {
             return Err(format!(
                 "invalid prefix `{}`: use up to 32 characters of {}",

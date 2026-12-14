@@ -5,7 +5,7 @@ use ikit_state::StateStore;
 use serde::Serialize;
 
 use crate::context::Context;
-use crate::orgs::{open_and_seed, org_config, write_org_config};
+use crate::orgs::{open_org, org_config, write_org_config};
 use crate::{AppError, Paths, Result, SecretStore};
 
 /// The org created from a home that predates orgs.
@@ -36,12 +36,10 @@ pub struct OrgInit {
     pub name: String,
     pub migrations_applied: Vec<i64>,
     pub backup: Option<PathBuf>,
-    /// Built-in registry services added by this run (`name@version`).
-    pub seeded: Vec<String>,
 }
 
-/// Creates the ikit home, moves a pre-org home into the `default` org, then migrates and
-/// seeds every org. Safe to re-run.
+/// Creates the ikit home, moves a pre-org home into the `default` org, then migrates
+/// every org. Safe to re-run.
 pub async fn init(paths: &Paths, secrets: &dyn SecretStore) -> Result<InitReport> {
     fs::create_dir_all(paths.orgs_dir())?;
     let migrated_legacy = if paths.legacy_state_db().exists() {
@@ -67,12 +65,11 @@ pub async fn init(paths: &Paths, secrets: &dyn SecretStore) -> Result<InitReport
     for org in crate::org_list(paths).await? {
         // Surface a broken config now rather than on the first command that needs it.
         org_config(paths, &org.name)?;
-        let (_, report, seeded) = open_and_seed(paths, &org.name).await?;
+        let (_, report) = open_org(paths, &org.name).await?;
         orgs.push(OrgInit {
             name: org.name,
             migrations_applied: report.applied,
             backup: report.backup,
-            seeded,
         });
     }
     Ok(InitReport {
@@ -134,7 +131,7 @@ async fn migrate_legacy(paths: &Paths) -> Result<LegacyMigration> {
 /// Renames keychain entries from their pre-org names into the `default` org's namespace.
 /// Idempotent: entries already renamed are skipped. Returns how many were renamed.
 async fn rename_legacy_secrets(paths: &Paths, secrets: &dyn SecretStore) -> Result<usize> {
-    let (store, _, _) = open_and_seed(paths, LEGACY_ORG).await?;
+    let (store, _) = open_org(paths, LEGACY_ORG).await?;
     let mut keys = Vec::new();
     for p in store
         .profiles()
@@ -199,7 +196,7 @@ mod tests {
 
         let second = init(&paths, &secrets).await.unwrap();
         assert_eq!(second.orgs.len(), 1);
-        assert!(second.orgs[0].migrations_applied.is_empty() && second.orgs[0].seeded.is_empty());
+        assert!(second.orgs[0].migrations_applied.is_empty());
     }
 
     #[tokio::test]
@@ -257,7 +254,7 @@ mod tests {
                 .unwrap();
             let wl = store
                 .workloads()
-                .create("wl", "dev", target.id)
+                .create("dev", target.id, &|n| format!("wl-dev-{n:03}"))
                 .await
                 .unwrap();
             let pg = store.registry().get("postgres").await.unwrap().unwrap();
@@ -344,8 +341,11 @@ mod tests {
             Some("wl-dev-001")
         );
         assert_eq!(
-            app.workload_create("dev", "laptop").await.unwrap().name,
-            "wl-dev-002"
+            app.workload_create("dev", "laptop", None)
+                .await
+                .unwrap()
+                .name,
+            "dev-wl-00002"
         );
 
         // Re-running finds nothing left to migrate.

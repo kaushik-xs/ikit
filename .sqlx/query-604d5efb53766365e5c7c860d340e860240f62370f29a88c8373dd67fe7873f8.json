@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE services SET hardening_json = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "604d5efb53766365e5c7c860d340e860240f62370f29a88c8373dd67fe7873f8"
+}

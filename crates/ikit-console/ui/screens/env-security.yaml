@@ -1,0 +1,87 @@
+# One env's hardening defaults (`/environments/security?org&env`): its profile, what each
+# control is here and in the org's other envs, and the services that set their own.
+# Data: org, env, profile, locked, envs [{ env, profile }], envNames, rows [{ id, label, here,
+#       <env>: value }], own [{ id, workload, service, fields }], profileOptions, crumbs.
+version: 1
+state:
+  pick: "{{ profile }}"
+  resp: null
+root:
+  type: stack
+  props: { gap: 16 }
+  children:
+    - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
+    - type: ui-card
+      props: { title: "Security defaults of {{ env }}", description: "Every service in {{ env }} starts from this profile; a service's own settings win, field by field. Changes apply to each workload on its next deploy." }
+      children:
+        - type: stack
+          props: { gap: 14 }
+          children:
+            - type: if
+              props: { when: "{{ resp && resp.error }}" }
+              children: [ { type: ui-alert, props: { variant: destructive, title: Not saved, description: "{{ resp.error }}" } } ]
+            - type: ui-field
+              props: { label: Profile }
+              children: [ { type: ui-radio-group, props: { bind: pick, options: "{{ profileOptions }}" } } ]
+            - type: if
+              props: { when: "{{ locked }}" }
+              children: [ { type: ui-text, props: { variant: muted, text: "{{ env }} is locked to Restricted (hardening.locked in config.yaml)." } } ]
+            - type: ui-alert
+              props: { variant: warning, title: Check images before turning it on, description: "A read-only root or dropped capabilities stop images that write outside their volumes and /tmp, or bind ports below 1024. Review each workload's Plan, and give such services their own settings (their Security page) before deploying." }
+            - type: element
+              style: { display: flex, justify-content: flex-end }
+              children:
+                - type: ui-button
+                  props: { label: "Use {{ pick }} in {{ env }}", disabled: "{{ pick == profile }}" }
+                  on:
+                    click:
+                      - { action: submit, endpoint: /api/hardening, body: { org: "{{ org }}", op: profile, env: "{{ env }}", profile: "{{ pick }}" }, into: resp }
+                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    - type: ui-card
+      props: { title: Controls by environment, description: "What each profile sets, here and in the org's other environments. Ports on every interface are refused where ports.refuse_all_interfaces lists the env (prod by default)." }
+      children:
+        - type: element
+          style: { overflow-x: auto }
+          children:
+            - type: element
+              props: { tag: table }
+              attrs: { class: k-cmp }
+              children:
+                - type: element
+                  props: { tag: thead }
+                  children:
+                    - type: element
+                      props: { tag: tr }
+                      children:
+                        - { type: element, props: { tag: th }, children: [ { type: text, props: { value: Control } } ] }
+                        - { type: element, props: { tag: th }, children: [ { type: text, props: { value: "{{ env }} (this)" } } ] }
+                        - type: list
+                          props: { items: "{{ envs }}", as: e }
+                          children: [ { type: element, props: { tag: th }, children: [ { type: text, props: { value: "{{ e.env }} · {{ e.profile }}" } } ] } ]
+                - type: element
+                  props: { tag: tbody }
+                  children:
+                    - type: list
+                      props: { items: "{{ rows }}", as: r }
+                      children:
+                        - type: element
+                          props: { tag: tr }
+                          children:
+                            - { type: element, props: { tag: td }, children: [ { type: text, props: { value: "{{ r.label }}" } } ] }
+                            - { type: element, props: { tag: td }, style: { font-family: var(--k-mono), font-weight: 600 }, children: [ { type: text, props: { value: "{{ r.here }}" } } ] }
+                            - type: list
+                              props: { items: "{{ envNames }}", as: n }
+                              children: [ { type: element, props: { tag: td }, style: { font-family: var(--k-mono) }, children: [ { type: text, props: { value: "{{ r[n] }}" } } ] } ]
+    - type: ui-card
+      props: { title: Set on a service, description: "Services in {{ env }} that set their own values over the profile." }
+      children:
+        - type: ui-data-table
+          props: { rows: "{{ own }}", rowKey: id, pageSize: 0, pageSizes: [], columnsMenu: false, title: Service settings, emptyText: "None: every service takes the profile as it is." }
+          children:
+            - { type: ui-data-table-column, props: { field: workload, label: Workload } }
+            - type: ui-data-table-column
+              props: { field: service, label: Service }
+              children: [ { type: element, props: { tag: a }, attrs: { href: "/services/security?org={{ org }}&wl={{ row.workload }}&svc={{ row.service }}" }, children: [ { type: text, props: { value: "{{ row.service }}" } } ] } ]
+            - type: ui-data-table-column
+              props: { field: fields, label: Sets }
+              children: [ { type: text, props: { value: "{{ row.fields }}" }, style: { font-family: var(--k-mono), font-size: 12 } } ]

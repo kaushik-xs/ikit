@@ -1,0 +1,88 @@
+# Delete several registry services at once, picked on the Services page. Only services no
+# workload uses can go: the ones still in use are listed with what uses them and left out
+# (and while any are picked, nothing can be confirmed). The delete runs as one job.
+# Data: org, heading, what, deletable [name], blocked [{ name, text, href }], notes [text],
+# confirmWord (`delete N`), back.
+version: 1
+state:
+  confirm: ''
+root:
+  type: element
+  style: { max-width: 720, width: 100%, margin: "12px auto 0" }
+  children:
+    - type: ui-card
+      children:
+        - type: stack
+          props: { gap: 16 }
+          children:
+            - type: element
+              style: { display: flex, gap: 16, align-items: center }
+              children:
+                - { type: ui-illustration, props: { name: deleted, size: 120 } }
+                - type: stack
+                  props: { gap: 4 }
+                  children:
+                    - { type: text, props: { value: "{{ heading }}", tag: h1 }, style: { font-size: 22, margin: 0 } }
+                    - type: if
+                      props: { when: "{{ deletable.length > 0 }}" }
+                      children: [ { type: text, props: { value: "{{ what }}" }, attrs: { class: mut } } ]
+            - type: list
+              props: { items: "{{ notes }}", as: n }
+              style: { display: contents }
+              children:
+                - { type: ui-alert, props: { variant: default, description: "{{ n }}" } }
+            - type: if
+              props: { when: "{{ blocked.length > 0 }}" }
+              children:
+                - type: ui-alert
+                  props: { variant: destructive, title: "Some can't be deleted: workloads use them", description: "Only services no workload uses can be deleted. Go back and unpick these, or remove them from their workloads first:" }
+                - type: element
+                  attrs: { class: k-list }
+                  children:
+                    - type: list
+                      props: { items: "{{ blocked }}", as: b }
+                      style: { display: contents }
+                      children:
+                        - type: element
+                          attrs: { class: k-row }
+                          children:
+                            - { type: text, props: { value: "{{ b.text }}" }, attrs: { class: t } }
+                            - { type: ui-button, props: { label: Open, href: "{{ b.href }}", size: sm, variant: outline }, style: { margin-left: auto } }
+                - type: element
+                  style: { display: flex, gap: 10, justify-content: flex-end }
+                  children:
+                    - { type: ui-button, props: { label: Back, variant: outline, href: "{{ back }}" } }
+                    - type: if
+                      props: { when: "{{ deletable.length > 0 }}" }
+                      children:
+                        - { type: ui-button, props: { label: "Delete only the {{ deletable.length }} unused", variant: outline, href: "/delete/services?org={{ org }}&names={{ join(deletable, ',') }}" } }
+            - type: if
+              props: { when: "{{ blocked.length == 0 && deletable.length == 0 }}" }
+              children:
+                - { type: ui-button, props: { label: Back, variant: outline, href: "{{ back }}" } }
+            - type: if
+              props: { when: "{{ blocked.length == 0 && deletable.length > 0 }}" }
+              children:
+                - type: element
+                  attrs: { class: k-list }
+                  children:
+                    - type: list
+                      props: { items: "{{ deletable }}", as: d }
+                      style: { display: contents }
+                      children:
+                        - type: element
+                          attrs: { class: k-row }
+                          children: [ { type: text, props: { value: "{{ d }}" }, attrs: { class: t } } ]
+                - type: ui-field
+                  props: { label: "Type {{ confirmWord }} to confirm", description: "This can't be undone." }
+                  children: [ { type: ui-input, props: { bind: confirm, placeholder: "{{ confirmWord }}" } } ]
+                - type: element
+                  style: { display: flex, gap: 10, justify-content: flex-end }
+                  children:
+                    - { type: ui-button, props: { label: Cancel, variant: outline, href: "{{ back }}" } }
+                    - type: ui-button
+                      props: { label: "{{ heading }}", variant: destructive, disabled: "{{ confirm != confirmWord || readOnly }}" }
+                      on:
+                        click:
+                          - { action: submit, endpoint: /api/delete/services, body: { org: "{{ org }}", names: "{{ deletable }}", confirm: "{{ confirm }}" }, into: resp }
+                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

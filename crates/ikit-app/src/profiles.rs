@@ -47,7 +47,7 @@ impl App {
                 .set(&self.profile_secret_key(kind, &name), &json)
             {
                 if let Err(undo) = self.store.profiles().delete(kind, &name).await {
-                    tracing::error!(%undo, "failed to remove profile after keychain error");
+                    tracing::error!(%undo, "failed to remove profile after a secrets error");
                 }
                 return Err(e.into());
             }
@@ -70,9 +70,8 @@ impl App {
         if !existing.secret_keys.is_empty()
             && let Some(json) = self.secrets.get(&key)?
         {
-            let secrets: BTreeMap<String, String> = serde_json::from_str(&json).map_err(|e| {
-                AppError::Invalid(format!("keychain entry {key} is not valid JSON: {e}"))
-            })?;
+            let secrets: BTreeMap<String, String> = serde_json::from_str(&json)
+                .map_err(|e| AppError::Invalid(format!("secret {key} is not valid JSON: {e}")))?;
             values.extend(secrets);
         }
         for k in unset {
@@ -120,12 +119,11 @@ impl App {
             let key = self.profile_secret_key(kind, name);
             let json = self.secrets.get(&key)?.ok_or_else(|| {
                 AppError::Invalid(format!(
-                    "keychain entry {key} is missing; set it again with `ikit profile set`"
+                    "secret {key} is missing; set it again with `ikit profile set`"
                 ))
             })?;
-            let secrets: BTreeMap<String, String> = serde_json::from_str(&json).map_err(|e| {
-                AppError::Invalid(format!("keychain entry {key} is not valid JSON: {e}"))
-            })?;
+            let secrets: BTreeMap<String, String> = serde_json::from_str(&json)
+                .map_err(|e| AppError::Invalid(format!("secret {key} is not valid JSON: {e}")))?;
             values.extend(secrets);
         }
         Ok(values)

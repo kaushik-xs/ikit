@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE registry_services\n         SET display_name = ?, description = ?, category = ?, tags_json = ?, owner = ?, homepage = ?, icon = ?, updated_at = ?\n         WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "6fc3619b4f15706390a0f742c4af8e608cd9cf1388c2972244881f1f6f9b1a10"
+}

@@ -1,0 +1,321 @@
+{
+  "org": "acme",
+  "target": "vm1",
+  "error": null,
+  "problem": null,
+  "os": "Ubuntu 26.04.1 LTS",
+  "loginUser": "ubuntu",
+  "root": true,
+  "rows": [
+    {
+      "name": "network-utils",
+      "description": "net-tools (ifconfig, netstat), dnsutils (dig), traceroute, tcpdump",
+      "state": "Installed",
+      "picked": "Picked",
+      "removable": false,
+      "last": "install ok 2 days ago",
+      "lastBad": false
+    },
+    {
+      "name": "utilities",
+      "description": "htop, vim, nano, git, curl, wget, unzip, tree, make",
+      "state": "Installed",
+      "picked": "Picked",
+      "removable": false,
+      "last": "install ok 2 days ago",
+      "lastBad": false
+    },
+    {
+      "name": "awscli",
+      "description": "AWS CLI v2 in /usr/local/bin/aws",
+      "state": "Missing",
+      "picked": "",
+      "removable": true,
+      "last": "never",
+      "lastBad": false
+    },
+    {
+      "name": "rclone",
+      "description": "rclone, for copying to and from buckets",
+      "state": "Missing",
+      "picked": "",
+      "removable": true,
+      "last": "never",
+      "lastBad": false
+    },
+    {
+      "name": "ghcli",
+      "description": "GitHub CLI (gh) from GitHub's apt repository",
+      "state": "Missing",
+      "picked": "",
+      "removable": true,
+      "last": "never",
+      "lastBad": false
+    },
+    {
+      "name": "fonts",
+      "description": "Microsoft core fonts, Noto (CJK, emoji) and DejaVu, for rendering documents",
+      "state": "Missing",
+      "picked": "",
+      "removable": false,
+      "last": "never",
+      "lastBad": false
+    },
+    {
+      "name": "docker",
+      "description": "Docker Engine and the compose plugin from Docker's apt repository, with capped container logs; the SSH user joins the docker group",
+      "state": "Installed",
+      "picked": "Picked",
+      "removable": false,
+      "last": "install ok 2 days ago",
+      "lastBad": false
+    },
+    {
+      "name": "overlay",
+      "description": "The private network the host joins, picked per target: ZeroTier One (`ikit net zt join` joins it) or Tailscale (`sudo tailscale up` on the host)",
+      "state": "Installed",
+      "picked": "Picked",
+      "removable": false,
+      "last": "install ok 2 days ago",
+      "lastBad": false
+    },
+    {
+      "name": "caddy",
+      "description": "Caddy as the reverse proxy for this org's routes, through `ikit target edge install` (the same steps as the playbook's caddy role, plus what routes need)",
+      "state": "Installed",
+      "picked": "Picked",
+      "removable": true,
+      "last": "install ok 2 days ago",
+      "lastBad": false
+    },
+    {
+      "name": "fail2ban",
+      "description": "fail2ban with sshd and recidive jails, plus Caddy jails when Caddy writes access logs",
+      "state": "Missing",
+      "picked": "Picked",
+      "removable": true,
+      "last": "install failed 2 days ago",
+      "lastBad": true
+    },
+    {
+      "name": "webhook",
+      "description": "webhook, for hosts that deploy themselves on an HTTP call",
+      "state": "Missing",
+      "picked": "",
+      "removable": true,
+      "last": "never",
+      "lastBad": false
+    },
+    {
+      "name": "shell",
+      "description": "Shell aliases (dc, dcu, dcl, gp, ll, ...) for the SSH user",
+      "state": "Installed",
+      "picked": "Picked",
+      "removable": true,
+      "last": "install ok 2 days ago",
+      "lastBad": false
+    },
+    {
+      "name": "ufw",
+      "description": "Firewall: deny incoming except SSH (on the port ikit uses), 80 and 443",
+      "state": "Missing",
+      "picked": "",
+      "removable": true,
+      "last": "never",
+      "lastBad": false
+    }
+  ],
+  "selected": [
+    "network-utils",
+    "utilities",
+    "docker",
+    "fail2ban",
+    "shell",
+    "overlay"
+  ],
+  "values": [
+    {
+      "key": "docker.LOG_MAX_SIZE",
+      "role": "docker",
+      "label": "docker · LOG_MAX_SIZE",
+      "description": "Largest log file per container",
+      "default": "50m",
+      "value": "100m",
+      "choice": false,
+      "options": [
+        {
+          "value": "",
+          "label": "Choose…"
+        }
+      ]
+    },
+    {
+      "key": "docker.LOG_MAX_FILE",
+      "role": "docker",
+      "label": "docker · LOG_MAX_FILE",
+      "description": "Log files kept per container",
+      "default": "5",
+      "value": "",
+      "choice": false,
+      "options": [
+        {
+          "value": "",
+          "label": "Choose…"
+        }
+      ]
+    },
+    {
+      "key": "docker.NIGHTLY_PRUNE",
+      "role": "docker",
+      "label": "docker · NIGHTLY_PRUNE",
+      "description": "yes: run `docker system prune -af` every night at 23:00 (removes stopped containers and unused images)",
+      "default": "no",
+      "value": "",
+      "choice": false,
+      "options": [
+        {
+          "value": "",
+          "label": "Choose…"
+        }
+      ]
+    },
+    {
+      "key": "overlay.NETWORK",
+      "role": "overlay",
+      "label": "overlay · NETWORK",
+      "description": "zerotier or tailscale",
+      "default": "",
+      "value": "tailscale",
+      "choice": true,
+      "options": [
+        {
+          "value": "",
+          "label": "Choose…"
+        },
+        {
+          "value": "zerotier",
+          "label": "zerotier"
+        },
+        {
+          "value": "tailscale",
+          "label": "tailscale"
+        }
+      ]
+    },
+    {
+      "key": "fail2ban.IGNORE_IP",
+      "role": "fail2ban",
+      "label": "fail2ban · IGNORE_IP",
+      "description": "Addresses never banned, space-separated (e.g. your office or VPN)",
+      "default": "",
+      "value": "10.0.0.0/8",
+      "choice": false,
+      "options": [
+        {
+          "value": "",
+          "label": "Choose…"
+        }
+      ]
+    },
+    {
+      "key": "fail2ban.CADDY_JAILS",
+      "role": "fail2ban",
+      "label": "fail2ban · CADDY_JAILS",
+      "description": "auto (on when /var/log/caddy/*.access.log exists), yes or no",
+      "default": "auto",
+      "value": "",
+      "choice": false,
+      "options": [
+        {
+          "value": "",
+          "label": "Choose…"
+        }
+      ]
+    },
+    {
+      "key": "webhook.WEBHOOK_VERSION",
+      "role": "webhook",
+      "label": "webhook · WEBHOOK_VERSION",
+      "description": "apt version to install and hold (blank: the newest)",
+      "default": "",
+      "value": "",
+      "choice": false,
+      "options": [
+        {
+          "value": "",
+          "label": "Choose…"
+        }
+      ]
+    },
+    {
+      "key": "ufw.EXTRA_PORTS",
+      "role": "ufw",
+      "label": "ufw · EXTRA_PORTS",
+      "description": "More to allow, e.g. `8080/tcp 51820/udp`",
+      "default": "",
+      "value": "",
+      "choice": false,
+      "options": [
+        {
+          "value": "",
+          "label": "Choose…"
+        }
+      ]
+    }
+  ],
+  "valueCount": 8,
+  "history": [
+    {
+      "id": 3,
+      "role": "fail2ban",
+      "action": "install",
+      "result": "Failed",
+      "by": "console:ops",
+      "when": "2 days ago",
+      "error": "install fail2ban on `vm1` failed: Job for fail2ban.service failed",
+      "output": "Job for fail2ban.service failed because the control process exited with error code."
+    },
+    {
+      "id": 2,
+      "role": "docker",
+      "action": "install",
+      "result": "Ok",
+      "by": "console:ops",
+      "when": "2 days ago",
+      "error": "",
+      "output": "docker 29.1.0\nDocker Compose version v2.40.0"
+    },
+    {
+      "id": 1,
+      "role": "utilities",
+      "action": "install",
+      "result": "Ok",
+      "by": "console:ops",
+      "when": "2 days ago",
+      "error": "",
+      "output": "installed: htop, vim, nano, git, curl, wget, unzip, tree, make"
+    }
+  ],
+  "crumbs": [
+    {
+      "label": "Targets",
+      "href": "/targets?org=acme"
+    },
+    {
+      "label": "vm1"
+    },
+    {
+      "label": "Host roles"
+    }
+  ],
+  "init0": "100m",
+  "init1": "",
+  "init2": "",
+  "init3": "tailscale",
+  "init4": "10.0.0.0/8",
+  "init5": "",
+  "init6": "",
+  "init7": "",
+  "init8": "",
+  "init9": ""
+}

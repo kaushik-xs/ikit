@@ -53,10 +53,18 @@ impl SqlEngine {
     /// The engine for a registry service name, if it is a known database image.
     pub fn detect(registry_service: &str) -> Option<Self> {
         match registry_service {
-            "postgres" | "postgresql" | "timescaledb" | "postgis" => Some(Self::Postgres),
+            "postgres" | "postgresql" | "timescaledb" | "postgis" | "pgvector" => {
+                Some(Self::Postgres)
+            }
             "mysql" | "mariadb" => Some(Self::Mysql),
             _ => None,
         }
+    }
+
+    /// The engine of an image by its repository's last part (`postgis/postgis:17-3.5`).
+    pub fn detect_image(image: &str) -> Option<Self> {
+        let repo = image.split(['@', ':']).next().unwrap_or("");
+        Self::detect(repo.rsplit('/').next().unwrap_or(repo))
     }
 }
 
@@ -158,6 +166,10 @@ pub struct ScriptAction {
     /// Per-hook param overrides: `NAME -> value`, or `NAME -> @source` to resolve one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
+    /// The service it runs in, over the script's `runs_on: service:<name>`, whose
+    /// `service.<name>.…` params follow: ikit's `service-dbs` hook once per postgres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,12 +217,17 @@ impl HookAction {
             },
             Self::Http(a) => format!("http {} {}", a.method, a.url_display),
             Self::Mcp(a) => format!("mcp {} via `{}`", a.tool, a.command.join(" ")),
-            Self::Script(a) if a.params.is_empty() => format!("script {}", a.script),
-            Self::Script(a) => format!(
-                "script {} ({})",
-                a.script,
-                a.params.keys().cloned().collect::<Vec<_>>().join(", ")
-            ),
+            Self::Script(a) => {
+                let mut d = format!("script {}", a.script);
+                if let Some(on) = &a.on {
+                    d.push_str(&format!(" in {on}"));
+                }
+                if !a.params.is_empty() {
+                    let names: Vec<_> = a.params.keys().cloned().collect();
+                    d.push_str(&format!(" ({})", names.join(", ")));
+                }
+                d
+            }
         }
     }
 }
@@ -226,6 +243,10 @@ pub struct Hook {
     pub action: HookAction,
     /// Hooks run in ascending order.
     pub ord: i64,
+    /// The script that attached it (its header's `attach:`), when ikit added it rather
+    /// than a person. ikit also takes it off when the workload stops needing it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -326,6 +347,27 @@ pub fn classify(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn postgres_images_are_known_by_their_repository() {
+        for image in [
+            "postgres:17",
+            "postgis/postgis:17-3.5",
+            "pgvector/pgvector:pg17",
+            "timescale/timescaledb:latest-pg17",
+            "docker.io/library/postgres@sha256:abc",
+        ] {
+            assert_eq!(
+                SqlEngine::detect_image(image),
+                Some(SqlEngine::Postgres),
+                "{image}"
+            );
+        }
+        assert_eq!(
+            SqlEngine::detect_image("ghcr.io/acme/postgres-proxy:1"),
+            None
+        );
+    }
     use super::*;
 
     fn s(name: &str, sum: &str) -> (String, String) {

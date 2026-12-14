@@ -1,0 +1,59 @@
+# Environments: each org's stages (dev, qa, prod…), how many workloads run in each and where
+# their secrets are kept. A row opens Workloads filtered to it.
+# Data: environments [{ key, org, env, workloads, applied, failed, secrets, href }], org,
+# orgOptions.
+version: 1
+root:
+  type: stack
+  props: { gap: 20 }
+  children:
+    - type: element
+      style: { display: flex, align-items: flex-end, gap: 12, flex-wrap: wrap }
+      children:
+        - { type: include, props: { name: head-text, with: { title: Environments, text: "The stages each org has, like dev, qa and prod. A workload runs in one of them; an environment can keep its secrets in a file of its own." } } }
+        - type: element
+          style: { margin-left: auto }
+          children:
+            - { type: ui-button, props: { label: Promote, variant: outline, href: "{{ '/environments/promote?org=' + org }}" } }
+            - { type: ui-button, props: { label: New environment, icon: add, href: "{{ '/environments/new?org=' + org }}" } }
+    - type: ui-card
+      children:
+        - type: if
+          props: { when: "{{ !environments || environments.length == 0 }}" }
+          children:
+            - type: ui-empty
+              props: { illustration: no-data, title: No environments yet, description: "Create an org first: it starts with dev, qa, stg and prod." }
+              children:
+                - { type: ui-button, props: { label: Create an org, href: /orgs/new } }
+        - type: if
+          props: { when: "{{ environments.length > 0 }}" }
+          children:
+            - type: ui-data-table
+              props: { rows: "{{ environments }}", rowKey: key, search: "Filter by environment or org", pageSize: 50, title: Environments, emptyText: "No environments." }
+              children:
+                - type: ui-data-table-column
+                  props: { field: env, label: Environment }
+                  children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.href }}" }, style: { font-weight: 500, color: $color.primary }, children: [ { type: text, props: { value: "{{ row.env }}" } } ] } ]
+                - { type: ui-data-table-column, props: { field: org, label: Org, filter: select } }
+                - { type: ui-data-table-column, props: { field: workloads, label: Workloads, align: right } }
+                - { type: ui-data-table-column, props: { field: applied, label: Deployed, align: right } }
+                - type: ui-data-table-column
+                  props: { field: failed, label: Failed, align: right }
+                  children:
+                    - type: text
+                      props: { value: "{{ row.failed }}" }
+                      style: { color: "{{ row.failed > 0 ? 'var(--color-danger)' : 'inherit' }}", font-weight: "{{ row.failed > 0 ? 600 : 400 }}" }
+                - { type: ui-data-table-column, props: { field: secrets, label: Secrets, filter: select } }
+                - type: ui-data-table-column
+                  props: { field: security, label: Security, filter: select }
+                  children: [ { type: element, props: { tag: a }, attrs: { href: "{{ row.securityHref }}", title: Security defaults }, children: [ { type: ui-badge, props: { text: "{{ row.security }}", variant: "{{ row.securityTone }}" } } ] } ]
+                - type: ui-data-table-column
+                  props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
+                  children:
+                    - type: ui-dropdown-menu
+                      props: { trigger: "⋯", triggerVariant: ghost, triggerSize: sm, align: end }
+                      children:
+                        - { type: ui-menu-item, props: { label: Show its workloads, href: "{{ row.href }}" } }
+                        - { type: ui-menu-item, props: { label: Create a workload in it, href: "{{ '/workloads/new?org=' + row.org }}" } }
+                        - { type: ui-menu-item, props: { label: Secrets, href: "{{ '/orgs/secrets?name=' + row.org }}" } }
+                        - { type: ui-menu-item, props: { label: Security defaults…, href: "{{ row.securityHref }}" } }

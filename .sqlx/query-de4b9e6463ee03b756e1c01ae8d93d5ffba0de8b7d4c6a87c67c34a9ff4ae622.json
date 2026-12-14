@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id AS \"id!\", c.batch, w.name AS \"workload?\", c.service, r.name AS registry,\n                  c.version, c.name, c.change, c.secret AS \"secret: bool\", c.old_value,\n                  c.new_value, c.detail, c.actor, c.at AS \"at: DateTime<Utc>\"\n           FROM env_changes c\n           JOIN registry_services r ON r.id = c.registry_service_id\n           LEFT JOIN workloads w ON w.id = c.workload_id\n           WHERE (? IS NULL OR w.name = ?)\n             AND (? IS NULL OR c.service = ?)\n             AND (? IS NULL OR r.name = ?)\n             AND (? = 0 OR c.workload_id IS NULL)\n             AND (? IS NULL OR c.name = ?)\n             AND c.id >= ?\n           ORDER BY c.id DESC\n           LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "batch",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "workload?",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "service",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "registry",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "version",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "name",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "change",
+        "ordinal": 7,
+        "type_info": "Text"
+      },
+      {
+        "name": "secret: bool",
+        "ordinal": 8,
+        "type_info": "Integer"
+      },
+      {
+        "name": "old_value",
+        "ordinal": 9,
+        "type_info": "Text"
+      },
+      {
+        "name": "new_value",
+        "ordinal": 10,
+        "type_info": "Text"
+      },
+      {
+        "name": "detail",
+        "ordinal": 11,
+        "type_info": "Text"
+      },
+      {
+        "name": "actor",
+        "ordinal": 12,
+        "type_info": "Text"
+      },
+      {
+        "name": "at: DateTime<Utc>",
+        "ordinal": 13,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "de4b9e6463ee03b756e1c01ae8d93d5ffba0de8b7d4c6a87c67c34a9ff4ae622"
+}

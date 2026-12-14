@@ -3,7 +3,7 @@
 The script store is an org-level library of shell, Python or SQL scripts that ikit runs against
 any workload. A script declares the env vars it reads and where each value comes from. ikit
 resolves those values from its own state at run time: targets, workloads, service instances,
-published ports and keychain secrets. Scripts therefore carry no hostnames, container names,
+published ports and the org's secrets. Scripts therefore carry no hostnames, container names,
 passwords or CSV files of their own.
 
 Typical uses:
@@ -36,8 +36,14 @@ syncs with the org's remote, so teammates get the same scripts. The checksum is 
 the file. Adding the file again reports `added`, `updated` or `unchanged`. `ikit script export`
 prints the file back byte for byte.
 
-The `0016` migration changes the state schema. Everyone sharing an org needs an ikit with this
-feature before anyone pushes state that contains it.
+Every body a script is added with is kept as a version (`script_versions`, from the `0021`
+migration; existing scripts start with their current body), with who added it.
+`ikit script versions <name>` lists them, `ikit script export <name> --version <id>` prints one,
+and adding that file again makes it current, as a new version. The console's script editor
+compares any version with the editor and loads one back.
+
+The `0016` and `0021` migrations change the state schema. Everyone sharing an org needs an ikit
+with these features before anyone pushes state that contains them.
 
 ### What happens on a run
 
@@ -150,7 +156,7 @@ params:
 | `service.<svc>.host` | `<svc>`, its DNS name inside the workload's networks; `<workload>-<svc>` for a service of a linked workload. |
 | `service.<svc>.internal_url` | `http://<host>:<first registry port>`. |
 | `service.<svc>.image`, `.version` | Its image and resolved version. |
-| `service.<svc>.env.<VAR>` | Its env value: registry default, instance value or keychain secret. `from:` references in the registry are not resolved, so read the underlying var. |
+| `service.<svc>.env.<VAR>` | The value its container gets: instance value, secret, registry default, or a `from:` reference or template (e.g. a `DATABASE_URL` built from postgres's password). A value built from a secret is masked. |
 | `service.<svc>.port.<port>` | The host port its container port is published on (unset if unpublished). |
 
 A `<svc>` the workload does not run is looked up in the workloads it links to (`ikit wl
@@ -232,7 +238,7 @@ CREATE DATABASE :"APP_USER" OWNER :"APP_USER";
 ## Commands
 
 ```bash
-ikit script add FILE [--name N] [--runs-on WHERE] [--interpreter I] [--description D] [--param NAME=VALUE|NAME=@source]...
+ikit script add FILE [--name N] [--runs-on WHERE] [--interpreter I] [--description D] [--param NAME=VALUE|NAME=@source]... [-y]
 ```
 
 ```bash
@@ -265,6 +271,15 @@ ikit hook add HOOK --script NAME [--param K=V|K=@source]... [--phase pre-apply|p
 
 - **`--param`** on the command line takes a plain value, or `@source` to resolve one. It adds a
   param or replaces a declared one for that run (or that hook).
+- **`add`** looks for env vars a shell script sets in its body (`DATABASE_URL=`, or
+  `export DB_PASSWORD=s3cret` at the top level) that a service of the org declares. ikit
+  exports params before the body runs, so such a line would undo them. `add` shows the fix
+  and asks once: the var becomes a header param (`DATABASE_URL: service.core.env.DATABASE_URL`;
+  when several services declare it, you pick one), and the line becomes
+  `: "${DATABASE_URL:?...}"`, which fails the run if the value is missing. A body line that
+  overwrites a header param gets the same line fix. `-y` applies it without asking; without a
+  terminal `add` only warns. Passwords written into the file, and vars set to nothing that no
+  service declares, are warned about.
 - **`run`** prints the preview and asks before running. Without a terminal it needs `-y`.
   `--dry-run` only prints the preview and needs no lock. `-o json` prints the preview or report.
   A script that exits non-zero makes `ikit` exit non-zero, after printing its output.
@@ -279,6 +294,47 @@ A `script` hook runs in its phase like a shell hook. It fails the apply on error
 nothing runs yet. A hook cannot give `--from`, so scripts that read `from.` sources cannot be
 hooks. The run shows in both `ikit hook history` (step `script:<name>`) and `ikit script history`
 (with the hook's name).
+
+### Built into ikit
+
+Some scripts ship inside the `ikit` program (`crates/ikit-app/seeds/`), so they don't depend
+on an org: deleting an org or a script loses nothing. Every org gets them when it creates a
+workload and before each apply, and those that say `attach:` are hooked onto the workloads
+that need them.
+
+| Script | Attached to | Does |
+|---|---|---|
+| `create-service-dbs` | workloads with postgres and an app that declares `DB_NAME`, `DB_USER`, `DB_PASSWORD` (added when a service first gets its own database) | a role and database per app service |
+| `seed-app` | workloads running authrs and launchpad (`post-apply`) | registers the backends with launchpad (`/proxy/<slug>/`), seeds authrs tenants `builder` and TENANT with the first login's admin, and the core tenant (`core`, or `service-kit`); restarts launchpad when its seed couldn't reload the registry |
+| `workflow-engine-registry` | workloads running workflow-engine and authrs (`post-apply`) | workflow-engine's `service_registry`: a row per backend the workload runs (authrs, workflow, core, decision-hub, load-optimizer, simulation, yard-recom, message-flow, common-service, socket) |
+| `seed-platform-gw` | not attached: `ikit hook add gw-seed --script seed-platform-gw` on the platform workload | platform-gw's services and the apps' API key |
+| `vacuum-health` | not attached: `ikit script run vacuum-health` when you want it | read-only vacuum and transaction-ID wraparound report for the workload's postgres, with a suggested `VACUUM` plan (`-- -p` prints only the plan); exits 1 on high risk, 2 when critical |
+
+An org's copy that matches an earlier built-in version is replaced by the current one; a copy
+someone edited is left alone. To change one for everybody, edit it in `seeds/` and rebuild.
+`deploy/regere/scripts/` links to the same files.
+
+### Attaching itself
+
+A script can say which workloads need it, and ikit adds the hook for you:
+
+```sh
+# ikit:
+#   name: create-service-dbs
+#   runs_on: service:postgres
+#   input: { csv: { columns: [DB_NAME, DB_USER, DB_PASSWORD] } }
+#   attach: { hook: service-dbs, phase: post-data }
+```
+
+ikit attaches it to every workload that has the service it runs on and, for a CSV script, at
+least one service whose image declares every column. Here that means postgres plus any app
+with `DB_NAME`, `DB_USER` and `DB_PASSWORD`, and one run creates every such app's role and
+database. The check runs when a workload's services change and when the script is added.
+`ikit apply` also attaches what's missing before it plans, and `ikit plan` lists it. A workload
+that stops needing it loses it.
+
+`ikit hook list` marks these hooks "attached by ikit". If you remove one, ikit leaves it off
+for that workload; adding it back by hand undoes that.
 
 ## Examples
 

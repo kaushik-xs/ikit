@@ -1,9 +1,11 @@
 # A launch, live: the map lights up as parts start. Polls /api/jobs/<id>.
-# Data: job (src/environment.rs view).
+# Data: job (src/environment.rs view), storages { names, options } (backup choices for undo).
 version: 1
 state:
   job: '{{ job }}'
   sure: ''
+  undoResources: true
+  undoBackup: ''
   pw: null
 root:
   type: element
@@ -144,9 +146,41 @@ root:
             tag: b
         - type: text
           props:
-            value: Both parts, their databases, buckets and queues. The name stays in the org.
+            value: Both parts and their databases. The name stays in the org.
           attrs:
             class: mut
+        - type: element
+          props:
+            tag: div
+          attrs:
+            style: display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin-top:8px
+          children:
+          - type: ui-switch
+            props:
+              bind: undoResources
+              label: Delete its buckets and queues too (off keeps them, and ikit forgets them)
+          - type: if
+            props:
+              when: '{{ storages.names.length > 0 }}'
+            children:
+            - type: ui-select
+              props:
+                bind: undoBackup
+                options: '{{ storages.options }}'
+            - type: text
+              props:
+                value: A backup needs both parts deployed; if it can't be taken, nothing is removed.
+              attrs:
+                class: mut
+          - type: if
+            props:
+              when: '{{ storages.names.length == 0 }}'
+            children:
+            - type: text
+              props:
+                value: No backup storage in this org, so its databases can't be backed up first.
+              attrs:
+                class: mut
       - type: element
         props:
           tag: div
@@ -182,7 +216,9 @@ root:
               click:
               - action: submit
                 endpoint: /api/jobs/{{ job.id }}/stop
-                body: {}
+                body:
+                  resources: '{{ undoResources }}'
+                  storage: '{{ undoBackup }}'
                 into: resp
               - action: set_state
                 key: sure
@@ -205,7 +241,9 @@ root:
               click:
               - action: submit
                 endpoint: /api/jobs/{{ job.id }}/cleanup
-                body: {}
+                body:
+                  resources: '{{ undoResources }}'
+                  storage: '{{ undoBackup }}'
                 into: resp
               - action: navigate
                 url: '{{ resp.id ? resp.url : ''#notice'' }}'

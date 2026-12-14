@@ -1,0 +1,138 @@
+{
+ "org": "acme",
+ "env": "uat",
+ "profile": "restricted",
+ "locked": false,
+ "envs": [
+  {
+   "env": "dev",
+   "profile": "Baseline"
+  },
+  {
+   "env": "uat",
+   "profile": "Restricted"
+  },
+  {
+   "env": "prod",
+   "profile": "Restricted"
+  }
+ ],
+ "envNames": [
+  "dev",
+  "uat",
+  "prod"
+ ],
+ "rows": [
+  {
+   "id": "user",
+   "label": "Run as a non-root user",
+   "here": "\u2014",
+   "dev": "\u2014",
+   "uat": "\u2014",
+   "prod": "\u2014"
+  },
+  {
+   "id": "read_only",
+   "label": "Read-only root filesystem",
+   "here": "yes \u00b7 /tmp",
+   "dev": "\u2014",
+   "uat": "yes \u00b7 /tmp",
+   "prod": "yes \u00b7 /tmp"
+  },
+  {
+   "id": "cap_drop_all",
+   "label": "Drop all capabilities",
+   "here": "yes",
+   "dev": "\u2014",
+   "uat": "yes",
+   "prod": "yes"
+  },
+  {
+   "id": "no_new_privileges",
+   "label": "No new privileges",
+   "here": "yes",
+   "dev": "yes",
+   "uat": "yes",
+   "prod": "yes"
+  },
+  {
+   "id": "pids_limit",
+   "label": "Process limit",
+   "here": "512",
+   "dev": "512",
+   "uat": "512",
+   "prod": "512"
+  },
+  {
+   "id": "memory",
+   "label": "Memory limit",
+   "here": "512M",
+   "dev": "\u2014",
+   "uat": "512M",
+   "prod": "512M"
+  },
+  {
+   "id": "cpus",
+   "label": "CPU limit",
+   "here": "1.0",
+   "dev": "\u2014",
+   "uat": "1.0",
+   "prod": "1.0"
+  },
+  {
+   "id": "logs",
+   "label": "Log rotation",
+   "here": "10m \u00b7 3",
+   "dev": "10m \u00b7 3",
+   "uat": "10m \u00b7 3",
+   "prod": "10m \u00b7 3"
+  }
+ ],
+ "own": [
+  {
+   "id": "a",
+   "workload": "uat-wl-acme-00001",
+   "service": "api",
+   "fields": "user 101, tmpfs /var/cache/nginx, /var/run"
+  },
+  {
+   "id": "b",
+   "workload": "uat-wl-acme-00001",
+   "service": "web",
+   "fields": "user 65532, memory 256M"
+  }
+ ],
+ "profileOptions": [
+  {
+   "value": "off",
+   "label": "Off \u00b7 Docker's defaults (today)",
+   "disabled": false
+  },
+  {
+   "value": "baseline",
+   "label": "Baseline \u00b7 no-new-privileges, a process limit, log rotation",
+   "disabled": false
+  },
+  {
+   "value": "restricted",
+   "label": "Restricted \u00b7 also every capability dropped, a read-only root, memory and CPU limits"
+  },
+  {
+   "value": "custom",
+   "label": "Custom \u00b7 config.yaml hardening.custom",
+   "disabled": false
+  }
+ ],
+ "crumbs": [
+  {
+   "label": "Environments",
+   "href": "/environments"
+  },
+  {
+   "label": "uat"
+  },
+  {
+   "label": "Security defaults"
+  }
+ ]
+}

@@ -13,8 +13,6 @@ use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 
 const SMTP_LATER: &str = "not-set-yet";
-/// In every new org's registry already.
-const SEEDED: &[&str] = &["postgres", "redis"];
 pub const ADMIN: &str = "tech@regere.ai";
 
 /// The form. Fields left empty are worked out.
@@ -48,6 +46,32 @@ pub struct New {
     pub secret_key: String,
     pub tenant: String,
     pub tenant_name: String,
+    /// Two servers: the app's target when it isn't `target` (which then runs the
+    /// platform). With loopback ports the app reaches the gateway over the private network.
+    pub app_target: String,
+    pub platform_ip: String,
+    pub app_ip: String,
+    pub gw_port: String,
+    pub rt_net_port: String,
+    /// A web push (VAPID) pair to reuse, so existing push subscriptions keep working.
+    /// Empty: a new pair is generated.
+    pub vapid_public: String,
+    pub vapid_private: String,
+    /// Re-run on these existing workloads (after a failed launch, say) instead of
+    /// creating new ones. Their hooks and service groups are removed first; they are
+    /// never on the undo list.
+    pub reuse_platform: String,
+    pub reuse_app: String,
+}
+
+impl New {
+    /// The app's target: `app_target`, or the one target.
+    fn app_on(&self, target: &str) -> String {
+        match self.app_target.trim() {
+            "" => target.to_string(),
+            t => t.to_string(),
+        }
+    }
 }
 
 pub fn env_ok(s: &str) -> bool {
@@ -212,7 +236,7 @@ fn recipe_has(text: &str, name: &str) -> bool {
         .any(|d| Json::deserialize(d).is_ok_and(|v| named(&v, name)))
 }
 
-fn docker_login(host: &str) -> bool {
+pub(crate) fn docker_login(host: &str) -> bool {
     let Ok(home) = std::env::var("HOME") else {
         return false;
     };
@@ -286,6 +310,150 @@ pub fn ssh_hosts() -> Vec<String> {
     )
 }
 
+/// The text of `~/.aws/config` and `~/.aws/credentials`.
+fn aws_files() -> String {
+    let Ok(home) = std::env::var("HOME") else {
+        return String::new();
+    };
+    let read = |f: &str| std::fs::read_to_string(Path::new(&home).join(".aws").join(f));
+    format!(
+        "{}\n{}",
+        read("config").unwrap_or_default(),
+        read("credentials").unwrap_or_default()
+    )
+}
+
+/// Each profile's `region`, where it has one.
+fn parse_aws_regions(text: &str) -> serde_json::Map<String, Json> {
+    let mut out = serde_json::Map::new();
+    let mut at: Option<String> = None;
+    for l in text.lines().map(str::trim) {
+        if let Some(h) = l.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            let h = h.trim();
+            let h = h.strip_prefix("profile ").unwrap_or(h).trim();
+            at = (!h.contains(' ')).then(|| h.to_string());
+        } else if let (Some(p), Some((k, v))) = (&at, l.split_once('='))
+            && k.trim() == "region"
+            && !v.trim().is_empty()
+        {
+            out.entry(p.clone()).or_insert(json!(v.trim()));
+        }
+    }
+    out
+}
+
+/// AWS's public regions with their names, for the Region picker.
+const AWS_REGIONS: &[(&str, &str)] = &[
+    ("us-east-1", "US East (N. Virginia)"),
+    ("us-east-2", "US East (Ohio)"),
+    ("us-west-1", "US West (N. California)"),
+    ("us-west-2", "US West (Oregon)"),
+    ("af-south-1", "Africa (Cape Town)"),
+    ("ap-east-1", "Asia Pacific (Hong Kong)"),
+    ("ap-east-2", "Asia Pacific (Taipei)"),
+    ("ap-south-1", "Asia Pacific (Mumbai)"),
+    ("ap-south-2", "Asia Pacific (Hyderabad)"),
+    ("ap-southeast-1", "Asia Pacific (Singapore)"),
+    ("ap-southeast-2", "Asia Pacific (Sydney)"),
+    ("ap-southeast-3", "Asia Pacific (Jakarta)"),
+    ("ap-southeast-4", "Asia Pacific (Melbourne)"),
+    ("ap-southeast-5", "Asia Pacific (Malaysia)"),
+    ("ap-southeast-6", "Asia Pacific (New Zealand)"),
+    ("ap-southeast-7", "Asia Pacific (Thailand)"),
+    ("ap-northeast-1", "Asia Pacific (Tokyo)"),
+    ("ap-northeast-2", "Asia Pacific (Seoul)"),
+    ("ap-northeast-3", "Asia Pacific (Osaka)"),
+    ("ca-central-1", "Canada (Central)"),
+    ("ca-west-1", "Canada West (Calgary)"),
+    ("eu-central-1", "Europe (Frankfurt)"),
+    ("eu-central-2", "Europe (Zurich)"),
+    ("eu-west-1", "Europe (Ireland)"),
+    ("eu-west-2", "Europe (London)"),
+    ("eu-west-3", "Europe (Paris)"),
+    ("eu-south-1", "Europe (Milan)"),
+    ("eu-south-2", "Europe (Spain)"),
+    ("eu-north-1", "Europe (Stockholm)"),
+    ("il-central-1", "Israel (Tel Aviv)"),
+    ("me-south-1", "Middle East (Bahrain)"),
+    ("me-central-1", "Middle East (UAE)"),
+    ("mx-central-1", "Mexico (Central)"),
+    ("sa-east-1", "South America (São Paulo)"),
+    ("us-gov-east-1", "AWS GovCloud (US-East)"),
+    ("us-gov-west-1", "AWS GovCloud (US-West)"),
+];
+
+/// The AWS choices a form offers for buckets on AWS: the ~/.aws profiles (`awsProfiles`),
+/// each one's region (`awsRegionOf`), the region picker's options, and the profile to
+/// pick first for an org with `org_profiles` (`awsPick`) and its region.
+pub(crate) fn aws_choices(org_profiles: &Json) -> Json {
+    let text = aws_files();
+    let local = parse_aws_profiles(&text);
+    let regions = parse_aws_regions(&text);
+    let pick = aws_pick(org_profiles, &local);
+    let region = regions
+        .get(&pick)
+        .and_then(Json::as_str)
+        .unwrap_or("us-east-1")
+        .to_string();
+    json!({
+        "awsProfiles": local.iter().map(|p| json!({ "value": p, "label": p, "badge": regions.get(p).cloned().unwrap_or(json!("")) })).collect::<Vec<_>>(),
+        "awsRegionOf": regions,
+        "awsRegionOptions": region_options(&regions),
+        "awsPick": pick,
+        "awsPickRegion": region,
+    })
+}
+
+/// The Region picker's options: every region by name and code, plus any a profile uses
+/// that the list doesn't know yet.
+fn region_options(profile_regions: &serde_json::Map<String, Json>) -> Vec<Json> {
+    let mut out: Vec<Json> = AWS_REGIONS
+        .iter()
+        .map(
+            |(code, name)| json!({ "value": code, "label": name, "badge": code, "keywords": code }),
+        )
+        .collect();
+    for r in profile_regions.values().filter_map(Json::as_str) {
+        if !AWS_REGIONS.iter().any(|(c, _)| *c == r) {
+            out.push(json!({ "value": r, "label": r, "badge": r, "keywords": r }));
+        }
+    }
+    out
+}
+
+/// The profiles in `~/.aws/config` and `~/.aws/credentials`, sorted, `default` first.
+fn parse_aws_profiles(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix('[')?.strip_suffix(']'))
+        .map(|h| h.trim())
+        .map(|h| h.strip_prefix("profile ").unwrap_or(h).trim().to_string())
+        // `[sso-session x]` and `[services x]` aren't profiles.
+        .filter(|h| !h.is_empty() && !h.contains(' '))
+        .collect();
+    out.sort();
+    out.dedup();
+    if let Some(i) = out.iter().position(|p| p == "default") {
+        let d = out.remove(i);
+        out.insert(0, d);
+    }
+    out
+}
+
+/// The ~/.aws profile to pick first for an org: the one its ikit `aws` profile uses,
+/// else `default`, else the first.
+fn aws_pick(org_profiles: &Json, local: &[String]) -> String {
+    org_profiles
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["kind"] == "aws")
+        .map(|p| st(&p["config"]["aws_profile"]))
+        .find(|p| local.contains(p))
+        .or_else(|| local.first().cloned())
+        .unwrap_or_default()
+}
+
 fn parse_ssh_hosts(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| {
@@ -297,6 +465,15 @@ fn parse_ssh_hosts(text: &str) -> Vec<String> {
         .filter(|h| name_ok(h) && !h.contains(['*', '?', '!']))
         .map(String::from)
         .collect()
+}
+
+/// A launch check's message as a sentence.
+fn launch_sentence(e: &str) -> String {
+    let mut c = e.chars();
+    match c.next() {
+        Some(f) => format!("{}{}.", f.to_uppercase(), c.as_str().trim_end_matches('.')),
+        None => String::new(),
+    }
 }
 
 /// The page's data: orgs, and for each the places to run and its names.
@@ -315,14 +492,62 @@ pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Js
         .unwrap_or(active);
     let mut places = serde_json::Map::new();
     let mut envs = serde_json::Map::new();
+    // For Advanced: the app's server (two servers), workloads to re-run on, and the org's
+    // own aws profile, so buckets on AWS reuse it instead of adding a second one.
+    let (mut servers, mut wls, mut aws) = (
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+    );
+    let all_wls = watch.workloads();
+    let aws_text = aws_files();
+    let local_aws = parse_aws_profiles(&aws_text);
+    let aws_regions = parse_aws_regions(&aws_text);
     for o in &list {
         let name = st(&o["name"]);
-        places.insert(name.clone(), json!(places_of(&name, watch).await));
+        let here = places_of(&name, watch).await;
+        servers.insert(
+            name.clone(),
+            json!(
+                std::iter::once(json!({ "value": "", "label": "The same server" }))
+                    .chain(
+                        here.iter()
+                            .filter(|p| p["value"] != "local")
+                            .map(|p| json!({ "value": p["value"], "label": p["title"] }))
+                    )
+                    .collect::<Vec<_>>()
+            ),
+        );
+        wls.insert(
+            name.clone(),
+            json!(
+                std::iter::once(json!({ "value": "", "label": "New workloads" }))
+                    .chain(
+                        all_wls
+                            .iter()
+                            .filter(|w| w.org == name)
+                            .map(|w| json!({ "value": w.name, "label": format!("{} · {} on {}", w.name, w.env, w.target) }))
+                    )
+                    .collect::<Vec<_>>()
+            ),
+        );
+        let profiles = json_or(&["--org", &name, "profile", "list"], json!([])).await;
+        aws.insert(name.clone(), json!(aws_pick(&profiles, &local_aws)));
+        places.insert(name.clone(), json!(here));
         envs.insert(name, o["envs"].clone());
     }
     if list.is_empty() {
+        aws.insert(String::new(), json!(aws_pick(&Json::Null, &local_aws)));
         places.insert(String::new(), json!([local_place()]));
         envs.insert(String::new(), json!([]));
+        servers.insert(
+            String::new(),
+            json!([{ "value": "", "label": "The same server" }]),
+        );
+        wls.insert(
+            String::new(),
+            json!([{ "value": "", "label": "New workloads" }]),
+        );
     }
     let first = places
         .get(&org)
@@ -344,6 +569,14 @@ pub async fn page(watch: &Watch, wanted: Option<&str>, jobs: &Jobs) -> Result<Js
         "firstPlace": first,
         "sshHosts": ssh_hosts().into_iter().filter(|h| !attached.contains(h)).map(|h| json!({ "value": h, "label": h })).collect::<Vec<_>>(),
         "takes": takes(jobs),
+        "serversByOrg": servers,
+        "wlsByOrg": wls,
+        // Buckets on AWS: the profiles in ~/.aws, and per org the one to pick first.
+        "awsProfiles": local_aws.iter().map(|p| json!({ "value": p, "label": p, "badge": aws_regions.get(p).cloned().unwrap_or(json!("")) })).collect::<Vec<_>>(),
+        // Each ~/.aws profile's region, picked when the profile is.
+        "awsRegionOf": aws_regions,
+        "awsRegionOptions": region_options(&aws_regions),
+        "awsByOrg": aws,
     }))
 }
 
@@ -419,12 +652,12 @@ pub async fn ready(n: &New, watch: &Watch) -> Json {
         }
     };
     let name = n.name.trim();
-    if fresh && !name_ok(&org) {
+    if fresh && !crate::slug_ok(&org) {
         row(
             "b",
             "Org",
-            "no name".into(),
-            "Name the org under Advanced: letters, digits and -.",
+            "not allowed".into(),
+            "Name the org under Advanced: letters, digits and - (spaces become -; no _).",
             true,
         );
     } else if fresh && f.exists {
@@ -487,6 +720,60 @@ pub async fn ready(n: &New, watch: &Watch) -> Json {
             None => row("b", "Server", "unknown".into(), "Pick where it runs.", true),
         }
     }
+    let app_t = n.app_on(&n.target);
+    if app_t != n.target {
+        let known = watch
+            .targets()
+            .into_iter()
+            .find(|t| t.org == org && t.name == app_t);
+        match known {
+            Some(t) if t.ok => row("", "App server", format!("{} answers", t.name), "", false),
+            Some(t) => row(
+                "b",
+                "App server",
+                "not answering".into(),
+                &format!("{} isn't answering: start it, or pick another.", t.name),
+                true,
+            ),
+            None => row(
+                "b",
+                "App server",
+                "unknown".into(),
+                "Pick the app's server under Advanced.",
+                true,
+            ),
+        }
+        if n.access != "team" {
+            if n.platform_ip.trim().parse::<std::net::IpAddr>().is_err()
+                || n.app_ip.trim().is_empty()
+            {
+                row(
+                    "n",
+                    "Private network",
+                    "waiting".into(),
+                    "Enter the platform host's private IP and the app host's IP under Advanced.",
+                    true,
+                );
+            } else {
+                row(
+                    "",
+                    "Private network",
+                    format!("{} ← {}", n.platform_ip.trim(), n.app_ip.trim()),
+                    "",
+                    false,
+                );
+            }
+        }
+    }
+    if !n.reuse_platform.trim().is_empty() || !n.reuse_app.trim().is_empty() {
+        row(
+            "a",
+            "Workloads",
+            "re-run".into(),
+            "Re-runs on the workloads you named: their hooks and service groups are replaced.",
+            false,
+        );
+    }
     if let Some(u) = &f.ghcr {
         row(
             "",
@@ -529,7 +816,7 @@ pub async fn ready(n: &New, watch: &Watch) -> Json {
         let text = std::fs::read_to_string(&recipe).unwrap_or_default();
         let short: Vec<&str> = missing
             .iter()
-            .filter(|m| !SEEDED.contains(m) && !recipe_has(&text, m))
+            .filter(|m| !recipe_has(&text, m))
             .copied()
             .collect();
         if short.is_empty() {
@@ -696,6 +983,17 @@ pub async fn ready(n: &New, watch: &Watch) -> Json {
     } else {
         row("", "Email password", "given".into(), "", false);
     }
+    // Last, the same rules the launch itself checks, for what the rows above don't cover.
+    let t = if local {
+        "laptop".to_string()
+    } else {
+        n.target.clone()
+    };
+    let check = as_launch(n, &org, &t, &[1024, 1025, 1026]).and_then(|l| l.validate());
+    if let (true, Err(e)) = (stop.is_empty(), check) {
+        stop = launch_sentence(&e.to_string());
+        items.push(json!({ "dot": "b", "label": "Check", "value": "not ready", "sub": stop }));
+    }
     let port = |typed: &str, i: usize| {
         typed
             .trim()
@@ -712,7 +1010,7 @@ pub async fn ready(n: &New, watch: &Watch) -> Json {
     json!({
         "items": items, "ok": stop.is_empty(), "stop": stop,
         "ports": [port(&n.ui_port, 0), port(&n.api_port, 1), port(&n.rt_port, 2)],
-        "becomes": if env_ok(name) { format!("becomes {prefix}-{name}-…") } else { String::new() },
+        "becomes": if env_ok(name) { format!("becomes {name}-{prefix}-…") } else { String::new() },
         "url": if n.access == "team" { format!("https://{}", n.ui_host) } else { format!("http://localhost:{}", port(&n.ui_port, 0)) },
     })
 }
@@ -769,6 +1067,8 @@ fn as_launch(n: &New, org: &str, target: &str, ports: &[u16]) -> Result<Launch> 
         }
     };
     let team = n.access == "team";
+    let app_target = n.app_on(target);
+    let two = app_target != target;
     let buckets = match n.buckets.as_str() {
         "aws" | "endpoint" => n.buckets.as_str(),
         _ => "keep",
@@ -776,7 +1076,11 @@ fn as_launch(n: &New, org: &str, target: &str, ports: &[u16]) -> Result<Launch> 
     let deploy = launch::deploy_dir();
     let mut v = json!({
         "orgMode": "existing", "org": org, "env": n.name.trim(),
-        "platformTarget": target, "appTarget": target, "gateway": "bridge",
+        "platformTarget": target, "appTarget": app_target,
+        "gateway": if two && !team { "private" } else { "bridge" },
+        "platformIp": n.platform_ip.trim(), "appIp": n.app_ip.trim(),
+        "gwPort": n.gw_port.trim(), "rtNetPort": n.rt_net_port.trim(),
+        "reusePlatform": n.reuse_platform.trim(), "reuseApp": n.reuse_app.trim(),
         "expose": if team { "domains" } else { "loopback" },
         "uiPort": ports.first(), "apiPort": ports.get(1), "rtPort": ports.get(2),
         "uiHost": n.ui_host, "apiHost": n.api_host, "gwHost": n.gw_host, "acmeEmail": n.acme_email,
@@ -784,7 +1088,9 @@ fn as_launch(n: &New, org: &str, target: &str, ports: &[u16]) -> Result<Launch> 
         "backends": buckets, "profileName": or(&n.aws_profile, "storage"), "awsProfile": n.aws_profile, "region": or(&n.region, "us-east-1"),
         "s3Endpoint": n.s3_endpoint, "sqsEndpoint": n.sqs_endpoint, "accessKey": n.access_key, "secretKey": n.secret_key,
         "smtpPass": if n.smtp_pass.is_empty() && !team { SMTP_LATER } else { n.smtp_pass.as_str() },
-        "vapidMode": "generate", "apply": true,
+        "vapidMode": if n.vapid_public.trim().is_empty() && n.vapid_private.trim().is_empty() { "generate" } else { "provide" },
+        "vapidPublic": n.vapid_public.trim(), "vapidPrivate": n.vapid_private.trim(),
+        "apply": true,
         "registryFile": deploy.join("registry.yaml").to_string_lossy(),
     });
     if !n.tenant.trim().is_empty() {
@@ -797,13 +1103,16 @@ fn as_launch(n: &New, org: &str, target: &str, ports: &[u16]) -> Result<Launch> 
 }
 
 pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> Result<()> {
-    for s in [&n.smtp_pass, &n.secret_key, &n.ghcr_token] {
+    for s in [&n.smtp_pass, &n.secret_key, &n.ghcr_token, &n.vapid_private] {
         ctx.secret(s);
     }
     ctx.step("Get ready");
     ctx.meta_push("environment", json!(n.name.trim()));
+    // Trying a failed launch again (Retry, which asks nothing) replaces the workloads it made.
+    // Their buckets and queues were made by that same launch, so they go too, or every try
+    // would leave a set behind. No backup: undoing it with choices is what Undo is for.
     for (org, wl) in undo.iter().rev() {
-        remove(&ctx, org, wl).await?;
+        remove(&ctx, org, wl, true).await?;
     }
     let fresh = n.org.is_empty() || !n.new_org.trim().is_empty();
     let org = if fresh {
@@ -864,7 +1173,16 @@ pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> R
     let deploy = launch::deploy_dir();
     let mut ports = vec![];
     if n.access != "team" {
-        ports = free_ports(&org, &target, local).await;
+        // The UI and launchpad are published on the app's host, realtime on the platform's.
+        let app_t = n.app_on(&target);
+        ports = free_ports(&org, &app_t, local && app_t == target).await;
+        if app_t != target {
+            let pf = free_ports(&org, &target, local).await;
+            ports.truncate(2);
+            if let Some(p) = pf.into_iter().find(|p| !ports.contains(p)) {
+                ports.push(p);
+            }
+        }
         for (i, typed) in [&n.ui_port, &n.api_port, &n.rt_port].iter().enumerate() {
             if let Ok(p) = typed.trim().parse() {
                 if ports.len() > i {
@@ -880,6 +1198,20 @@ pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> R
     }
     let mut req = as_launch(&n, &org, &target, &ports)?;
     req.import_registry = !f.missing().is_empty();
+    if req.backends == "aws" {
+        let profiles = ctx
+            .ikit_json(&["--org", &org, "profile", "list"])
+            .await
+            .unwrap_or(Json::Null);
+        if let Some(p) = profiles
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["kind"] == "aws" && p["config"]["aws_profile"] == n.aws_profile.trim())
+        {
+            req.profile_name = st(&p["name"]);
+        }
+    }
     if f.scripts_missing() {
         req.scripts_dir = deploy.join("scripts").to_string_lossy().to_string();
     }
@@ -895,15 +1227,107 @@ pub async fn run(ctx: Ctx, n: New, jobs: Jobs, undo: Vec<(String, String)>) -> R
     launch::run(ctx, req).await
 }
 
-/// Destroys a workload with its volumes and removes it with its buckets and queues.
-pub async fn remove(ctx: &Ctx, org: &str, wl: &str) -> Result<()> {
+/// What a remove asks besides "are you sure": whether the buckets and queues go too, and
+/// whether the databases are backed up first.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, Hash)]
+#[serde(default)]
+pub struct RemoveOpts {
+    /// Delete the buckets and queues ikit created. Otherwise they stay at their backend and
+    /// ikit forgets them.
+    pub resources: bool,
+    /// Back up every database to this storage before anything is destroyed. Empty: no backup.
+    pub storage: String,
+}
+
+impl RemoveOpts {
+    /// Checks what came from a form; the error says what's wrong.
+    pub fn check(&self) -> std::result::Result<(), &'static str> {
+        if self.storage.is_empty() || name_ok(&self.storage) {
+            Ok(())
+        } else {
+            Err("no such storage")
+        }
+    }
+}
+
+/// Whether ikit can back up a service of this registry service (as `SqlEngine::detect`).
+pub fn is_database(registry_service: &str) -> bool {
+    matches!(
+        registry_service,
+        "postgres" | "postgresql" | "timescaledb" | "postgis" | "mysql" | "mariadb"
+    )
+}
+
+/// Backs up each database service of `wl` to `storage`. Asked for and not possible (ikit
+/// backs up only an applied workload) is an error like a backup that fails: either stops the
+/// job before anything is destroyed.
+pub async fn backup(ctx: &Ctx, org: &str, wl: &str, storage: &str) -> Result<()> {
+    let show = ctx.ikit_json(&["--org", org, "wl", "show", wl]).await?;
+    let status = st(&show["status"]);
+    if status != "applied" {
+        bail!(
+            "{wl} is {status}, and ikit backs up only a deployed (applied) workload, so nothing was destroyed: deploy it first, or remove it without a backup"
+        );
+    }
+    let dbs: Vec<String> = show["services"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| is_database(s["registry_service"].as_str().unwrap_or("")))
+        .map(|s| st(&s["name"]))
+        .collect();
+    if dbs.is_empty() {
+        ctx.info(format!("{wl} has no databases to back up"));
+    }
+    for svc in &dbs {
+        ctx.ikit(&[
+            "--org",
+            org,
+            "--wl",
+            wl,
+            "backup",
+            "run",
+            svc,
+            "--storage",
+            storage,
+        ])
+        .await
+        .with_context(|| format!("backing up {svc} failed, so nothing was destroyed"))?;
+    }
+    Ok(())
+}
+
+/// Removes a workload's definition after it's destroyed, deleting or keeping its buckets and
+/// queues.
+pub async fn forget(ctx: &Ctx, org: &str, wl: &str, delete_resources: bool) -> Result<()> {
+    let policy = if delete_resources {
+        "--delete-resources"
+    } else {
+        "--keep-resources"
+    };
+    let r = ctx
+        .ikit(&["--org", org, "wl", "rm", wl, policy, "-y"])
+        .await;
+    if delete_resources {
+        // A bucket with objects in it can't be deleted, and the containers and volumes are
+        // gone by now: say how to finish.
+        r.context(format!(
+            "{wl} is destroyed but not removed: empty its buckets and remove it again, or remove it again keeping its buckets and queues"
+        ))?;
+    } else {
+        r?;
+    }
+    Ok(())
+}
+
+/// Destroys a workload with its volumes and removes it with or without its buckets and
+/// queues. Back up first ([`backup`]): every workload of a set before any is destroyed.
+pub async fn remove(ctx: &Ctx, org: &str, wl: &str, delete_resources: bool) -> Result<()> {
     // Never deployed is fine (destroy then does nothing). A destroy that fails is not: removing
     // the workload would leave its containers running with nothing to find them.
     ctx.ikit(&["--org", org, "--wl", wl, "destroy", "--volumes", "-y"])
         .await?;
-    ctx.ikit(&["--org", org, "wl", "rm", wl, "--delete-resources", "-y"])
-        .await?;
-    Ok(())
+    forget(ctx, org, wl, delete_resources).await
 }
 
 /// The workloads a job created and nothing has removed yet.
@@ -1117,9 +1541,21 @@ pub async fn view(job: &Job, can_retry: bool) -> Json {
     now.truncate(7);
     let short = |i: usize| {
         pair.get(i)
-            .map(|(_, w)| w.rsplitn(3, '-').collect::<Vec<_>>())
-            .filter(|p| p.len() == 3)
-            .map(|p| format!("{}-{}", p[1], p[0]))
+            // `<env>-<number>` of a generated name; the env isn't known here, so it is the
+            // first part of `<env>-<prefix>-<nnnnn>` or the second to last of the older
+            // `<prefix>-<env>-<nnn>`.
+            .and_then(|(_, w)| {
+                let (rest, n) = w.rsplit_once('-')?;
+                if !n.chars().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                let env = match n.len() {
+                    5.. => rest.split_once('-')?.0,
+                    3 | 4 => rest.rsplit_once('-')?.1,
+                    _ => return None,
+                };
+                Some(format!("{env}-{n}"))
+            })
     };
     let words = |s: &str, i: usize| match (s, counts.get(i)) {
         ("done", Some((u, a))) if *u > 0 => format!("{u} / {a} up"),
@@ -1250,7 +1686,7 @@ pub fn connect_page(watch: &Watch, org: &str, wl: &str) -> Result<Json> {
         .filter(|p| p.org == org && p.target == app.target && p.is_platform())
         .map(|p| {
             let users = all.iter().filter(|a| a.is_app() && crate::watch::platform_of(a, &all).is_some_and(|x| x.name == p.name)).map(|a| a.short()).collect::<Vec<_>>();
-            let how = if p.gw_at.iter().any(|g| g.starts_with("172.17.")) { "gateway open on the Docker bridge" } else { "its gateway will be opened on the Docker bridge, and it's deployed again" };
+            let how = if p.gw_at.iter().any(|g| crate::watch::open_to_same_host(g)) { "gateway open on the Docker bridge" } else { "its gateway will be opened on the Docker bridge, and it's deployed again" };
             json!({ "value": p.name, "title": p.short(), "sub": if users.is_empty() { how.to_string() } else { format!("{how}; shared with {}", users.join(", ")) } })
         })
         .collect();
@@ -1263,39 +1699,28 @@ pub fn connect_page(watch: &Watch, org: &str, wl: &str) -> Result<Json> {
 /// sockudo on the Docker bridge, the app's key derived from the platform's seed, the seed
 /// hook's sockudo address; then deploys.
 pub async fn connect(ctx: Ctx, org: String, app: String, pf: String) -> Result<()> {
-    const BRIDGE: &str = "172.17.0.1";
     ctx.about(&org, &app);
     let (o, a, p) = (org.as_str(), app.as_str(), pf.as_str());
     ctx.step("Open the platform's gateway");
-    let list = ctx
-        .ikit_json(&["--org", o, "--wl", p, "svc", "list"])
-        .await?;
-    let at = |list: &Json, svc: &str| {
-        list.as_array()
-            .into_iter()
-            .flatten()
-            .filter(|s| s["name"] == svc)
-            .flat_map(|s| s["publish"].as_array().cloned().unwrap_or_default())
-            .find(|x| x["bind"] == BRIDGE)
-            .and_then(|x| x["host"].as_u64())
-    };
-    let mut changed = false;
-    for (svc, port) in [("platform-gw", 8080), ("sockudo", 6002)] {
-        if at(&list, svc).is_none() {
-            ctx.ikit(&[
-                "--org",
-                o,
-                "--wl",
-                p,
-                "svc",
-                "publish",
-                svc,
-                &format!("{BRIDGE}::{port}"),
-            ])
-            .await?;
-            changed = true;
-        }
+    let wls = ctx.ikit_json(&["--org", o, "wl", "list"]).await?;
+    let target = wls
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|w| w["name"] == p)
+        .map(|w| st(&w["target"]))
+        .with_context(|| format!("no workload `{p}` in {o}"))?;
+    let at = launch::same_host(&launch::target_json(&ctx, Some(o), &target).await?, "");
+    if at.host == launch::DESKTOP_HOST {
+        ctx.info(format!(
+            "{target} runs Docker Desktop: the gateway is published on 127.0.0.1 and the app reaches it at {}",
+            launch::DESKTOP_HOST
+        ));
     }
+    let (gw, gw_changed) =
+        launch::ensure_published(&ctx, o, p, "platform-gw", &at.bind, 8080).await?;
+    let (so, so_changed) = launch::ensure_published(&ctx, o, p, "sockudo", &at.bind, 6002).await?;
+    let changed = gw_changed || so_changed;
     if changed {
         ctx.ikit(&[
             "--org",
@@ -1309,15 +1734,9 @@ pub async fn connect(ctx: Ctx, org: String, app: String, pf: String) -> Result<(
         ])
         .await?;
     } else {
-        ctx.info("already open on the Docker bridge");
+        ctx.info("already open to apps on this machine");
     }
-    let list = ctx
-        .ikit_json(&["--org", o, "--wl", p, "svc", "list"])
-        .await?;
-    let (gw, so) = (
-        at(&list, "platform-gw").context("platform-gw isn't published")?,
-        at(&list, "sockudo").context("sockudo isn't published")?,
-    );
+    let host = at.host;
     ctx.step("Make the app's key");
     let key = launch::gateway_key(&ctx, o, p).await?;
     ctx.step("Point the app at it");
@@ -1329,7 +1748,7 @@ pub async fn connect(ctx: Ctx, org: String, app: String, pf: String) -> Result<(
         "svc",
         "set",
         "launchpad",
-        &format!("PLATFORM_GW_URL=http://{BRIDGE}:{gw}"),
+        &format!("PLATFORM_GW_URL=http://{host}:{gw}"),
     ])
     .await?;
     ctx.ikit_env(
@@ -1357,7 +1776,7 @@ pub async fn connect(ctx: Ctx, org: String, app: String, pf: String) -> Result<(
         .find(|h| h["script"] == "seed-app")
     {
         let mut params = h["params"].as_object().cloned().unwrap_or_default();
-        params.insert("SOCKUDO_URL".into(), json!(format!("http://{BRIDGE}:{so}")));
+        params.insert("SOCKUDO_URL".into(), json!(format!("http://{host}:{so}")));
         params.remove("PLATFORM_GW_URL");
         let (name, phase) = (st(&h["name"]), st(&h["phase"]));
         let mut args: Vec<String> = [
@@ -1398,6 +1817,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remove_opts_keep_resources_and_skip_backup_unless_asked() {
+        let o: RemoveOpts = serde_json::from_value(json!({})).unwrap();
+        assert!(!o.resources);
+        assert!(o.storage.is_empty());
+        assert!(o.check().is_ok());
+        let o: RemoveOpts =
+            serde_json::from_value(json!({ "resources": true, "storage": "s3-backups" })).unwrap();
+        assert!(o.resources && o.check().is_ok());
+        for bad in ["--home=/tmp", "a b", "x;rm"] {
+            let o = RemoveOpts {
+                resources: false,
+                storage: bad.into(),
+            };
+            assert!(o.check().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn databases_are_what_ikit_backs_up() {
+        assert!(is_database("postgres"));
+        assert!(is_database("mariadb"));
+        assert!(!is_database("redis"));
+        assert!(!is_database("platform-gw"));
+    }
+
+    #[test]
+    fn backup_says_why_not() {
+        use crate::pages::backup_why;
+        assert_eq!(backup_why(1, true, false), "");
+        assert!(backup_why(0, true, false).contains("no databases"));
+        assert!(backup_why(1, false, false).contains("isn't deployed"));
+        assert!(backup_why(1, true, true).contains("storage"));
+    }
+
+    #[test]
     fn env_names_as_ikit_takes_them() {
         assert!(env_ok("demo") && env_ok("qa2"));
         for bad in ["", "Demo", "my-env", "2qa", "a b", "waytoolongname17x"] {
@@ -1431,6 +1885,29 @@ mod tests {
             "services:\n- name: a\n  env:\n  - name: z\n",
             "z"
         ));
+    }
+
+    #[test]
+    fn aws_profiles_from_config_and_credentials() {
+        let text = "[default]\nregion=x\n[profile ikit-regere]\n[sso-session corp]\n[rg2k]\n[ikit-regere]\n";
+        assert_eq!(parse_aws_profiles(text), ["default", "ikit-regere", "rg2k"]);
+        let org =
+            json!([{ "kind": "aws", "name": "storage", "config": { "aws_profile": "rg2k" } }]);
+        let local: Vec<String> = parse_aws_profiles(text);
+        assert_eq!(aws_pick(&org, &local), "rg2k");
+        assert_eq!(aws_pick(&json!([]), &local), "default");
+        let regions = parse_aws_regions(
+            "[default]\nregion = eu-west-1\n[profile a]\noutput=json\nregion=ap-south-1\n[b]\n[profile odd]\nregion = xx-new-9\n",
+        );
+        assert_eq!(regions["default"], "eu-west-1");
+        assert_eq!(regions["a"], "ap-south-1");
+        assert!(!regions.contains_key("b"));
+        let opts = region_options(&regions);
+        assert!(
+            opts.iter()
+                .any(|o| o["value"] == "ap-south-1" && o["label"] == "Asia Pacific (Mumbai)")
+        );
+        assert_eq!(opts.last().unwrap()["value"], "xx-new-9");
     }
 
     #[test]
@@ -1472,5 +1949,80 @@ mod tests {
         let l = as_launch(&n, "o", "laptop", &[10010, 10011, 10012]).unwrap();
         l.validate().unwrap();
         assert!(steps(&n).contains(&"Deploy app"));
+    }
+
+    #[test]
+    fn two_servers_reach_the_gateway_privately() {
+        let mut n = New {
+            name: "demo".into(),
+            org: "o".into(),
+            target: "pf".into(),
+            app_target: "app".into(),
+            access: "me".into(),
+            ..Default::default()
+        };
+        let l = as_launch(&n, "o", "pf", &[10010, 10011, 10012]).unwrap();
+        assert_eq!(
+            (
+                l.platform_target.as_str(),
+                l.app_target.as_str(),
+                l.gateway.as_str()
+            ),
+            ("pf", "app", "private")
+        );
+        // Without the private IPs the launch says so (and so does the ready check).
+        assert!(l.validate().unwrap_err().to_string().contains("private IP"));
+        n.platform_ip = "172.31.0.226".into();
+        n.app_ip = "172.31.9.210".into();
+        as_launch(&n, "o", "pf", &[10010, 10011, 10012])
+            .unwrap()
+            .validate()
+            .unwrap();
+        // With domains the gateway is reached by its name: no private network needed.
+        let team = New {
+            access: "team".into(),
+            platform_ip: String::new(),
+            app_ip: String::new(),
+            ui_host: "ui.example.com".into(),
+            api_host: "api.example.com".into(),
+            gw_host: "gw.example.com".into(),
+            acme_email: "ops@example.com".into(),
+            smtp_pass: "x".into(),
+            ..n
+        };
+        let l = as_launch(&team, "o", "pf", &[]).unwrap();
+        assert_eq!(l.gateway, "bridge");
+        l.validate().unwrap();
+    }
+
+    #[test]
+    fn push_keys_and_rerun_pass_through() {
+        let n = New {
+            name: "demo".into(),
+            org: "o".into(),
+            access: "me".into(),
+            vapid_public: "pub".into(),
+            vapid_private: "priv".into(),
+            reuse_platform: "wl-o-demo-001".into(),
+            reuse_app: "wl-o-demo-002".into(),
+            ..Default::default()
+        };
+        let l = as_launch(&n, "o", "laptop", &[10010, 10011, 10012]).unwrap();
+        assert_eq!(l.vapid_mode, "provide");
+        assert_eq!(
+            (l.reuse_platform.as_str(), l.reuse_app.as_str()),
+            ("wl-o-demo-001", "wl-o-demo-002")
+        );
+        l.validate().unwrap();
+        let only_one = New {
+            vapid_private: String::new(),
+            ..n
+        };
+        assert!(
+            as_launch(&only_one, "o", "laptop", &[10010, 10011, 10012])
+                .unwrap()
+                .validate()
+                .is_err()
+        );
     }
 }

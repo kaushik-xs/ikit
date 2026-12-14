@@ -1,11 +1,14 @@
 # One job, live: polls /api/jobs/<id> every second until it's done.
 # Data: crumbs, org, job (src/jobs.rs Job::view): id, title, status, statusLabel, done, progress,
 #       steps [{ label, status }], lines [{ time, level, text }], links [{ label, href }],
-#       factList [{ label, value }], error, started, finished.
+#       factList [{ label, value }], error, started, finished. storages { names, options }:
+#       where Clean up can back their databases up first.
 version: 1
 state:
   job: "{{ job }}"
   live: connecting
+  cleanResources: true
+  cleanBackup: ""
 root:
   type: stack
   props: { gap: 16 }
@@ -36,16 +39,32 @@ root:
                 - type: if
                   props: { when: "{{ job.canCleanUp }}" }
                   children:
-                    - type: element
-                      style: { display: flex, gap: 10, align-items: center, flex-wrap: wrap, margin-top: 10 }
+                    - type: stack
+                      props: { gap: 10 }
+                      style: { margin-top: 10 }
                       children:
-                        - type: ui-button
-                          props: { label: "Clean up: remove the {{ job.createdCount }} workload(s) it created", variant: outline, size: sm }
-                          on:
-                            click:
-                              - { action: submit, endpoint: "/api/jobs/{{ job.id }}/cleanup", body: {}, into: resp }
-                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
-                        - { type: text, props: { value: "Destroys them with their volumes and deletes their buckets and queues." }, style: { font-size: 12, color: $color.muted } }
+                        - { type: text, props: { value: "Destroys the {{ job.createdCount }} workload(s) it created, with their volumes, and removes them." }, style: { font-size: 12, color: $color.muted } }
+                        - { type: ui-switch, props: { bind: cleanResources, label: "Delete their buckets and queues too (off keeps them, and ikit forgets them)" } }
+                        - type: if
+                          props: { when: "{{ storages.names.length > 0 }}" }
+                          children:
+                            - type: ui-field
+                              props: { label: Back up their databases first }
+                              children:
+                                - { type: ui-select, props: { bind: cleanBackup, options: "{{ storages.options }}" } }
+                                - { type: text, props: { value: "Every one is backed up before any is destroyed. A backup needs them deployed; if one can't be taken, nothing is removed." }, style: { font-size: 12, color: $color.muted } }
+                        - type: if
+                          props: { when: "{{ storages.names.length == 0 }}" }
+                          children:
+                            - { type: text, props: { value: "No backup storage in this org, so their databases can't be backed up first." }, style: { font-size: 12, color: $color.muted } }
+                        - type: element
+                          children:
+                            - type: ui-button
+                              props: { label: "Clean up: remove the {{ job.createdCount }} workload(s) it created", variant: outline, size: sm }
+                              on:
+                                click:
+                                  - { action: submit, endpoint: "/api/jobs/{{ job.id }}/cleanup", body: { resources: "{{ cleanResources }}", storage: "{{ cleanBackup }}" }, into: resp }
+                                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                 - type: if
                   props: { when: "{{ job.cleanedBy }}" }
                   children:
@@ -80,23 +99,31 @@ root:
                   children:
                     - type: element
                       props: { tag: li }
-                      style: { display: flex, align-items: center, gap: 10, padding: 6px 4px, font-size: 14 }
+                      style:
+                        display: flex
+                        align-items: center
+                        gap: 10
+                        padding: 6px 8px
+                        font-size: 14
+                        border-radius: 6
+                        border-left: "{{ s.status == 'succeeded' ? '3px solid var(--k-ok)' : s.status == 'failed' ? '3px solid var(--k-bad)' : s.status == 'running' ? '3px solid var(--k-info)' : '3px solid transparent' }}"
+                        background: "{{ s.status == 'succeeded' ? 'var(--k-ok-bg)' : s.status == 'failed' ? 'var(--k-bad-bg)' : s.status == 'running' ? 'var(--k-info-bg)' : 'transparent' }}"
                       children:
                         - type: if
                           props: { when: "{{ s.status == 'running' }}" }
-                          children: [ { type: ui-spinner, props: { size: 16 } } ]
+                          children: [ { type: ui-spinner, props: { size: 16 }, style: { color: var(--k-info) } } ]
                         - type: else
                           props: { when: "{{ s.status == 'succeeded' }}" }
-                          children: [ { type: ui-icon, props: { name: "status:circle-check", size: 16, label: Done }, style: { color: $color.primary } } ]
+                          children: [ { type: ui-icon, props: { name: "status:circle-check", size: 16, label: Done }, style: { color: var(--k-ok) } } ]
                         - type: else
                           props: { when: "{{ s.status == 'failed' }}" }
-                          children: [ { type: ui-icon, props: { name: "status:circle-x", size: 16, label: Failed }, style: { color: $color.destructive } } ]
+                          children: [ { type: ui-icon, props: { name: "status:circle-x", size: 16, label: Failed }, style: { color: var(--k-bad) } } ]
                         - type: else
                           props: { when: "{{ s.status == 'skipped' }}" }
                           children: [ { type: ui-icon, props: { name: "status:circle-stop", size: 16, label: Skipped }, style: { color: $color.muted } } ]
                         - type: else
                           children: [ { type: ui-icon, props: { name: "status:circle-dot", size: 16, label: Pending }, style: { color: $color.muted, opacity: 0.5 } } ]
-                        - { type: text, props: { value: "{{ s.label }}" }, style: { color: "{{ s.status == 'pending' ? 'var(--color-muted)' : 'inherit' }}" } }
+                        - { type: text, props: { value: "{{ s.label }}" }, style: { color: "{{ s.status == 'pending' || s.status == 'skipped' ? 'var(--color-muted)' : s.status == 'failed' ? 'var(--k-bad)' : 'inherit' }}", font-weight: "{{ s.status == 'running' || s.status == 'failed' ? 500 : 400 }}" } }
             - type: if
               props: { when: "{{ job.factList.length > 0 }}" }
               children:

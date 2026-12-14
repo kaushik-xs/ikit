@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT checksum FROM script_versions WHERE script_id = ? ORDER BY id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "checksum",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5b69fb194e1dc292fb5b749909cb298619a0e12dfdcd37c17ae0c1174e895d69"
+}

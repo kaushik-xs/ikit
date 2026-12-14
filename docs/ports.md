@@ -259,6 +259,32 @@ Good to know:
   records. If `ss` is missing, only container ports are checked; install `iproute2`.
 - Kubernetes targets are not probed.
 
+### A Caddy config ikit did not write
+
+When the host has Caddy (installed by ikit, adopted, or neither), the probe also reads its
+whole config through `caddy adapt --config /etc/caddy/Caddyfile`, so imports and snippets count.
+Sites that come from ikit's own site files are left out; the rest is "hand-written":
+
+- **Its upstream ports are kept free.** A `reverse_proxy localhost:3000` (or `127.0.0.1`, `[::1]`,
+  `:3000`, or one of the host's own addresses) holds 3000 even while that backend is down, so
+  ikit never auto-picks it. Upstreams like `app:8080` (a Docker name) or a unix socket hold no
+  host port. A port you choose yourself is not blocked, since the route may be meant for that
+  very service; `plan` only notes it:
+
+  ```
+  `api` publishes 3000:8080; host port 3000 on `vm-1` is the upstream of app.foo.com in the
+  hand-written Caddy config: fine if that route is meant for this service
+  ```
+
+- **Its domains can't get an ikit route.** Caddy refuses one host defined twice, so `route add`
+  and `expose` refuse a domain the hand-written config already serves. Remove that site from the
+  Caddyfile first, or use another domain.
+
+`ikit target edge status` lists these domains as "not ikit's", and `edge install` names them when
+it adopts the proxy. If the config can't be read (`caddy adapt` fails, for example on an
+unreadable import), `plan` and `target ports` say so and carry on without it. `{$VAR}`
+placeholders resolve from the probing shell, not from Caddy's service environment.
+
 ## Sharing a target with other orgs
 
 The probe only sees ports that are in use **now**. Another org may have published a port and
@@ -308,6 +334,7 @@ Never handed out: 1-1023 (privileged ports (ssh, http, https, …)), 9993 (ZeroT
 | `org-claim` | claimed by another org (see above), running or not                |
 | `container` | Docker publishes it for a container ikit does not manage          |
 | `process`   | a process listening on the host (name shown with root or sudo)    |
+| `proxy`     | an upstream or listen port in the hand-written Caddy config       |
 
 `ADDRESS` `*` means every address. `-o json` gives the same as JSON. The MCP server has the same
 view as the `target_ports` tool; a client limited to some workloads sees the org's other
