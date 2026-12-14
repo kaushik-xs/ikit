@@ -481,6 +481,7 @@ pub enum VersionCmd {
     },
     /// Pin a version to its image's current digest (docker buildx imagetools), so deploys
     /// use `image@sha256:…`. Required for envs in the org's `require_digest_envs`.
+    /// A service has one pinned version: the service's other versions are unpinned.
     Pin {
         name: String,
         #[arg(value_parser = parse_version_arg)]
@@ -960,12 +961,21 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
         }
         RegistryCmd::Version(VersionCmd::Pin { name, version }) => {
             let digest = app.registry_pin(&name, &version).await?;
+            // One pinned version per service: pinning this one unpins the rest.
+            let unpinned = app.registry_unpin_others(&name, &version).await?;
             if ctx.output == Output::Json {
-                return print_json(
-                    &serde_json::json!({ "service": name, "version": version, "digest": digest }),
-                );
+                return print_json(&serde_json::json!({
+                    "service": name,
+                    "version": version,
+                    "digest": digest,
+                    "unpinned": unpinned,
+                }));
             }
             println!("Pinned {name}@{version} to {digest}.");
+            if !unpinned.is_empty() {
+                let list: Vec<String> = unpinned.iter().map(ToString::to_string).collect();
+                println!("Unpinned {name} {}.", list.join(", "));
+            }
         }
         RegistryCmd::Search {
             query,

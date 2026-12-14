@@ -274,7 +274,8 @@ Setting up, joining, offboarding and recovering a shared org: [docs/team.md](doc
 
 Envs in the org's `require_digest_envs` (default `[prod]`) refuse to deploy images that are not
 pinned; `ikit plan` shows why. `ikit registry version pin` resolves the digest with
-`docker buildx imagetools inspect`.
+`docker buildx imagetools inspect`. A service has one pinned version at a time: pinning one
+clears the digest of its other versions.
 
 ### Deploys
 

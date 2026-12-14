@@ -383,7 +383,7 @@ Add a version. Without spec flags, the spec is copied from --from or the newest 
 
 #### `ikit registry version pin`
 
-Pin a version to its image's current digest (docker buildx imagetools), so deploys use `image@sha256:…`. Required for envs in the org's `require_digest_envs`
+Pin a version to its image's current digest (docker buildx imagetools), so deploys use `image@sha256:…`. Required for envs in the org's `require_digest_envs`. A service has one pinned version: the service's other versions are unpinned
 
 - `<NAME>`
 

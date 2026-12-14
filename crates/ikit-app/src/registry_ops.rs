@@ -242,6 +242,32 @@ impl App {
         Ok(manifest.digest)
     }
 
+    /// Clears the stored digest of every version of `service` but `keep`, so `keep` is its
+    /// one pinned version, and returns the versions unpinned. A version with the digest
+    /// written into its image (`image@sha256:…`) isn't touched.
+    pub async fn registry_unpin_others(
+        &self,
+        service: &str,
+        keep: &Version,
+    ) -> Result<Vec<Version>> {
+        let entry = self.registry_show(service).await?;
+        let mut unpinned = Vec::new();
+        for v in entry
+            .versions
+            .iter()
+            .filter(|v| &v.version != keep && v.digest.is_some())
+        {
+            let changes = VersionChanges {
+                digest: Some(None),
+                ..Default::default()
+            };
+            self.registry_version_update(service, &v.version, changes)
+                .await?;
+            unpinned.push(v.version.clone());
+        }
+        Ok(unpinned)
+    }
+
     /// Services of `workload` that must be pinned before deploying (its env is in the org's
     /// `require_digest_envs`) but are not.
     pub(crate) async fn unpinned_for_env(&self, workload: &str) -> Result<Vec<String>> {

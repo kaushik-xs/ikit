@@ -884,4 +884,39 @@ mod tests {
             Some(ikit_core::Generate::Hex32)
         );
     }
+
+    #[tokio::test]
+    async fn pinning_one_version_unpins_the_others() {
+        let (_dir, app, _) = app().await;
+        with_versions(&app, &["7.2.0", "7.4.0", "8.0.0"]).await;
+        let pin = |d: &str| VersionChanges {
+            digest: Some(Some(format!("sha256:{d}"))),
+            ..Default::default()
+        };
+        for (ver, d) in [("7.2.0", "aa"), ("7.4.0", "bb"), ("8.0.0", "cc")] {
+            app.registry_version_update("redis", &v(ver), pin(d))
+                .await
+                .unwrap();
+        }
+        let unpinned = app
+            .registry_unpin_others("redis", &v("8.0.0"))
+            .await
+            .unwrap();
+        assert_eq!(unpinned, [v("7.4.0"), v("7.2.0")]);
+        let entry = app.registry_show("redis").await.unwrap();
+        let digests: Vec<_> = entry
+            .versions
+            .iter()
+            .filter(|x| x.digest.is_some())
+            .map(|x| x.version.to_string())
+            .collect();
+        assert_eq!(digests, ["8.0.0"]);
+        // Nothing left to unpin the second time.
+        assert!(
+            app.registry_unpin_others("redis", &v("8.0.0"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
