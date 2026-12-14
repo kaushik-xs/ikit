@@ -125,6 +125,10 @@ pub struct EnvVar {
     /// In a saved stack: asked once per org, or per env (the default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_scope: Option<crate::recipe::AskScope>,
+    /// `ikit registry wire` leaves it as it is (`--keep`): ikit doesn't generate or build
+    /// it, so it stays asked, also when the service is wired again later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
 }
 
 string_enum! {

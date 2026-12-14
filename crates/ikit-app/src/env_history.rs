@@ -255,6 +255,7 @@ mod tests {
                     ask: None,
                     ask_key: None,
                     ask_scope: None,
+                    keep: false,
                 })
                 .collect(),
             ..Default::default()
@@ -359,6 +360,7 @@ mod tests {
             ask: None,
             ask_key: None,
             ask_scope: None,
+            keep: false,
         };
         let changes = crate::VersionChanges {
             env: vec![token],

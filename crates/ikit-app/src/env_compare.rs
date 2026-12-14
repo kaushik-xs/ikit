@@ -187,6 +187,7 @@ mod tests {
             ask: None,
             ask_key: None,
             ask_scope: None,
+            keep: false,
         };
         let changes = crate::VersionChanges {
             env: vec![var("LOG_LEVEL", Some("info")), var("POOL", None)],

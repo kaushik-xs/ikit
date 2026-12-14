@@ -438,6 +438,7 @@ fn db_hints(
 
 /// What ikit can set among `spec`'s values a person would be asked for. `keep` names vars to
 /// leave asked. A var that already has a default, a source or a generator is left alone.
+#[cfg(test)]
 pub fn plan(
     service: &str,
     category: Category,
@@ -446,9 +447,30 @@ pub fn plan(
     providers: &Providers,
     keep: &[String],
 ) -> Wiring {
+    plan_including(service, category, image, spec, providers, keep, &[])
+}
+
+/// [`plan`], also wiring the optional vars `include` names (no default, source or
+/// generator) as if they were asked: an optional DATABASE_URL then gets the service its
+/// own database user, which create-service-dbs makes.
+pub fn plan_including(
+    service: &str,
+    category: Category,
+    image: &str,
+    spec: &ServiceSpec,
+    providers: &Providers,
+    keep: &[String],
+    include: &[String],
+) -> Wiring {
     let mut w = Wiring::default();
     let mut env: BTreeMap<String, EnvVar> = BTreeMap::new();
-    let asked = |e: &&EnvVar| e.needs_value();
+    let asked = |e: &&EnvVar| {
+        e.needs_value()
+            || (include.contains(&e.name)
+                && e.default.is_none()
+                && e.from.is_none()
+                && e.generate.is_none())
+    };
     let kept = |n: &str| keep.iter().any(|k| k == n);
     let declared = |n: &str| spec.env_var(n);
     let ident_of = |s: &str| s.replace(['-', '.'], "_").to_lowercase();
@@ -871,6 +893,8 @@ pub struct WireReport {
     pub set: Vec<Wired>,
     pub asked: Vec<String>,
     pub hints: Vec<String>,
+    /// Vars ikit leaves as they are (`--keep`, kept in the registry), newest version.
+    pub kept: Vec<String>,
     /// Workload services running a changed version.
     pub affected: Vec<String>,
     /// Set when the org got the `create-service-dbs` script.
@@ -887,6 +911,21 @@ impl App {
         keep: &[String],
         dry_run: bool,
     ) -> Result<WireReport> {
+        self.registry_wire_including(service, keep, &[], &[], dry_run)
+            .await
+    }
+
+    /// [`Self::registry_wire`], also wiring the optional vars `include` names (see
+    /// [`plan_including`]). `keep` is kept in the registry (each var's `keep`), so a later
+    /// wiring leaves them too; `unkeep` lets ikit set them again.
+    pub async fn registry_wire_including(
+        &self,
+        service: &str,
+        keep: &[String],
+        include: &[String],
+        unkeep: &[String],
+        dry_run: bool,
+    ) -> Result<WireReport> {
         let registry = self.store.registry().list().await?;
         let entry = registry
             .iter()
@@ -899,41 +938,65 @@ impl App {
             set: vec![],
             asked: vec![],
             hints: vec![],
+            kept: vec![],
             affected: vec![],
             script_added: false,
             dry_run,
         };
         let mut planned = Vec::new();
         for (i, v) in entry.versions.iter().enumerate() {
-            let w = plan(
+            // Left alone: named now, or kept from an earlier wiring, unless let go.
+            let declared = |n: &str| v.spec.env_var(n).is_some();
+            let effective: Vec<String> = keep
+                .iter()
+                .filter(|n| declared(n))
+                .cloned()
+                .chain(v.spec.env.iter().filter(|e| e.keep).map(|e| e.name.clone()))
+                .filter(|n| !unkeep.contains(n))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let marks: Vec<(String, bool)> = v
+                .spec
+                .env
+                .iter()
+                .filter_map(|e| {
+                    let on = effective.contains(&e.name);
+                    (on != e.keep).then(|| (e.name.clone(), on))
+                })
+                .collect();
+            let w = plan_including(
                 service,
                 entry.service.category,
                 &v.image,
                 &v.spec,
                 &providers,
-                keep,
+                &effective,
+                include,
             );
             if i == 0 {
                 // Report the newest version's view.
                 report.set = w.set.clone();
                 report.asked = w.asked.clone();
                 report.hints = w.hints.clone();
+                report.kept = effective.clone();
             }
-            if !w.is_empty() {
+            if !w.is_empty() || !marks.is_empty() {
                 report.versions.push(v.version.to_string());
-                planned.push((v.version.clone(), w));
+                planned.push((v.version.clone(), w, marks));
             }
         }
-        let database = planned.iter().any(|(_, w)| w.database);
+        let database = planned.iter().any(|(_, w, _)| w.database);
         if dry_run {
             return Ok(report);
         }
-        for (version, w) in planned {
+        for (version, w, marks) in planned {
             let changes = VersionChanges {
                 env: w.env,
                 depends_on: w.depends_on,
                 ports: w.ports,
                 needs: w.needs,
+                keep: marks,
                 ..Default::default()
             };
             let done = self
@@ -1006,6 +1069,52 @@ mod tests {
 
     fn spec(yaml: &str) -> ServiceSpec {
         serde_yaml_ng::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn an_optional_database_url_named_in_include_gets_its_own_database_user() {
+        let s = ServiceSpec {
+            env: vec![EnvVar {
+                name: "HAWK_DATABASE_URL".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Optional: left alone unless named.
+        let w = plan(
+            "freightflow-hawkd",
+            Category::App,
+            "h:1",
+            &s,
+            &providers(),
+            &[],
+        );
+        assert!(w.set.is_empty());
+        let w = plan_including(
+            "freightflow-hawkd",
+            Category::App,
+            "h:1",
+            &s,
+            &providers(),
+            &[],
+            &["HAWK_DATABASE_URL".into()],
+        );
+        let set: Vec<&str> = w.set.iter().map(|x| x.name.as_str()).collect();
+        assert!(set.contains(&"HAWK_DATABASE_URL"), "{set:?}");
+        assert!(w.database, "create-service-dbs makes its database");
+        let env = |n: &str| w.env.iter().find(|e| e.name == n).cloned().unwrap();
+        assert_eq!(env("DB_NAME").default.as_deref(), Some("freightflow_hawkd"));
+        assert_eq!(
+            env("DB_USER").default.as_deref(),
+            Some("freightflow_hawkd_app")
+        );
+        assert!(env("DB_PASSWORD").generate.is_some());
+        assert!(
+            env("HAWK_DATABASE_URL")
+                .from
+                .unwrap()
+                .contains("{{env.DB_USER}}:{{env.DB_PASSWORD}}")
+        );
     }
 
     #[test]
@@ -1440,6 +1549,52 @@ mod tests {
                 spec("env:\n  - {name: DATABASE_URL, required: true}\n"),
             )],
         }
+    }
+
+    #[tokio::test]
+    async fn a_ruled_out_var_stays_asked_when_wired_again_until_let_go() {
+        let (_dir, app, _) = crate::testing::app().await;
+        let have_pg = app
+            .registry_list(&Default::default())
+            .await
+            .unwrap()
+            .iter()
+            .any(|e| e.service.name == "postgres");
+        if !have_pg {
+            let mut pg = app_def("postgres");
+            pg.category = Category::Data;
+            pg.versions = vec![ikit_core::registry::VersionDef::new(
+                semver::Version::new(17, 0, 0),
+                "postgres:17".into(),
+                spec("ports:\n  - {container: 5432}\n"),
+            )];
+            app.registry_add(pg).await.unwrap();
+        }
+        app.registry_add(app_def("orders")).await.unwrap();
+        let wired = |r: &WireReport| r.set.iter().any(|w| w.name == "DATABASE_URL");
+        // Ruled out: nothing set, and the registry remembers it.
+        let r = app
+            .registry_wire("orders", &["DATABASE_URL".into()], false)
+            .await
+            .unwrap();
+        assert!(!wired(&r) && r.kept == ["DATABASE_URL"], "{r:?}");
+        async fn var(app: &App) -> EnvVar {
+            let e = app.registry_show("orders").await.unwrap();
+            e.versions[0].spec.env_var("DATABASE_URL").cloned().unwrap()
+        }
+        let v = var(&app).await;
+        assert!(v.keep && v.from.is_none());
+        // Wired again (by hand, or when a provider is added): still left alone.
+        let r = app.registry_wire("orders", &[], true).await.unwrap();
+        assert!(!wired(&r) && r.kept == ["DATABASE_URL"]);
+        // Let go: ikit builds it.
+        let r = app
+            .registry_wire_including("orders", &[], &[], &["DATABASE_URL".into()], false)
+            .await
+            .unwrap();
+        assert!(wired(&r) && r.kept.is_empty(), "{r:?}");
+        let v = var(&app).await;
+        assert!(!v.keep && v.from.is_some());
     }
 
     #[tokio::test]

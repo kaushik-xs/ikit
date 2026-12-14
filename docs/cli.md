@@ -319,7 +319,9 @@ Let ikit set the values it can supply itself, so creating a workload asks only f
 
 - `<NAMES>` Services to wire
 - `--all` Every service in the registry
-- `--keep` Leave this var asked (repeatable)
+- `--keep` Leave this var asked: ikit doesn't generate or build it, now or when the service is wired again (kept in the registry) (repeatable)
+- `--unkeep` Let ikit set a var `--keep` left alone again (repeatable)
+- `--include` Also wire this optional var (no default) as if it were asked, e.g. an optional DATABASE_URL, which then gets the service its own database user (repeatable)
 - `--dry-run` Only say what would change
 - `-y`, `--yes` Skip the confirmation
 

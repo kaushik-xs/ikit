@@ -48,9 +48,17 @@ pub enum RegistryCmd {
         /// Every service in the registry.
         #[arg(long, conflicts_with = "names")]
         all: bool,
-        /// Leave this var asked (repeatable).
+        /// Leave this var asked: ikit doesn't generate or build it, now or when the service is
+        /// wired again (kept in the registry) (repeatable).
         #[arg(long = "keep", value_name = "VAR")]
         keep: Vec<String>,
+        /// Let ikit set a var `--keep` left alone again (repeatable).
+        #[arg(long = "unkeep", value_name = "VAR")]
+        unkeep: Vec<String>,
+        /// Also wire this optional var (no default) as if it were asked, e.g. an optional
+        /// DATABASE_URL, which then gets the service its own database user (repeatable).
+        #[arg(long = "include", value_name = "VAR")]
+        include: Vec<String>,
         /// Only say what would change.
         #[arg(long)]
         dry_run: bool,
@@ -597,6 +605,8 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             names,
             all,
             keep,
+            include,
+            unkeep,
             dry_run,
             yes,
         } => {
@@ -611,7 +621,10 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             };
             let mut plans = Vec::new();
             for n in &names {
-                plans.push(app.registry_wire(n, &keep, true).await?);
+                plans.push(
+                    app.registry_wire_including(n, &keep, &include, &unkeep, true)
+                        .await?,
+                );
             }
             let changing: Vec<String> = plans
                 .iter()
@@ -633,7 +646,8 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             let mut reports = Vec::new();
             for r in plans {
                 reports.push(if apply && !r.versions.is_empty() {
-                    app.registry_wire(&r.service, &keep, false).await?
+                    app.registry_wire_including(&r.service, &keep, &include, &unkeep, false)
+                        .await?
                 } else {
                     r
                 });
@@ -863,6 +877,7 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
                 needs: spec.needs,
                 remove_ports,
                 remove_env,
+                keep: vec![],
                 remove_volumes,
                 remove_depends_on,
                 remove_needs,
@@ -1387,6 +1402,9 @@ fn wire_text(r: &ikit_app::WireReport) -> String {
     }
     if !r.asked.is_empty() {
         out.push_str(&format!("\n  still asked: {}", r.asked.join(", ")));
+    }
+    if !r.kept.is_empty() {
+        out.push_str(&format!("\n  left alone (--keep): {}", r.kept.join(", ")));
     }
     for h in &r.hints {
         out.push_str(&format!("\n  hint: {h}"));

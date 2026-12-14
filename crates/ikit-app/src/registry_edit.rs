@@ -62,6 +62,9 @@ pub struct VersionChanges {
     pub replicas: Option<Option<u32>>,
     pub remove_ports: Vec<u16>,
     pub remove_env: Vec<String>,
+    /// Env vars to mark (true) or unmark as left alone by `ikit registry wire`
+    /// ([`ikit_core::EnvVar::keep`]); a var the version lacks is skipped.
+    pub keep: Vec<(String, bool)>,
     pub remove_volumes: Vec<String>,
     pub remove_depends_on: Vec<String>,
     pub remove_needs: Vec<String>,
@@ -95,6 +98,7 @@ impl VersionChanges {
             && self.depends_on.is_empty()
             && self.remove_ports.is_empty()
             && self.remove_env.is_empty()
+            && self.keep.is_empty()
             && self.remove_volumes.is_empty()
             && self.remove_depends_on.is_empty()
             && self.needs.is_empty()
@@ -351,8 +355,15 @@ impl App {
                 if var.secret {
                     var.generate = var.generate.or(existing.generate);
                 }
+                // Left alone by wiring until `keep` says otherwise.
+                var.keep = var.keep || existing.keep;
             }
             upsert(&mut def.env, var, |e| e.name.clone());
+        }
+        for (var, on) in c.keep {
+            if let Some(e) = def.env.iter_mut().find(|e| e.name == var) {
+                e.keep = on;
+            }
         }
         for (var, text) in c.env_descriptions {
             let Some(e) = def.env.iter_mut().find(|e| e.name == var) else {

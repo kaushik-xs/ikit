@@ -260,6 +260,7 @@ mod tests {
             ask: None,
             ask_key: None,
             ask_scope: None,
+            keep: false,
         }
     }
 
