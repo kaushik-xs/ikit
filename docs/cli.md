@@ -25,14 +25,15 @@ Create an org with its own state database, an empty registry and config
 
 ### `ikit org set`
 
-Change an org's display name, color or logo (default: the active org).
+Change an org's display name, color, logo or backup storage (default: the active org).
 
-e.g. `ikit org set --color '#22c55e'`, `ikit org set globex --color ""` (clears it).
+e.g. `ikit org set --color '#22c55e'`, `ikit org set globex --color ""` (clears it), `ikit org set --backup-storage dr`.
 
 - `<NAME>`
 - `--display-name` Pass "" to clear
 - `--color` #rrggbb, the console's accent for this org; pass "" to clear
 - `--logo` https:// image URL shown by the console; pass "" to clear
+- `--backup-storage` Storage for the org's disaster-recovery copy (`ikit org backup`), also the default for database backups. Best another bucket or account than the shared state. It must work without the org's secrets (as for `org remote set`). Pass "" to clear
 
 ### `ikit org list`
 
@@ -86,6 +87,48 @@ Show where the org's remote state lives
 Make the org local-only again; the remote state is left as it is
 
 - `-y`, `--yes`
+
+### `ikit org backup`
+
+Disaster-recovery copies of the org's state in its backup storage (`ikit org set --backup-storage <name>`), apart from the shared state
+
+#### `ikit org backup run`
+
+Copy the org's state to its backup storage, as a new copy if it changed since the newest one. Every command that changes the org also does this
+
+- `--storage` Storage to copy to (default: the org's backup storage)
+- `--keep` Afterwards keep only the newest N copies (default: keep all)
+
+#### `ikit org backup status`
+
+Show the backup storage and the newest copy
+
+#### `ikit org backup list`
+
+List the copies, newest first
+
+- `--limit`
+
+#### `ikit org backup schedule`
+
+Print a crontab line that makes a copy on a schedule
+
+- `--cron` 5-field cron expression
+- `--keep`
+
+### `ikit org recover`
+
+Create a local-only org from a disaster-recovery copy, e.g. s3://dr-bucket/ikit/dr/<org> (see `ikit org backup status`)
+
+- `<URL>` s3://bucket/prefix, az://container/prefix, gs://bucket/prefix or local:/folder/prefix
+- `--aws-profile` S3: named profile in ~/.aws/credentials (default: the environment)
+- `--region` S3: region (default: the AWS profile's, else us-east-1)
+- `--endpoint` S3-compatible endpoint, e.g. http://localhost:9000 for MinIO
+- `--account` Azure: storage account
+- `--credentials-file` GCS: service account key file
+- `--copy` Recover this copy instead of the newest, e.g. the last one before a bad change (see --list)
+- `--with-secrets` With --copy: also bring back that copy's secrets and who could read them. Off by default: an old copy may still let revoked keys in
+- `--list` List the copies, newest first, and recover nothing
 
 ### `ikit org secrets`
 
@@ -884,7 +927,7 @@ List objects under the storage's prefix
 
 ### `ikit storage rm`
 
-Remove a storage from ikit (refused while backups are catalogued in it)
+Remove a storage from ikit (refused while backups are catalogued in it, or it holds the org's shared state or is its backup storage)
 
 - `<NAME>`
 - `-y`, `--yes`
@@ -920,7 +963,7 @@ Back up and restore database services
 Dump each database of a database service of the workload to storage
 
 - `<SERVICE>`
-- `--storage` Storage to write to (default: the only one)
+- `--storage` Storage to write to (default: the org's backup storage, else the only one)
 - `--keep` Afterwards keep only the newest N backups of each of its databases
 
 ### `ikit backup list`

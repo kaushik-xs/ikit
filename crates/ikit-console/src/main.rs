@@ -12,6 +12,7 @@
 
 mod access;
 mod alerts;
+mod backup_storage;
 mod creds;
 mod drafts;
 mod env;
@@ -31,6 +32,7 @@ mod runbooks;
 mod scripts;
 mod security;
 mod setup;
+mod shared_state;
 mod stacks;
 mod timeline;
 mod version;
@@ -1487,9 +1489,18 @@ async fn org_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
     if ghcr_token.is_empty() && !ghcr_user.is_empty() {
         return bad("enter the GitHub token too, or leave the user empty");
     }
+    let backup = backup_storage::NewBackupStorage::from_form(&b);
+    if backup.wanted()
+        && let Err(e) = backup.check()
+    {
+        return bad(e);
+    }
     let mut steps = vec!["Create org", "Select it"];
     if !ghcr_token.is_empty() {
         steps.push("Registry login");
+    }
+    if backup.wanted() {
+        steps.extend(backup_storage::STEPS);
     }
     let id = app.jobs.start(
         request_key(&("org", &b)),
@@ -1519,6 +1530,12 @@ async fn org_create(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
                 ctx.step("Registry login");
                 setup::registry_login(&ctx, &name, "ghcr.io", &ghcr_user, &ghcr_token).await?;
             }
+            if backup.wanted() {
+                // The org exists either way: a failed backup storage is set up again on its
+                // Edit page.
+                ctx.link("Backups", format!("/orgs/edit?name={name}"));
+                backup_storage::add(&ctx, &name, &backup).await?;
+            }
             ctx.link("Targets", format!("/targets?org={name}"));
             Ok(())
         },
@@ -1547,7 +1564,7 @@ async fn org_edit_page(
     page(&app, "org-edit", "orgs", &format!("Edit {name}"), d).await
 }
 
-/// Sets an org's display name, color and logo (`ikit org set`).
+/// Sets an org's display name, color, logo and backup storage (`ikit org set`).
 async fn org_update(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
     let (name, display, color, logo) = (
         s(&b, "name"),
@@ -1567,7 +1584,11 @@ async fn org_update(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
     if !icon_ok(&logo) {
         return bad("the logo must be an https:// image address");
     }
-    let args: Vec<String> = vec![
+    let (backup, backup_was) = (s(&b, "backupStorage"), s(&b, "backupStorageWas"));
+    if !backup.is_empty() && !name_ok(&backup) {
+        return bad("pick a storage for the disaster-recovery copy");
+    }
+    let mut args: Vec<String> = vec![
         "org".into(),
         "set".into(),
         name.clone(),
@@ -1575,6 +1596,10 @@ async fn org_update(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
         format!("--color={color}"),
         format!("--logo={logo}"),
     ];
+    // Only when it changed: setting it checks the storage's credentials.
+    if backup != backup_was {
+        args.push(format!("--backup-storage={backup}"));
+    }
     let id = app.jobs.start(
         request_key(&("org-set", &b)),
         &format!("Edit org {name}"),
@@ -1587,6 +1612,54 @@ async fn org_update(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Respo
             ctx.link("Orgs", "/orgs".to_string());
             ctx.link("Edit it again", format!("/orgs/edit?name={name}"));
             Ok(())
+        },
+    );
+    started(id)
+}
+
+/// Creates a backup storage for an org and makes it the org's, with its first copy.
+async fn org_backup_storage(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let name = s(&b, "name");
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    let new = backup_storage::NewBackupStorage::from_form(&b);
+    if let Err(e) = new.check() {
+        return bad(e);
+    }
+    let id = app.jobs.start(
+        request_key(&("org-backup-storage", &b)),
+        &format!("Backup storage for {name}"),
+        "org",
+        &backup_storage::STEPS,
+        move |ctx| async move {
+            // Before the steps, so a failed one links back to the form too.
+            ctx.link("Back to the org", format!("/orgs/edit?name={name}"));
+            backup_storage::add(&ctx, &name, &new).await
+        },
+    );
+    started(id)
+}
+
+/// The org's shared state: share it, pull, push, restore, unlock or stop sharing.
+async fn org_remote(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let name = s(&b, "name");
+    if !name_ok(&name) {
+        return bad("no such org");
+    }
+    let op = match shared_state::Op::from_body(&b) {
+        Ok(op) => op,
+        Err(e) => return bad(e),
+    };
+    let steps = op.steps();
+    let id = app.jobs.start(
+        request_key(&("org-remote", &b)),
+        &op.title(&name),
+        "org",
+        &steps,
+        move |ctx| async move {
+            ctx.link("Back to the org", format!("/orgs/edit?name={name}"));
+            shared_state::run(&ctx, &name, &op).await
         },
     );
     started(id)
@@ -5600,6 +5673,8 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/secrets/new", get(secret_new))
         .route("/orgs/edit", get(org_edit_page))
         .route("/api/orgs/edit", post(org_update))
+        .route("/api/orgs/backup-storage", post(org_backup_storage))
+        .route("/api/orgs/remote", post(org_remote))
         .route("/orgs/secrets", get(org_secrets_page))
         .route("/api/orgs/secrets/init", post(org_secrets_init))
         .route("/api/orgs/secrets/grant", post(org_secrets_grant))

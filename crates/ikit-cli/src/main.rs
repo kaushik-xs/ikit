@@ -416,7 +416,16 @@ async fn run() -> anyhow::Result<()> {
         }
     }
     let Some(session) = session else {
-        return dispatch(&ctx, cli.command).await;
+        let result = dispatch(&ctx, cli.command).await;
+        // A local org has nothing to push: a command that may change it refreshes the
+        // disaster-recovery copy itself (a shared one does after its push, below).
+        if access == Access::Write
+            && let Some(org) = &org
+            && matches!(ikit_app::remote_spec(&ctx.paths, org), Ok(None))
+        {
+            dr_copy(&ctx, org).await;
+        }
+        return result;
     };
     for notice in session.notices() {
         warn(notice);
@@ -429,7 +438,10 @@ async fn run() -> anyhow::Result<()> {
     };
     match session.finish().await {
         Ok(SyncOutcome::Pushed { generation }) => {
-            eprintln!("remote: pushed generation {generation}")
+            eprintln!("remote: pushed generation {generation}");
+            if let Some(org) = &org {
+                dr_copy(&ctx, org).await;
+            }
         }
         Ok(SyncOutcome::Unpushed) => warn(
             "this command changed local state but does not take the remote lock; \
@@ -440,6 +452,28 @@ async fn run() -> anyhow::Result<()> {
         Err(e) => warn(format!("remote: {e}")),
     }
     result
+}
+
+/// After a command that may change the org (pushed, for a shared org), refreshes its
+/// disaster-recovery copy when it has a backup storage; nothing is written when the state
+/// is unchanged. Best-effort: the change itself is made already, so a failure only warns.
+async fn dr_copy(ctx: &Ctx, org: &str) {
+    match ikit_app::org_config(&ctx.paths, org) {
+        Ok(c) if c.backup_storage.is_some() => {}
+        _ => return,
+    }
+    let copied = async {
+        let app = ikit_app::App::open(&ctx.paths, org, ctx.secrets(org)?).await?;
+        Ok::<_, anyhow::Error>(app.org_backup_run(None, None, &command_line()).await?)
+    }
+    .await;
+    match copied {
+        Ok(r) if r.written => eprintln!("backup: copy {} in {}", r.head.generation, r.location),
+        Ok(_) => {}
+        Err(e) => warn(format!(
+            "backup: the disaster-recovery copy was not refreshed ({e}); run `ikit org backup run`"
+        )),
+    }
 }
 
 /// The command line as typed, recorded in the remote lock and HEAD.

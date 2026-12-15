@@ -32,6 +32,9 @@ pub struct OrgChanges {
     pub display_name: Option<Option<String>>,
     pub color: Option<Option<String>>,
     pub logo: Option<Option<String>>,
+    /// The storage for the org's disaster-recovery copy. Check it first with
+    /// `App::org_backup_check`: it must be reachable without the org's secrets.
+    pub backup_storage: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,6 +49,13 @@ pub struct OrgSummary {
     pub envs: Vec<String>,
     /// ACME account email for the org's certificates (`edge.acme_email`).
     pub acme_email: Option<String>,
+    /// The storage holding the org's shared state (`ikit org remote set`), if any.
+    pub state_storage: Option<String>,
+    /// Where the shared state lives, e.g. `s3://bucket/ikit/state/acme`; `None` when the org
+    /// is local-only.
+    pub remote: Option<String>,
+    /// The storage for the org's disaster-recovery copy (`ikit org backup`), if set.
+    pub backup_storage: Option<String>,
     pub workloads: usize,
     pub active: bool,
     pub dir: PathBuf,
@@ -160,12 +170,40 @@ pub fn org_reserve_port(paths: &Paths, org: &str, port: u16, reserve: bool) -> R
     Ok(changed)
 }
 
-/// Changes an org's display name, color and logo, editing only those lines of its
+/// Records (or clears) the storage the org's shared state lives in, keeping the rest of
+/// `config.yaml` as it is.
+pub(crate) fn set_state_storage(paths: &Paths, org: &str, storage: Option<&str>) -> Result<()> {
+    let mut config = org_config(paths, org)?;
+    if config.state_storage.as_deref() == storage {
+        return Ok(());
+    }
+    config.state_storage = storage.map(str::to_owned);
+    config.validate().map_err(AppError::Invalid)?;
+    let path = paths.org(org).config_file();
+    let text = set_top_level(
+        &fs::read_to_string(&path).unwrap_or_default(),
+        "state_storage",
+        storage,
+    );
+    if serde_yaml_ng::from_str::<Config>(&text).is_ok_and(|c| c == config) {
+        fs::write(&path, text)?;
+    } else {
+        write_org_config(paths, org, &config)?;
+    }
+    Ok(())
+}
+
+/// Changes an org's display name, color, logo and backup storage, editing only those lines of its
 /// `config.yaml` (comments and the rest stay as they are).
 pub async fn org_set(paths: &Paths, org: &str, changes: OrgChanges) -> Result<OrgSummary> {
-    if changes.display_name.is_none() && changes.color.is_none() && changes.logo.is_none() {
+    if changes.display_name.is_none()
+        && changes.color.is_none()
+        && changes.logo.is_none()
+        && changes.backup_storage.is_none()
+    {
         return Err(AppError::Invalid(
-            "nothing to change: pass --display-name, --color or --logo".to_owned(),
+            "nothing to change: pass --display-name, --color, --logo or --backup-storage"
+                .to_owned(),
         ));
     }
     let mut config = org_config(paths, org)?;
@@ -186,6 +224,12 @@ pub async fn org_set(paths: &Paths, org: &str, changes: OrgChanges) -> Result<Or
             .filter(|v| !v.trim().is_empty())
             .map(|l| l.trim().to_owned());
         text = set_top_level(&text, "logo", config.logo.as_deref());
+    }
+    if let Some(v) = changes.backup_storage {
+        config.backup_storage = v
+            .filter(|v| !v.trim().is_empty())
+            .map(|s| s.trim().to_owned());
+        text = set_top_level(&text, "backup_storage", config.backup_storage.as_deref());
     }
     config.validate().map_err(AppError::Invalid)?;
     // Only when the edited file then says exactly that.
@@ -320,6 +364,9 @@ async fn summary(paths: &Paths, name: &str, ctx: &Context) -> Result<OrgSummary>
         prefix: config.prefix,
         envs: config.envs,
         acme_email: config.edge.acme_email,
+        state_storage: config.state_storage,
+        remote: crate::remote_spec(paths, name)?.map(|s| s.describe()),
+        backup_storage: config.backup_storage,
         workloads,
         active: ctx.org.as_deref() == Some(name),
         dir: paths.org(name).dir,

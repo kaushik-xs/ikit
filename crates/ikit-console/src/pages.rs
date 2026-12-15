@@ -194,10 +194,166 @@ pub async fn orgs() -> Result<Json> {
                 "current": if o["active"] == true { "Current" } else { "" },
                 "color": o["color"].as_str().unwrap_or(""),
                 "logo": o["logo"].as_str().unwrap_or(""),
+                "state": state_label(o),
+                "backupStorage": o["backup_storage"].as_str().unwrap_or(""),
+                "backupSet": o["backup_storage"].is_string(),
             })
         })
         .collect();
-    Ok(json!({ "orgs": rows, "org": active(&orgs).unwrap_or_default() }))
+    let unprotected: Vec<String> = orgs
+        .iter()
+        .filter(|o| !o["backup_storage"].is_string())
+        .map(|o| st(&o["name"]))
+        .collect();
+    Ok(json!({
+        "orgs": rows,
+        "org": active(&orgs).unwrap_or_default(),
+        "unprotected": unprotected.join(", "),
+        "unprotectedCount": unprotected.len(),
+    }))
+}
+
+/// A recorded command line without the flags that only say how it ran (`--home <dir>`,
+/// `--no-input`), cut to fit a table cell.
+fn short_command(c: &str) -> String {
+    let mut out = Vec::new();
+    let mut words = c.split_whitespace();
+    while let Some(w) = words.next() {
+        match w {
+            "--home" => {
+                words.next();
+            }
+            "--no-input" => {}
+            w if w.starts_with("--home=") => {}
+            w => out.push(w),
+        }
+    }
+    let s = out.join(" ");
+    if s.chars().count() > 40 {
+        format!("{}…", s.chars().take(39).collect::<String>())
+    } else {
+        s
+    }
+}
+
+/// `user@host` without the host's domain.
+fn short_who(w: &str) -> String {
+    match w.split_once('@') {
+        Some((u, h)) => format!("{u}@{}", h.split('.').next().unwrap_or(h)),
+        None => w.to_string(),
+    }
+}
+
+/// A storage's location as `ikit storage list` describes it, from its JSON.
+fn describe_storage(s: &Json) -> String {
+    let scheme = match st(&s["provider"]).as_str() {
+        "local" => return format!("folder {}", st(&s["options"]["root"])),
+        "azure" => "az",
+        "gcs" => "gs",
+        _ => "s3",
+    };
+    let prefix = st(&s["prefix"]);
+    if prefix.is_empty() {
+        format!("{scheme}://{}", st(&s["bucket"]))
+    } else {
+        format!("{scheme}://{}/{prefix}", st(&s["bucket"]))
+    }
+}
+
+/// A shared org's sync state for its Edit page (`ikit org status` and `history`), or
+/// `{ on: false }` for a local-only one. Reading it reaches the remote.
+async fn shared(name: &str, o: &Json) -> Json {
+    let Some(remote) = o["remote"].as_str() else {
+        return json!({ "on": false });
+    };
+    let (sa, ha) = (
+        ["--org", name, "org", "status"],
+        ["--org", name, "org", "history", "--limit", "10"],
+    );
+    let (status, history) = tokio::join!(json_or(&sa, Json::Null), json_or(&ha, json!([])));
+    let local = status["local_generation"].as_u64();
+    let head = &status["head"];
+    let head_gen = head["generation"].as_u64();
+    let changes = status["local_changes"] == true;
+    let behind = match (local, head_gen) {
+        (Some(l), Some(h)) => h > l,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    let (tone, summary) = if status.is_null() {
+        ("warning", "Couldn't reach the remote state.".to_string())
+    } else if head.is_null() {
+        (
+            "destructive",
+            "The remote has no HEAD.json: it may have been deleted.".to_string(),
+        )
+    } else if changes && behind {
+        (
+            "warning",
+            format!(
+                "This machine has changes that were never pushed, and the remote moved on to generation {}. Pull, dropping them, then redo them.",
+                head_gen.unwrap_or(0)
+            ),
+        )
+    } else if changes {
+        (
+            "warning",
+            "This machine has changes that were never pushed: push them.".to_string(),
+        )
+    } else if behind {
+        (
+            "info",
+            format!(
+                "The remote is at generation {}: pull to catch up (any change does too).",
+                head_gen.unwrap_or(0)
+            ),
+        )
+    } else {
+        (
+            "success",
+            format!("Up to date at generation {}.", head_gen.unwrap_or(0)),
+        )
+    };
+    let lock = &status["lock"];
+    let history: Vec<Json> = arr(&history)
+        .iter()
+        .map(|h| {
+            json!({
+                "generation": h["generation"],
+                "label": format!("{}{}", h["generation"], if h["current"] == true { " (current)" } else { "" }),
+                "current": h["current"] == true,
+                "when": ago(&st(&h["written_at"])),
+                "by": h["written_by"].as_str().map(short_who).unwrap_or_else(|| "—".into()),
+                "command": h["command"].as_str().map(short_command).unwrap_or_else(|| "(no record)".into()),
+            })
+        })
+        .collect();
+    json!({
+        "on": true,
+        "remote": remote,
+        "storage": o["state_storage"].as_str().unwrap_or(""),
+        "reachable": !status.is_null(),
+        "tone": tone,
+        "summary": summary,
+        "local": local.map(|g| format!("Generation {g}, synced {}", ago(&st(&status["synced_at"])))).unwrap_or_else(|| "Never synced".into()),
+        "head": head_gen.map(|g| format!("Generation {g} · {} by {}", ago(&st(&head["written_at"])), st(&head["written_by"]))).unwrap_or_else(|| "—".into()),
+        "changes": changes,
+        "behind": behind,
+        "locked": !lock.is_null(),
+        "lock": if lock.is_null() { "Free".to_string() } else { format!("{} since {} ({})", st(&lock["holder"]), ago(&st(&lock["acquired_at"])), st(&lock["command"])) },
+        "history": history,
+        "cloneWith": format!("ikit org clone {remote}"),
+    })
+}
+
+/// Where an org's state lives, for a person: "Shared · s3://… (storage nas)" or "Only on
+/// this machine".
+fn state_label(o: &Json) -> String {
+    match (o["remote"].as_str(), o["state_storage"].as_str()) {
+        (Some(r), Some(s)) => format!("Shared · {r} (storage {s})"),
+        (Some(r), None) => format!("Shared · {r}"),
+        (None, _) => "Only on this machine".into(),
+    }
 }
 
 /// Colors offered for an org, besides any other picked by hand.
@@ -211,11 +367,61 @@ pub fn palette() -> Json {
 /// Edit an org: its display name, color and logo.
 pub async fn org_edit(name: &str) -> Result<Json> {
     let o = ik(&["org", "show", name]).await?;
+    let backup = o["backup_storage"].as_str().unwrap_or("").to_string();
+    let storages = arr(&json_or(&["--org", name, "storage", "list"], json!([])).await);
+    // Where the state can go: any storage but the backup one (a copy there would go with it).
+    let share_options: Vec<Json> = storages
+        .iter()
+        .filter(|s| s["name"] != o["backup_storage"])
+        .map(|s| json!({ "value": s["name"], "label": format!("{} · {}", st(&s["name"]), describe_storage(s)) }))
+        .collect();
+    let mut storage_options =
+        vec![json!({ "value": "", "label": "None (no disaster-recovery copy)" })];
+    storage_options.extend(storages.iter().map(|s| {
+        let n = st(&s["name"]);
+        let label = if s["name"] == o["state_storage"] {
+            format!("{n} (also holds the shared state)")
+        } else {
+            n.clone()
+        };
+        json!({ "value": n, "label": label })
+    }));
+    // Reading the newest copy reaches the storage: only when there is one.
+    let status = if backup.is_empty() {
+        json!({})
+    } else {
+        json_or(&["--org", name, "org", "backup", "status"], json!({})).await
+    };
+    let newest = if backup.is_empty() {
+        String::new()
+    } else {
+        match status["head"].as_object() {
+            Some(h) => format!(
+                "Copy {} · {} by {}",
+                h.get("generation").and_then(Json::as_u64).unwrap_or(0),
+                ago(h.get("written_at").and_then(Json::as_str).unwrap_or("")),
+                h.get("written_by").and_then(Json::as_str).unwrap_or("?"),
+            ),
+            None if status["storage"].is_string() => "None yet".into(),
+            None => "Couldn't reach the backup storage".into(),
+        }
+    };
+    let location = st(&status["location"]);
     Ok(json!({
         "orgName": o["name"],
         "displayName": o["display_name"].as_str().unwrap_or(""),
         "color": o["color"].as_str().unwrap_or(""),
         "logo": o["logo"].as_str().unwrap_or(""),
+        "state": state_label(&o),
+        "backupStorage": backup,
+        "storageOptions": storage_options,
+        "newestCopy": newest,
+        "recoverWith": if location.is_empty() { String::new() } else { format!("ikit org recover {location}") },
+        "shared": shared(name, &o).await,
+        "shareOptions": share_options,
+        "aws": crate::environment::aws_choices(
+            &json_or(&["--org", name, "profile", "list"], json!([])).await,
+        ),
         "palette": palette(),
         "crumbs": [ { "label": "Orgs", "href": "/orgs" }, { "label": format!("Edit {}", st(&o["name"])) } ],
     }))
@@ -616,9 +822,12 @@ pub async fn chrome(jobs: &Jobs) -> Json {
 
 pub async fn org_new() -> Result<Json> {
     let orgs = orgs_list().await.unwrap_or_default();
-    Ok(
-        json!({ "org": active(&orgs).unwrap_or_default(), "orgCount": orgs.len(), "palette": palette() }),
-    )
+    Ok(json!({
+        "org": active(&orgs).unwrap_or_default(),
+        "orgCount": orgs.len(),
+        "palette": palette(),
+        "aws": crate::environment::aws_choices(&Json::Null),
+    }))
 }
 
 /// A plan field's kind as a badge: (label, variant).
@@ -3614,6 +3823,19 @@ fn pin_label(v: &Json) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_commands_drop_how_they_ran() {
+        assert_eq!(
+            short_command("ikit --home /tmp/x --no-input storage add dr"),
+            "ikit storage add dr"
+        );
+        assert_eq!(short_command(&"a ".repeat(50)).chars().count(), 40);
+        assert_eq!(
+            short_who("me@Kaushiks-MacBook-Pro.local"),
+            "me@Kaushiks-MacBook-Pro"
+        );
+    }
 
     #[test]
     fn start_after_keeps_picks_and_refuses_loops() {

@@ -71,7 +71,12 @@ under the `ikit/` prefix:
 }
 ```
 
-To keep someone out of the backups, narrow both prefixes to `ikit/state/<org>/`.
+To keep someone out of the backups, narrow both prefixes to `ikit/state/<org>/`. A
+disaster-recovery copy in another bucket needs the same actions on `ikit/dr/<org>/` for
+whoever refreshes it (`DeleteObject` only for `--keep`). Leaving out `DeleteObject` does not
+protect it: `PutObject` can overwrite `HEAD.json` and the history. To keep copies from a bad
+actor or a bad credential, turn on bucket versioning with Object Lock (or a retention rule on
+noncurrent versions) for the DR bucket.
 
 ## Join an org (each new SRE)
 
@@ -178,6 +183,27 @@ ikit org secrets check          # exits 1 without a recovery key or with fewer t
 ```
 
 ## Recovery
+
+Keep a disaster-recovery copy apart from the shared state, in another bucket or account, with
+a storage whose credentials come from `~/.aws` like the state's:
+
+```sh
+ikit storage add dr --provider s3 --bucket <dr-bucket> --prefix ikit --profile dr
+ikit org set --backup-storage dr        # makes the first copy; each change adds one
+ikit org backup status                   # the newest copy, and the command that recovers it
+```
+
+Every change is copied, a bad one too, and copies are kept until you prune them
+(`ikit org backup run --keep N`, e.g. from `ikit org backup schedule --keep 200`).
+
+If the shared state is lost (bucket deleted, a bad change pushed and pruned):
+
+1. `ikit org recover s3://<dr-bucket>/ikit/dr/acme --aws-profile <yours> --list` lists the
+   copies, from any machine. Recover the newest, or the last good one with `--copy N`; that
+   builds a local-only org. An older copy keeps the newest copy's secrets and who can read
+   them unless you add `--with-secrets`.
+2. Share it again: `ikit org remote set --storage <a new or emptied location>`; teammates
+   `ikit org clone` it.
 
 If every person's key is lost:
 

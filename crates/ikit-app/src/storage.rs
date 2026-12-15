@@ -28,6 +28,20 @@ pub struct ObjectEntry {
     pub size: u64,
 }
 
+/// Whether `spec` (an org's remote) is `org`'s state area in `storage`.
+fn holds(storage: &Storage, spec: &ikit_core::RemoteSpec, org: &str) -> bool {
+    let prefix = [storage.prefix.as_str(), "state", org]
+        .iter()
+        .filter(|p| !p.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("/");
+    storage.provider == spec.provider
+        && storage.bucket == spec.bucket
+        && prefix == spec.prefix
+        && storage.options.root == spec.root
+}
+
 fn store_error(storage: &str) -> impl Fn(object_store::Error) -> AppError + '_ {
     move |e| AppError::Invalid(format!("storage `{storage}`: {e}"))
 }
@@ -94,10 +108,13 @@ impl App {
             .ok_or_else(|| AppError::NotFound(format!("storage `{name}`")))
     }
 
-    /// The storage `name`, or the only one there is when `name` is `None`.
+    /// The storage `name`, else the org's backup storage (`config.yaml`), else the only storage.
     pub(crate) async fn storage_or_default(&self, name: Option<&str>) -> Result<Storage> {
         if let Some(n) = name {
             return self.storage_show(n).await;
+        }
+        if let Some(n) = crate::orgs::org_config(&self.paths, &self.org.name)?.backup_storage {
+            return self.storage_show(&n).await;
         }
         let mut all = self.storage_list().await?;
         match all.len() {
@@ -106,22 +123,46 @@ impl App {
                 "no storage yet; add one with `ikit storage add`".to_owned(),
             )),
             _ => Err(AppError::Invalid(
-                "several storages exist; pass --storage <name>".to_owned(),
+                "several storages exist; pass --storage <name>, or make one the org's \
+                 default with `ikit org set --backup-storage <name>`"
+                    .to_owned(),
             )),
         }
     }
 
-    /// Removes a storage from ikit. Refused while backups are catalogued in it.
+    /// Removes a storage from ikit. Refused while backups are catalogued in it, or while
+    /// it holds the org's shared state or is its backup storage.
     pub async fn storage_remove(&self, name: &str) -> Result<()> {
-        let used: Vec<String> = self
-            .store
-            .storage()
-            .backups(None, None)
-            .await?
-            .into_iter()
-            .filter(|b| b.storage == name)
-            .map(|b| format!("backup {}", b.id))
-            .collect();
+        let config = crate::orgs::org_config(&self.paths, &self.org.name)?;
+        let mut used = Vec::new();
+        // Orgs made shared before `state_storage` was recorded: match by location.
+        let holds_state = match crate::remote_spec(&self.paths, &self.org.name)? {
+            Some(spec) => self
+                .store
+                .storage()
+                .get(name)
+                .await?
+                .is_some_and(|s| holds(&s, &spec, &self.org.name)),
+            None => false,
+        };
+        if config.state_storage.as_deref() == Some(name) || holds_state {
+            used.push(format!("org `{}`'s shared state", self.org.name));
+        }
+        if config.backup_storage.as_deref() == Some(name) {
+            used.push(format!(
+                "org `{}`'s backup storage (change it with `ikit org set --backup-storage`)",
+                self.org.name
+            ));
+        }
+        used.extend(
+            self.store
+                .storage()
+                .backups(None, None)
+                .await?
+                .into_iter()
+                .filter(|b| b.storage == name)
+                .map(|b| format!("backup {}", b.id)),
+        );
         if !used.is_empty() {
             return Err(AppError::InUse {
                 what: format!("storage `{name}`"),

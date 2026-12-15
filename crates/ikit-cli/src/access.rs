@@ -75,6 +75,8 @@ impl Command {
                 | OrgCmd::Push
                 | OrgCmd::AddEnv { .. }
                 | OrgCmd::Set { .. } => Write,
+                // Copies the org as it is at HEAD; changes nothing in it.
+                OrgCmd::Backup(_) => Read,
                 OrgCmd::Create { .. }
                 | OrgCmd::List
                 | OrgCmd::Show { .. }
@@ -82,6 +84,7 @@ impl Command {
                 | OrgCmd::Rm { .. }
                 | OrgCmd::Remote(_)
                 | OrgCmd::Clone { .. }
+                | OrgCmd::Recover { .. }
                 | OrgCmd::Pull { .. }
                 | OrgCmd::Status
                 | OrgCmd::History { .. }

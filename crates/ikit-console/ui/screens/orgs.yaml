@@ -1,5 +1,7 @@
 # Orgs: each has its own state, registry, secrets, targets and workloads.
-# Data: orgs [{ name, displayName, prefix, envs, workloads, active, current, color, logo }], org.
+# Data: orgs [{ name, displayName, prefix, envs, workloads, active, current, color, logo,
+#       state, backupStorage, backupSet }], org, unprotected (names without a backup
+#       storage, comma-separated), unprotectedCount.
 version: 1
 root:
   type: stack
@@ -10,6 +12,11 @@ root:
       children:
         - { type: include, props: { name: head-text, with: { title: Orgs, text: "The tenant boundary: an org owns its registry, targets, profiles, secrets and workloads." } } }
         - { type: ui-button, props: { label: Create org, icon: add, href: /orgs/new } }
+    - type: if
+      props: { when: "{{ unprotectedCount > 0 }}" }
+      children:
+        - type: ui-alert
+          props: { variant: warning, title: "{{ unprotectedCount == 1 ? 'An org has no disaster-recovery copy' : unprotectedCount + ' orgs have no disaster-recovery copy' }}", description: "{{ 'No backup storage is set for ' + unprotected + '. If its state is lost (this machine, or the bucket holding its shared state), it cannot be recovered. Pick a backup storage on its Edit page, in another bucket or account than its state.' }}" }
     - type: ui-card
       children:
         - type: if
@@ -46,6 +53,17 @@ root:
                 - { type: ui-data-table-column, props: { field: prefix, label: Names start with } }
                 - { type: ui-data-table-column, props: { field: envs, label: Environments } }
                 - { type: ui-data-table-column, props: { field: workloads, label: Workloads, align: right } }
+                - { type: ui-data-table-column, props: { field: state, label: State } }
+                - type: ui-data-table-column
+                  props: { field: backupStorage, label: Backups }
+                  children:
+                    - type: if
+                      props: { when: "{{ row.backupSet }}" }
+                      children: [ { type: ui-badge, props: { text: "{{ row.backupStorage }}", variant: success } } ]
+                    - type: if
+                      props: { when: "{{ !row.backupSet }}" }
+                      children:
+                        - { type: element, props: { tag: a }, attrs: { href: "/orgs/edit?name={{ row.name }}" }, children: [ { type: ui-badge, props: { text: Not set, variant: warning } } ] }
                 - type: ui-data-table-column
                   props: { id: menu, label: "", width: 56, sortable: false, hideable: false }
                   children:
@@ -58,7 +76,7 @@ root:
                             click:
                               - { action: submit, endpoint: /api/orgs/use, body: { name: "{{ row.name }}" }, into: resp }
                               - { action: navigate, url: "{{ resp.ok ? '/orgs' : '#notice' }}" }
-                        - { type: ui-menu-item, props: { label: "Edit name, color and logo…", href: "/orgs/edit?name={{ row.name }}" } }
+                        - { type: ui-menu-item, props: { label: "Edit, sharing and backups…", href: "/orgs/edit?name={{ row.name }}" } }
                         - { type: ui-menu-item, props: { label: Secrets, href: "/orgs/secrets?name={{ row.name }}" } }
                         - { type: ui-menu-item, props: { label: Targets, href: "/targets?org={{ row.name }}" } }
                         - { type: ui-menu-item, props: { label: Registry, href: "/registry?org={{ row.name }}" } }

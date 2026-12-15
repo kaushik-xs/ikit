@@ -149,6 +149,9 @@ Commands in workflow order. Full generated reference: `docs/cli.md`. Global flag
 | `backup run <svc> [--keep 7]` | pg_dump or mysqldump to storage with zstd | Before risky changes |
 | `backup list` / `restore <id>` / `prune --keep` | Restore replaces the DB | Recovery |
 | `backup schedule <svc> --cron` | Prints a crontab line (does not install it) | Recurring backups |
+| `org set --backup-storage <n>` | Links the org's disaster-recovery storage (also the default for `backup run`) | Once per org |
+| `org backup run [--keep N]` / `status` / `list` / `schedule` | Copies the org's state to `<prefix>/dr/<org>` | Automatic after every change; by hand or cron to prune |
+| `org recover s3://.../dr/acme [--list \| --copy N]` | Rebuilds a lost org, local-only | Disaster |
 
 ## 12. Team sharing (remote state)
 

@@ -32,6 +32,16 @@ pub struct Config {
     /// The org's logo, an `https://` image URL, shown by the console next to its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
+    /// The storage (see `ikit storage list`) the org's shared state was pushed to by
+    /// `ikit org remote set`. Recorded so every copy of the org knows where it lives, and so
+    /// that storage can't be removed while the state is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_storage: Option<String>,
+    /// The storage holding the org's disaster-recovery copy (`ikit org backup`), and the
+    /// default for database backups. Best kept apart from `state_storage`: another bucket,
+    /// ideally another account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_storage: Option<String>,
     /// Workload names are `{env}-{prefix}-{nnnnn}` by default. Homes created before orgs existed
     /// keep `wl`.
     #[serde(default = "legacy_prefix")]
@@ -131,6 +141,8 @@ impl Default for Config {
             display_name: None,
             color: None,
             logo: None,
+            state_storage: None,
+            backup_storage: None,
             prefix: legacy_prefix(),
             envs: DEFAULT_ENVS.map(String::from).to_vec(),
             require_digest_envs: default_digest_envs(),
@@ -162,6 +174,16 @@ impl Config {
             && !is_logo_url(l)
         {
             return Err(format!("invalid logo `{l}`: use an https:// image address"));
+        }
+        for (key, name) in [
+            ("state_storage", &self.state_storage),
+            ("backup_storage", &self.backup_storage),
+        ] {
+            if let Some(n) = name
+                && !crate::is_slug(n)
+            {
+                return Err(format!("invalid {key} `{n}`: use {}", crate::SLUG_RULE));
+            }
         }
         if !crate::is_slug(&self.prefix) || self.prefix.len() > 32 {
             return Err(format!(
@@ -263,6 +285,21 @@ mod tests {
         assert!(bad(|c| c.ports.range = [80, 90]));
         assert!(bad(|c| c.ports.range = [40000, 39999]));
         assert!(bad(|c| c.ports.range = [25000, 35000]));
+    }
+
+    #[test]
+    fn storage_links_are_optional_slugs() {
+        let c: Config = serde_yaml_ng::from_str("envs: [dev]\nbackup_storage: dr\n").unwrap();
+        assert_eq!(c.backup_storage.as_deref(), Some("dr"));
+        assert_eq!(c.state_storage, None);
+        assert!(c.validate().is_ok());
+        let yaml = serde_yaml_ng::to_string(&Config::default()).unwrap();
+        assert!(!yaml.contains("storage"));
+        let bad = Config {
+            backup_storage: Some("Not A Slug".into()),
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err());
     }
 
     #[test]

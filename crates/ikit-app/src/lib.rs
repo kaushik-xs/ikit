@@ -104,8 +104,9 @@ pub use registry_ghcr::{GhcrPackage, GhcrReport};
 pub use registry_ops::{ImageRef, SyncReport};
 pub use release::{PreparedVersion, VersionDeploy, VersionDeployReport};
 pub use remote::{
-    HistoryEntry, PullReport, Remote, RemoteOverrides, RemoteStatus, RestoreReport, Session,
-    SessionOptions, SyncOutcome, org_clone, org_history, org_lock_info, org_pull, org_restore,
+    HistoryEntry, OrgBackupReport, OrgBackupStatus, PullReport, RecoverReport, Remote,
+    RemoteOverrides, RemoteStatus, RestoreReport, Session, SessionOptions, SyncOutcome,
+    org_backup_copies, org_clone, org_history, org_lock_info, org_pull, org_recover, org_restore,
     org_status, org_unlock, remote_rm, remote_spec,
 };
 pub use resources::{

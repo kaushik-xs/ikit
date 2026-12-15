@@ -109,6 +109,9 @@ ikit org remote set --storage s3                  # share the org: state goes to
 ikit org clone s3://backups/ikit/state/acme --aws-profile me --region eu-central-1   # a teammate joins
 ikit org status | pull [--discard] | unlock --force | remote show | remote rm
 ikit org history | restore <gen> [--with-secrets] | push   # push: retry what a failed command left
+ikit org set --backup-storage dr                  # disaster-recovery copy: <prefix>/dr/<org> in `dr`
+ikit org backup run [--keep 30] | status | list | schedule --cron "0 3 * * *"
+ikit org recover s3://dr-bucket/ikit/dr/acme --aws-profile me [--list | --copy N]   # rebuild a lost org, local-only
 ikit identity create | show                       # this machine's key for encrypted org secrets
 ikit org secrets init [--recipient <key>]         # start secrets/org.age (any change does it too)
 ikit org secrets list | grant <key> --as alice [--env prod] | revoke <key|label> [--env prod]
@@ -186,6 +189,38 @@ ikit res rotate sim                                # new key; the next apply ret
   `aws` profile can hold keys itself or name a profile in `~/.aws/credentials` with
   `--set aws_profile=<name>` (static keys only; SSO and assume-role profiles are not supported).
 - `backup schedule` prints a crontab line; ikit never edits your crontab.
+- Without `--storage`, database backups go to the org's backup storage (below), else to the only
+  storage there is.
+
+### Org backups (disaster recovery)
+
+- `org set --backup-storage <name>` links a storage to the org (`backup_storage` in
+  `config.yaml`, so every copy of the org knows it) and makes the first copy; if that fails, the
+  setting is left as it was. It must be reachable without the org's
+  secrets, as for `org remote set`: the copy holds them. Use another bucket, ideally another
+  account, than the shared state: the remote state is a working copy, pruned after 90 days and 50
+  generations, and goes wherever its bucket goes.
+- `org backup run` writes the org's synced files (`state.db`, `config.yaml`, MCP files, encrypted
+  secrets and who can read them, saved stacks) to `<storage prefix>/dr/<org>/`, as a new copy
+  only when they changed since the newest one. Copies are kept until `--keep N`. The layout is
+  the remote state's (`HEAD.json`, `snapshots/`, `history/`); no identity key is ever in it.
+- Every command that changes the org adds a copy (a failure only warns): a shared org after
+  its push, a local-only one right after the command; from the CLI, the console and MCP alike.
+  A bad change is copied too; copies stay until `--keep` prunes them (`org backup schedule
+  --keep N` prints a crontab line that prunes).
+- `org recover <url>` rebuilds the org on any machine as a local-only org: the newest copy, or
+  `--copy N` (`--list` shows them). An older copy keeps the newest copy's secrets unless
+  `--with-secrets`. Secrets open with any key that could read them in that copy.
+- Every teammate needs an ikit with this feature before a shared org sets `backup_storage`: an
+  older one that rewrites `config.yaml` drops it.
+- `org show` and the console's Orgs pages show where the state lives and the backup storage,
+  and warn about orgs without one. The console creates a backup storage (S3 through a `~/.aws`
+  profile, or a folder) on an org's Edit page or while creating the org, and makes the first
+  copy; if that fails, the storage it added is removed again.
+- The same Edit page shares an org (pick a storage or create one; `org remote set`) and, for a
+  shared org, shows its sync state and lock and has Pull, Push, Unlock, Stop sharing and
+  Restore for each recent generation (`org pull | push | unlock | remote rm | restore`). `storage rm` refuses the storage holding the org's shared
+  state or its backups.
 
 ### Resources
 
