@@ -47,7 +47,8 @@ pub enum StorageCmd {
         name: String,
         prefix: Option<String>,
     },
-    /// Remove a storage from ikit (refused while backups are catalogued in it).
+    /// Remove a storage from ikit (refused while backups are catalogued in it, or it holds the
+    /// org's shared state or is its backup storage).
     #[command(alias = "remove")]
     Rm {
         name: String,

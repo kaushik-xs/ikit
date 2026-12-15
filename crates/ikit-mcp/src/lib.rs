@@ -431,6 +431,30 @@ impl IkitServer {
         }
     }
 
+    /// After a tool that may change the org (pushed, for a shared org), refreshes its
+    /// disaster-recovery copy when it has a backup storage; nothing is written when the
+    /// state is unchanged. Best-effort: the change is made already.
+    async fn dr_copy(&self, tool: &str) {
+        match ikit_app::org_config(&self.paths, &self.org) {
+            Ok(c) if c.backup_storage.is_some() => {}
+            _ => return,
+        }
+        let copied = match self.app().await {
+            Ok(app) => app
+                .org_backup_run(None, None, &format!("ikit mcp {tool}"))
+                .await
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        };
+        match copied {
+            Ok(r) if r.written => {
+                tracing::info!(generation = r.head.generation, "refreshed the DR copy")
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("the disaster-recovery copy was not refreshed: {e}"),
+        }
+    }
+
     async fn app(&self) -> Result<App, String> {
         let secrets = ikit_app::org_secret_store(&self.paths, &self.org, &self.identity)
             .map_err(|e| e.to_string())?;
@@ -1351,8 +1375,15 @@ impl ServerHandler for IkitServer {
             .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?
             .is_some();
         if !remote {
+            // A local org has nothing to push: a tool that may change it refreshes the
+            // disaster-recovery copy itself.
+            let name = request.name.to_string();
             let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-            return self.tool_router.call(tcc).await;
+            let result = self.tool_router.call(tcc).await;
+            if !READ_TOOLS.contains(&name.as_str()) {
+                self.dr_copy(&name).await;
+            }
+            return result;
         }
         let _turn = self.remote_turn.lock().await;
         let name = request.name.to_string();
@@ -1372,7 +1403,8 @@ impl ServerHandler for IkitServer {
             }
             match session.finish().await {
                 Ok(ikit_app::SyncOutcome::Pushed { generation }) => {
-                    tracing::info!(tool = %name, generation, "pushed remote state")
+                    tracing::info!(tool = %name, generation, "pushed remote state");
+                    self.dr_copy(&name).await;
                 }
                 Ok(ikit_app::SyncOutcome::Unpushed) => tracing::warn!(
                     tool = %name,

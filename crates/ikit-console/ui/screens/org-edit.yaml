@@ -1,17 +1,47 @@
-# Edit an org: its display name, color (the console's accent while it shows the org) and
-# logo (`ikit org set`). The page itself wears the org's current color.
-# Data: orgName, displayName, color, logo, palette, crumbs.
+# Edit an org: its display name, color (the console's accent while it shows the org), logo
+# and backup storage for its disaster-recovery copy (`ikit org set`). The page itself wears
+# the org's current color.
+# Data: orgName, displayName, color, logo, palette, crumbs, state, backupStorage,
+#       storageOptions [{ value, label }], newestCopy, recoverWith, aws (the ~/.aws choices:
+#       environment::aws_choices). A new backup storage is made on the page itself
+#       (/api/orgs/backup-storage), with its first copy.
+#       shared: { on, remote, storage, reachable, tone, summary, local, head, changes, behind,
+#       locked, lock, history [{ generation, label, current, when, by, command }], cloneWith }
+#       (pages::shared), shareOptions [{ value, label }]. Sharing, pull, push, restore,
+#       unlock and stop sharing go to /api/orgs/remote.
 version: 1
 state:
   displayName: '{{ displayName }}'
   color: '{{ color }}'
   logo: '{{ logo }}'
+  backup: '{{ backupStorage }}'
+  # '' until the person opens or closes the form: then open only when there's nothing to pick.
+  bsNew: ''
+  bsKind: s3
+  bsName: dr
+  bsPrefix: ikit
+  bsBucket: ''
+  bsAwsProfile: '{{ aws.awsPick }}'
+  bsRegion: '{{ aws.awsPickRegion }}'
+  bsEndpoint: ''
+  bsRoot: ''
+  # The shared-state card: a storage picked to share in, its new-storage form ('open' or
+  # ''), the generation a restore asks about.
+  shareStorage: ''
+  shareNew: ''
+  restoreGen: 0
+  restoreSecrets: false
 root:
   type: stack
   props: { gap: 20 }
   children:
     - { type: ui-breadcrumb, props: { items: "{{ crumbs }}" } }
-    - { type: include, props: { name: head-text, with: { title: "Edit {{ orgName }}", text: "How the org looks in the console. Its name, prefix and environments stay as they are." } } }
+    - { type: include, props: { name: head-text, with: { title: "Edit {{ orgName }}", text: "How the org looks in the console, and where its disaster-recovery copy goes. Its name, prefix and environments stay as they are." } } }
+    - type: if
+      props: { when: "{{ backupStorage == '' }}" }
+      children:
+        - type: ui-alert
+          props: { variant: warning, title: No disaster-recovery copy, description: "This org has no backup storage. If its state is lost (this machine, or the bucket holding its shared state), it cannot be recovered. Pick or create one under Backups below, ideally in another bucket or account than its state." }
     - type: element
       style: { display: grid, gap: 20, grid-template-columns: "minmax(0, 1fr) 320px", align-items: start, "@media (max-width: 1000px)": { grid-template-columns: "minmax(0, 1fr)" } }
       children:
@@ -30,13 +60,251 @@ root:
             - type: stack
               props: { gap: 12 }
               children:
-                - { type: text, props: { value: "The new color shows on the next page you open." }, attrs: { class: mut } }
+                - { type: text, props: { value: "The new color shows on the next page you open. A new backup storage is checked before it is saved." }, attrs: { class: mut } }
                 - type: ui-button
                   props: { label: Save }
                   style: { width: 100% }
                   on:
                     click:
-                      - { action: submit, endpoint: /api/orgs/edit, body: { name: "{{ orgName }}", displayName: "{{ displayName }}", color: "{{ color }}", logo: "{{ logo }}" }, into: resp }
+                      - { action: submit, endpoint: /api/orgs/edit, body: { name: "{{ orgName }}", displayName: "{{ displayName }}", color: "{{ color }}", logo: "{{ logo }}", backupStorage: "{{ backup }}", backupStorageWas: "{{ backupStorage }}" }, into: resp }
                       - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                 - { type: ui-button, props: { label: Secrets, variant: outline, href: "/orgs/secrets?name={{ orgName }}" }, style: { width: 100% } }
                 - { type: ui-button, props: { label: Back to orgs, variant: outline, href: /orgs }, style: { width: 100% } }
+        - type: ui-card
+          props: { title: Shared state }
+          style: { grid-column: 1 }
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: if
+                  props: { when: "{{ !shared.on }}" }
+                  children:
+                    - { type: text, props: { value: "Only on this machine. Share it to keep its state (and its encrypted secrets) in object storage, so teammates and other machines work on one copy: each change takes a lock, then pushes a new generation. Everyone sharing it needs an ikit with this version." }, attrs: { class: mut } }
+                    - type: ui-field
+                      props: { label: Keep the state in, description: "Its credentials must come from ~/.aws or the environment, not the org's secrets. Not the backup storage: a copy there would be lost with it." }
+                      children:
+                        - type: if
+                          props: { when: "{{ shareOptions.length > 0 }}" }
+                          children: [ { type: ui-select, props: { bind: shareStorage, options: "{{ shareOptions }}", placeholder: Pick a storage }, attrs: { aria-label: Storage for the shared state } } ]
+                        - type: if
+                          props: { when: "{{ shareOptions.length == 0 }}" }
+                          children: [ { type: text, props: { value: "No storage to share it in yet: add one below." }, attrs: { class: mut } } ]
+                    - type: if
+                      props: { when: "{{ shareNew != 'open' }}" }
+                      children:
+                        - type: element
+                          style: { display: flex, gap: 8, flex-wrap: wrap }
+                          children:
+                            - type: ui-button
+                              props: { label: Share it, disabled: "{{ shareStorage == '' }}" }
+                              on:
+                                click:
+                                  - { action: submit, endpoint: /api/orgs/remote, body: { name: "{{ orgName }}", op: share, storage: "{{ shareStorage }}" }, into: resp }
+                                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                            - type: ui-button
+                              props: { label: New storage…, icon: add, variant: outline }
+                              on: { click: [ { action: set_state, key: shareNew, value: open }, { action: set_state, key: bsNew, value: closed }, { action: set_state, key: bsName, value: state } ] }
+                    - type: if
+                      props: { when: "{{ shareNew == 'open' }}" }
+                      children:
+                        - type: element
+                          style: { border-top: "1px solid var(--k-border)", padding-top: 16 }
+                          children:
+                            - type: stack
+                              props: { gap: 12 }
+                              children:
+                                - { type: text, props: { value: New storage for the shared state }, style: { font-weight: 600 } }
+                                - { type: include, props: { name: backup-storage-form } }
+                                - type: element
+                                  style: { display: flex, gap: 8, justify-content: flex-end }
+                                  children:
+                                    - type: ui-button
+                                      props: { label: Cancel, variant: ghost }
+                                      on: { click: { action: set_state, key: shareNew, value: '' } }
+                                    - type: ui-button
+                                      props: { label: Create it and share the org, disabled: "{{ bsName == '' || (bsKind == 's3' && bsBucket == '') || (bsKind == 'folder' && bsRoot == '') }}" }
+                                      on:
+                                        click:
+                                          - { action: submit, endpoint: /api/orgs/remote, body: { name: "{{ orgName }}", op: share, bsKind: "{{ bsKind }}", bsName: "{{ bsName }}", bsBucket: "{{ bsBucket }}", bsPrefix: "{{ bsPrefix }}", bsAwsProfile: "{{ bsAwsProfile }}", bsRegion: "{{ bsRegion }}", bsEndpoint: "{{ bsEndpoint }}", bsRoot: "{{ bsRoot }}" }, into: resp }
+                                          - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                - type: if
+                  props: { when: "{{ shared.on }}" }
+                  children:
+                    - { type: ui-alert, props: { variant: "{{ shared.tone == 'success' ? 'default' : (shared.tone == 'info' ? 'default' : (shared.tone == 'destructive' ? 'destructive' : 'warning')) }}", title: "{{ shared.summary }}" } }
+                    - type: ui-description-list
+                      props: { divided: true }
+                      children:
+                        - { type: ui-description-item, props: { label: Remote, value: "{{ shared.storage == '' ? shared.remote : shared.remote + ' (storage ' + shared.storage + ')' }}" } }
+                        - { type: ui-description-item, props: { label: This machine, value: "{{ shared.local }}" } }
+                        - { type: ui-description-item, props: { label: Remote head, value: "{{ shared.head }}" } }
+                        - { type: ui-description-item, props: { label: Lock, value: "{{ shared.lock }}" } }
+                    - type: element
+                      style: { display: flex, gap: 8, flex-wrap: wrap }
+                      children:
+                        - type: if
+                          props: { when: "{{ !shared.changes }}" }
+                          children:
+                            - type: ui-button
+                              props: { label: Pull, icon: refresh, variant: "{{ shared.behind ? 'default' : 'outline' }}", disabled: "{{ !shared.reachable }}" }
+                              on:
+                                click:
+                                  - { action: submit, endpoint: /api/orgs/remote, body: { name: "{{ orgName }}", op: pull }, into: resp }
+                                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                        - type: if
+                          props: { when: "{{ shared.changes }}" }
+                          children:
+                            - type: ui-button
+                              props: { label: "Pull, dropping local changes…", variant: outline, disabled: "{{ !shared.reachable }}" }
+                              attrs: { command: show-modal, commandfor: pull-discard }
+                              on: { click: [ { action: set_state, key: resp, value: "{{ null }}" } ] }
+                        - type: ui-button
+                          props: { label: Push, icon: upload, variant: "{{ shared.changes && !shared.behind ? 'default' : 'outline' }}", disabled: "{{ !shared.changes || shared.behind || !shared.reachable }}" }
+                          on:
+                            click:
+                              - { action: submit, endpoint: /api/orgs/remote, body: { name: "{{ orgName }}", op: push }, into: resp }
+                              - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                        - type: if
+                          props: { when: "{{ shared.locked }}" }
+                          children:
+                            - type: ui-button
+                              props: { label: Unlock…, variant: outline }
+                              attrs: { command: show-modal, commandfor: unlock-confirm }
+                              on: { click: [ { action: set_state, key: resp, value: "{{ null }}" } ] }
+                        - type: ui-button
+                          props: { label: Stop sharing…, variant: ghost }
+                          attrs: { command: show-modal, commandfor: stop-confirm }
+                          on: { click: [ { action: set_state, key: resp, value: "{{ null }}" } ] }
+                    - type: if
+                      props: { when: "{{ shared.history.length > 0 }}" }
+                      children:
+                        - type: ui-data-table
+                          props: { rows: "{{ shared.history }}", rowKey: generation, pageSize: 10, title: History, emptyText: "No generations." }
+                          children:
+                            - { type: ui-data-table-column, props: { field: label, label: Generation } }
+                            - type: ui-data-table-column
+                              props: { id: restore, label: "", width: 110, sortable: false, hideable: false }
+                              children:
+                                - type: if
+                                  props: { when: "{{ !row.current }}" }
+                                  children:
+                                    - type: ui-button
+                                      props: { label: Restore…, size: sm, variant: outline }
+                                      attrs: { command: show-modal, commandfor: restore-confirm }
+                                      on: { click: [ { action: set_state, key: restoreGen, value: "{{ row.generation }}" }, { action: set_state, key: restoreSecrets, value: false }, { action: set_state, key: resp, value: "{{ null }}" } ] }
+                            - { type: ui-data-table-column, props: { field: when, label: When } }
+                            - { type: ui-data-table-column, props: { field: by, label: By } }
+                            - { type: ui-data-table-column, props: { field: command, label: Command } }
+                    - { type: ui-code-block, props: { code: "{{ shared.cloneWith }}", language: text, title: Teammates join with } }
+        - type: ui-card
+          props: { title: Backups }
+          style: { grid-column: 1 }
+          children:
+            - type: stack
+              props: { gap: 16 }
+              children:
+                - type: ui-description-list
+                  props: { divided: true }
+                  children:
+                    - { type: ui-description-item, props: { label: State, value: "{{ state }}" } }
+                    - { type: ui-description-item, props: { label: Newest copy, value: "{{ backupStorage == '' ? 'None: no backup storage' : newestCopy }}" } }
+                - type: ui-field
+                  props: { label: Backup storage, description: "Where the disaster-recovery copy goes; also the default for database backups. Every change to the org adds a copy there. Copies are kept until pruned (ikit org backup run --keep N)." }
+                  children: [ { type: ui-select, props: { bind: backup, options: "{{ storageOptions }}" }, attrs: { aria-label: Backup storage } } ]
+                - type: if
+                  props: { when: "{{ !(shareNew != 'open' && (bsNew == 'open' || (bsNew == '' && storageOptions.length <= 1))) }}" }
+                  children:
+                    - type: ui-button
+                      props: { label: New backup storage…, icon: add, variant: outline }
+                      on: { click: [ { action: set_state, key: bsNew, value: open }, { action: set_state, key: shareNew, value: '' }, { action: set_state, key: bsName, value: dr } ] }
+                - type: if
+                  props: { when: "{{ shareNew != 'open' && (bsNew == 'open' || (bsNew == '' && storageOptions.length <= 1)) }}" }
+                  children:
+                    - type: element
+                      style: { border-top: "1px solid var(--k-border)", padding-top: 16 }
+                      children:
+                        - type: stack
+                          props: { gap: 12 }
+                          children:
+                            - { type: text, props: { value: New backup storage }, style: { font-weight: 600 } }
+                            - { type: include, props: { name: backup-storage-form } }
+                            - type: element
+                              style: { display: flex, gap: 8, justify-content: flex-end }
+                              children:
+                                - type: if
+                                  props: { when: "{{ storageOptions.length > 1 }}" }
+                                  children:
+                                    - type: ui-button
+                                      props: { label: Cancel, variant: ghost }
+                                      on: { click: { action: set_state, key: bsNew, value: closed } }
+                                - type: ui-button
+                                  props: { label: Create it and make the first copy, disabled: "{{ bsName == '' || (bsKind == 's3' && bsBucket == '') || (bsKind == 'folder' && bsRoot == '') }}" }
+                                  on:
+                                    click:
+                                      - { action: submit, endpoint: /api/orgs/backup-storage, body: { name: "{{ orgName }}", bsKind: "{{ bsKind }}", bsName: "{{ bsName }}", bsBucket: "{{ bsBucket }}", bsPrefix: "{{ bsPrefix }}", bsAwsProfile: "{{ bsAwsProfile }}", bsRegion: "{{ bsRegion }}", bsEndpoint: "{{ bsEndpoint }}", bsRoot: "{{ bsRoot }}" }, into: resp }
+                                      - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+                - type: if
+                  props: { when: "{{ recoverWith != '' }}" }
+                  children:
+                    - { type: ui-code-block, props: { code: "{{ recoverWith }}", language: text, title: Recover on another machine } }
+    - type: ui-dialog
+      props: { id: pull-discard, title: Drop this machine's unpushed changes?, description: "Pull replaces this machine's copy of the org with the remote's newest generation. The changes made here and never pushed are lost; redo them afterwards." }
+      children:
+        - type: if
+          props: { when: "{{ resp && resp.error }}" }
+          children: [ { type: ui-alert, props: { variant: destructive, title: Not started, description: "{{ resp.error }}" } } ]
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: Drop them and pull, variant: destructive }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/orgs/remote, body: { name: "{{ orgName }}", op: pull, discard: true }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    - type: ui-dialog
+      props: { id: restore-confirm, title: "{{ 'Make generation ' + restoreGen + ' current again?' }}", description: "It is pushed as a new generation for everyone; the history is kept, so this can be undone the same way. Today's secrets and who can read them stay unless you bring that generation's back." }
+      children:
+        - { type: ui-switch, props: { label: "Also bring back its secrets and who could read them (may let revoked keys in again)", bind: restoreSecrets } }
+        - type: if
+          props: { when: "{{ resp && resp.error }}" }
+          children: [ { type: ui-alert, props: { variant: destructive, title: Not started, description: "{{ resp.error }}" } } ]
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: Restore it }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/orgs/remote, body: { name: "{{ orgName }}", op: restore, generation: "{{ restoreGen }}", withSecrets: "{{ restoreSecrets }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    - type: ui-dialog
+      props: { id: unlock-confirm, title: Remove the lock?, description: "{{ 'Held by ' + shared.lock + '. Only remove it if that command is no longer running: a writer that is still running would then fail to push.' }}" }
+      children:
+        - type: if
+          props: { when: "{{ resp && resp.error }}" }
+          children: [ { type: ui-alert, props: { variant: destructive, title: Not started, description: "{{ resp.error }}" } } ]
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: Remove the lock, variant: destructive }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/orgs/remote, body: { name: "{{ orgName }}", op: unlock }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    - type: ui-dialog
+      props: { id: stop-confirm, title: Stop sharing this org on this machine?, description: "This machine keeps its copy as a local-only org and stops pulling and pushing. The remote state is left as it is, for teammates still sharing it; share again later to pick a location." }
+      children:
+        - type: if
+          props: { when: "{{ resp && resp.error }}" }
+          children: [ { type: ui-alert, props: { variant: destructive, title: Not started, description: "{{ resp.error }}" } } ]
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: Stop sharing, variant: destructive }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/orgs/remote, body: { name: "{{ orgName }}", op: stop }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }

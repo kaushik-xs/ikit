@@ -1097,7 +1097,7 @@ impl App {
                 self.org.name
             )));
         }
-        let spec = self.spec_from_storage(storage, overrides).await?;
+        let spec = self.spec_from_storage(storage, "state", overrides).await?;
         let remote = Remote::open(&spec)?;
         if let Some((head, _)) = remote.head().await? {
             return Err(AppError::AlreadyExists(format!(
@@ -1110,18 +1110,31 @@ impl App {
         } else {
             Some(self.secrets_init(identity, vec![]).await?)
         };
-        let head = push_initial(&remote, &self.org, command).await?;
+        // Recorded before the first push, so generation 1 already says where it lives.
+        let before = org_config(&self.paths, &self.org.name)?.state_storage;
+        crate::orgs::set_state_storage(&self.paths, &self.org.name, Some(storage))?;
+        let head = match push_initial(&remote, &self.org, command).await {
+            Ok(head) => head,
+            Err(e) => {
+                let _ =
+                    crate::orgs::set_state_storage(&self.paths, &self.org.name, before.as_deref());
+                return Err(e);
+            }
+        };
         save_spec(&self.org, &spec)?;
         Ok((spec, head, secrets))
     }
 
+    /// The location `<storage prefix>/<area>/<org>` in storage `name`, with credentials that
+    /// work without the org's secrets (which are inside what is kept there).
     async fn spec_from_storage(
         &self,
         name: &str,
+        area: &str,
         overrides: RemoteOverrides,
     ) -> Result<RemoteSpec> {
         let storage = self.storage_show(name).await?;
-        let prefix = [storage.prefix.as_str(), "state", &self.org.name]
+        let prefix = [storage.prefix.as_str(), area, &self.org.name]
             .iter()
             .filter(|p| !p.is_empty())
             .copied()
@@ -1150,7 +1163,7 @@ impl App {
                     if overrides.aws_profile.is_none() && (has_keys || spec.aws_profile.is_none()) {
                         return Err(AppError::Invalid(format!(
                             "profile aws/{profile} keeps its keys in the org's secrets file, \
-                             which ikit can only read after fetching the remote; use a profile with `aws_profile` set, or pass \
+                             which ikit can only read once it has the org's state; use a profile with `aws_profile` set, or pass \
                              --aws-profile <name from ~/.aws/credentials>"
                         )));
                     }
@@ -1161,7 +1174,7 @@ impl App {
                 StorageProvider::Azure if has_keys => {
                     return Err(AppError::Invalid(format!(
                         "profile azure/{profile} keeps its client secret in the org's secrets \
-                         file, which ikit can only read after fetching the remote; use \
+                         file, which ikit can only read once it has the org's state; use \
                          a storage without a profile, so credentials come from the environment"
                     )));
                 }
@@ -1214,6 +1227,8 @@ pub fn remote_rm(paths: &Paths, org: &str) -> Result<RemoteSpec> {
     if sync.exists() {
         std::fs::remove_file(sync)?;
     }
+    // Local-only now: the storage no longer holds this copy's state.
+    crate::orgs::set_state_storage(paths, org, None)?;
     Ok(spec)
 }
 
@@ -1414,6 +1429,9 @@ async fn restore_into(
         secrets_restored: with_secrets,
     })
 }
+
+mod dr;
+pub use dr::{OrgBackupReport, OrgBackupStatus, RecoverReport, org_backup_copies, org_recover};
 
 #[cfg(test)]
 pub(crate) fn test_remote() -> Remote {

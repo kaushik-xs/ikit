@@ -8,7 +8,7 @@ pub enum BackupCmd {
     /// Dump each database of a database service of the workload to storage.
     Run {
         service: String,
-        /// Storage to write to (default: the only one).
+        /// Storage to write to (default: the org's backup storage, else the only one).
         #[arg(long)]
         storage: Option<String>,
         /// Afterwards keep only the newest N backups of each of its databases.
@@ -167,13 +167,18 @@ pub async fn run(ctx: &Ctx, cmd: BackupCmd) -> anyhow::Result<()> {
         } => {
             let storage = match storage {
                 Some(s) => s,
-                None => {
-                    let mut all = app.storage_list().await?;
-                    if all.len() != 1 {
-                        anyhow::bail!("pass --storage <name>");
+                None => match ikit_app::org_config(app.paths(), &app.org().name)?.backup_storage {
+                    Some(s) => s,
+                    None => {
+                        let mut all = app.storage_list().await?;
+                        if all.len() != 1 {
+                            anyhow::bail!(
+                                "pass --storage <name>, or set the org's with `ikit org set --backup-storage <name>`"
+                            );
+                        }
+                        all.remove(0).name
                     }
-                    all.remove(0).name
-                }
+                },
             };
             let line = app.backup_cron_line(&wl, &service, &storage, &cron, keep)?;
             println!("{line}");

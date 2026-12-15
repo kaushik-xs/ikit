@@ -27,9 +27,10 @@ pub enum OrgCmd {
         #[arg(long, value_name = "URL")]
         logo: Option<String>,
     },
-    /// Change an org's display name, color or logo (default: the active org).
+    /// Change an org's display name, color, logo or backup storage (default: the active org).
     ///
-    /// e.g. `ikit org set --color '#22c55e'`, `ikit org set globex --color ""` (clears it).
+    /// e.g. `ikit org set --color '#22c55e'`, `ikit org set globex --color ""` (clears it),
+    /// `ikit org set --backup-storage dr`.
     Set {
         name: Option<String>,
         /// Pass "" to clear.
@@ -41,6 +42,11 @@ pub enum OrgCmd {
         /// https:// image URL shown by the console; pass "" to clear.
         #[arg(long, value_name = "URL")]
         logo: Option<String>,
+        /// Storage for the org's disaster-recovery copy (`ikit org backup`), also the default
+        /// for database backups. Best another bucket or account than the shared state. It must
+        /// work without the org's secrets (as for `org remote set`). Pass "" to clear.
+        #[arg(long, value_name = "STORAGE")]
+        backup_storage: Option<String>,
     },
     /// List orgs; * marks the active one.
     #[command(alias = "ls")]
@@ -70,6 +76,42 @@ pub enum OrgCmd {
     /// Keep the org's state in object storage, so a team shares one copy.
     #[command(subcommand)]
     Remote(RemoteCmd),
+    /// Disaster-recovery copies of the org's state in its backup storage
+    /// (`ikit org set --backup-storage <name>`), apart from the shared state.
+    #[command(subcommand)]
+    Backup(OrgBackupCmd),
+    /// Create a local-only org from a disaster-recovery copy, e.g.
+    /// s3://dr-bucket/ikit/dr/<org> (see `ikit org backup status`).
+    Recover {
+        /// s3://bucket/prefix, az://container/prefix, gs://bucket/prefix or local:/folder/prefix.
+        url: String,
+        /// S3: named profile in ~/.aws/credentials (default: the environment).
+        #[arg(long)]
+        aws_profile: Option<String>,
+        /// S3: region (default: the AWS profile's, else us-east-1).
+        #[arg(long)]
+        region: Option<String>,
+        /// S3-compatible endpoint, e.g. http://localhost:9000 for MinIO.
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Azure: storage account.
+        #[arg(long)]
+        account: Option<String>,
+        /// GCS: service account key file.
+        #[arg(long)]
+        credentials_file: Option<PathBuf>,
+        /// Recover this copy instead of the newest, e.g. the last one before a bad change
+        /// (see --list).
+        #[arg(long, value_name = "N")]
+        copy: Option<u64>,
+        /// With --copy: also bring back that copy's secrets and who could read them. Off by
+        /// default: an old copy may still let revoked keys in.
+        #[arg(long, requires = "copy")]
+        with_secrets: bool,
+        /// List the copies, newest first, and recover nothing.
+        #[arg(long, conflicts_with_all = ["copy", "with_secrets"])]
+        list: bool,
+    },
     /// Keep the org's secrets in an encrypted file that travels with its state, readable by
     /// the keys you grant.
     #[command(subcommand)]
@@ -219,6 +261,36 @@ pub enum SecretsCmd {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum OrgBackupCmd {
+    /// Copy the org's state to its backup storage, as a new copy if it changed since the
+    /// newest one. Every command that changes the org also does this.
+    Run {
+        /// Storage to copy to (default: the org's backup storage).
+        #[arg(long)]
+        storage: Option<String>,
+        /// Afterwards keep only the newest N copies (default: keep all).
+        #[arg(long)]
+        keep: Option<u64>,
+    },
+    /// Show the backup storage and the newest copy.
+    Status,
+    /// List the copies, newest first.
+    #[command(alias = "ls")]
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Print a crontab line that makes a copy on a schedule.
+    Schedule {
+        /// 5-field cron expression.
+        #[arg(long, default_value = "0 3 * * *")]
+        cron: String,
+        #[arg(long)]
+        keep: Option<u64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum RemoteCmd {
     /// Push the org to <storage prefix>/state/<org> in a storage, as generation 1. The
     /// storage's profile must not keep keys in the keychain (use `aws_profile`).
@@ -331,17 +403,66 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
             display_name,
             color,
             logo,
+            backup_storage,
         } => {
             let name = match name {
                 Some(n) => n,
                 None => ikit_app::resolve_org(&ctx.paths, ctx.org.as_deref())?,
             };
+            let backup_storage = backup_storage.map(|b| Some(b).filter(|b| !b.is_empty()));
+            let backup_before = ikit_app::org_config(&ctx.paths, &name)?.backup_storage;
+            if let Some(Some(storage)) = &backup_storage {
+                // Recovering must not need what is lost: refuse credentials kept in the
+                // org's secrets file before recording it.
+                let app = ikit_app::App::open(&ctx.paths, &name, ctx.secrets(&name)?).await?;
+                let spec = app.org_backup_check(storage).await?;
+                if ikit_app::org_config(&ctx.paths, &name)?
+                    .state_storage
+                    .as_deref()
+                    == Some(storage.as_str())
+                {
+                    crate::warn(format!(
+                        "`{storage}` also holds the org's shared state: a copy there is lost \
+                         with it if that bucket or account is; prefer another"
+                    ));
+                }
+                if ctx.output == Output::Table {
+                    println!("Disaster-recovery copies go to {}.", spec.describe());
+                }
+            }
             let changes = ikit_app::OrgChanges {
                 display_name: display_name.map(|d| Some(d).filter(|d| !d.is_empty())),
                 color: color.map(|c| Some(c).filter(|c| !c.is_empty())),
                 logo: logo.map(|l| Some(l).filter(|l| !l.is_empty())),
+                backup_storage: backup_storage.clone(),
             };
-            let org = ikit_app::org_set(&ctx.paths, &name, changes).await?;
+            let mut org = ikit_app::org_set(&ctx.paths, &name, changes).await?;
+            // A backup storage with no copy in it protects nothing: make the first one now,
+            // which also proves the storage is reachable, and put the old setting back if not.
+            if let Some(Some(storage)) = &backup_storage
+                && backup_before.as_ref() != Some(storage)
+            {
+                let app = ikit_app::App::open(&ctx.paths, &name, ctx.secrets(&name)?).await?;
+                match app.org_backup_run(None, None, &crate::command_line()).await {
+                    Ok(r) => {
+                        if ctx.output == Output::Table {
+                            println!("Made copy {} in {}.", r.head.generation, r.location);
+                        }
+                    }
+                    Err(e) => {
+                        let revert = ikit_app::OrgChanges {
+                            backup_storage: Some(backup_before),
+                            ..Default::default()
+                        };
+                        ikit_app::org_set(&ctx.paths, &name, revert).await?;
+                        anyhow::bail!(
+                            "the first disaster-recovery copy in `{storage}` failed, so the \
+                             backup storage was not changed: {e}"
+                        );
+                    }
+                }
+                org = ikit_app::org_show(&ctx.paths, &name).await?;
+            }
             if ctx.output == Output::Json {
                 return print_json(&org);
             }
@@ -428,6 +549,49 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
             }
         }
         OrgCmd::Remote(cmd) => remote(ctx, cmd).await?,
+        OrgCmd::Backup(cmd) => backup(ctx, cmd).await?,
+        OrgCmd::Recover {
+            url,
+            aws_profile,
+            region,
+            endpoint,
+            account,
+            credentials_file,
+            copy,
+            with_secrets,
+            list,
+        } => {
+            let mut spec = RemoteSpec::parse_url(&url).map_err(anyhow::Error::msg)?;
+            spec.aws_profile = aws_profile;
+            spec.region = region;
+            spec.endpoint = endpoint;
+            spec.account = account;
+            spec.credentials_file = credentials_file;
+            if list {
+                let copies = ikit_app::org_backup_copies(&spec, 50).await?;
+                if ctx.output == Output::Json {
+                    return print_json(&copies);
+                }
+                print_copies(&copies);
+                return Ok(());
+            }
+            let r = ikit_app::org_recover(&ctx.paths, spec, copy, with_secrets).await?;
+            if ctx.output == Output::Json {
+                return print_json(&r);
+            }
+            let name = &r.org;
+            println!(
+                "Recovered org `{name}` from copy {} of {}, as a local-only org.",
+                r.copy, r.newest.generation
+            );
+            if !r.secrets_from_copy {
+                println!(
+                    "Its secrets and who can read them are the newest copy's (pass --with-secrets for copy {}'s).",
+                    r.copy
+                );
+            }
+            println!("Share it again with `ikit --org {name} org remote set --storage <name>`.");
+        }
         OrgCmd::Secrets(cmd) => secrets(ctx, cmd).await?,
         OrgCmd::Clone {
             url,
@@ -562,6 +726,107 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+async fn backup(ctx: &Ctx, cmd: OrgBackupCmd) -> anyhow::Result<()> {
+    let app = ctx.app().await?;
+    match cmd {
+        OrgBackupCmd::Run { storage, keep } => {
+            let report = app
+                .org_backup_run(storage.as_deref(), keep, &crate::command_line())
+                .await?;
+            if ctx.output == Output::Json {
+                return print_json(&report);
+            }
+            if report.written {
+                println!(
+                    "Copied org `{}` to {} (copy {}).",
+                    report.org, report.location, report.head.generation
+                );
+            } else {
+                println!(
+                    "Org `{}` is unchanged since copy {} in {} ({}).",
+                    report.org,
+                    report.head.generation,
+                    report.location,
+                    report.head.written_at.format("%Y-%m-%d %H:%M UTC")
+                );
+            }
+            if report.pruned > 0 {
+                println!("Deleted {} older copies.", report.pruned);
+            }
+        }
+        OrgBackupCmd::Status => {
+            let status = app.org_backup_status(None).await?;
+            if ctx.output == Output::Json {
+                return print_json(&status);
+            }
+            let (Some(storage), Some(location)) = (&status.storage, &status.location) else {
+                crate::warn(format!(
+                    "org `{}` has no backup storage, so no disaster-recovery copy; set one \
+                     with `ikit org set --backup-storage <name>`",
+                    status.org
+                ));
+                return Ok(());
+            };
+            let mut t = table(&[]);
+            t.add_row(vec!["storage".to_owned(), storage.clone()]);
+            t.add_row(vec!["location".to_owned(), location.clone()]);
+            t.add_row(vec![
+                "newest copy".to_owned(),
+                match &status.head {
+                    Some(h) => format!(
+                        "{} by {} at {}",
+                        h.generation,
+                        h.written_by,
+                        h.written_at.format("%Y-%m-%d %H:%M UTC")
+                    ),
+                    None => "none yet (`ikit org backup run`)".to_owned(),
+                },
+            ]);
+            t.add_row(vec![
+                "recover with".to_owned(),
+                format!("ikit org recover {location}"),
+            ]);
+            println!("{t}");
+        }
+        OrgBackupCmd::List { limit } => {
+            let (location, copies) = app.org_backup_history(None, limit).await?;
+            if ctx.output == Output::Json {
+                return print_json(&copies);
+            }
+            if copies.is_empty() {
+                println!("No copies in {location} yet. Make one with `ikit org backup run`.");
+                return Ok(());
+            }
+            print_copies(&copies);
+        }
+        OrgBackupCmd::Schedule { cron, keep } => {
+            // Fails early when there is nowhere to copy to.
+            app.org_backup_status(None).await?.storage.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "set a backup storage first: `ikit org set --backup-storage <name>`"
+                )
+            })?;
+            println!("{}", app.org_backup_cron_line(&cron, keep)?);
+            eprintln!("Add this line with `crontab -e` (ikit does not change your crontab).");
+        }
+    }
+    Ok(())
+}
+
+/// DR copies, newest first; * marks the newest.
+fn print_copies(copies: &[ikit_app::HistoryEntry]) {
+    let mut t = table(&["COPY", "WHEN", "BY", "COMMAND"]);
+    for h in copies {
+        t.add_row(vec![
+            format!("{}{}", h.generation, if h.current { " *" } else { "" }),
+            h.written_at.format("%Y-%m-%d %H:%M").to_string(),
+            h.written_by.clone().unwrap_or_default(),
+            h.command.clone().unwrap_or_default(),
+        ]);
+    }
+    println!("{t}");
 }
 
 async fn remote(ctx: &Ctx, cmd: RemoteCmd) -> anyhow::Result<()> {
@@ -962,6 +1227,18 @@ fn render(o: &OrgSummary) {
     if let Some(e) = &o.acme_email {
         t.add_row(vec!["acme email".to_owned(), e.clone()]);
     }
+    let state = match (&o.remote, &o.state_storage) {
+        (Some(r), Some(s)) => format!("{r} (storage {s})"),
+        (Some(r), None) => r.clone(),
+        (None, _) => "local only".to_owned(),
+    };
+    t.add_row(vec!["state".to_owned(), state]);
+    t.add_row(vec![
+        "backup storage".to_owned(),
+        o.backup_storage.clone().unwrap_or_else(|| {
+            "not set: no disaster-recovery copy (`ikit org set --backup-storage <name>`)".to_owned()
+        }),
+    ]);
     t.add_row(vec!["workloads".to_owned(), o.workloads.to_string()]);
     t.add_row(vec!["folder".to_owned(), o.dir.display().to_string()]);
     println!("{t}");

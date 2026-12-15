@@ -347,6 +347,14 @@ async fn remote_set_clone_pull_and_status_over_a_folder() {
         secrets.is_some(),
         "keychain secrets moved to the encrypted file"
     );
+    assert_eq!(
+        org_config(&alice, "acme").unwrap().state_storage.as_deref(),
+        Some("nas")
+    );
+    assert!(
+        matches!(app.storage_remove("nas").await, Err(AppError::InUse { .. })),
+        "the storage holding the shared state stays"
+    );
     drop(app);
     assert_eq!(spec.prefix, "ikit/state/acme");
     assert_eq!(head.generation, 1);
@@ -399,8 +407,14 @@ async fn remote_set_clone_pull_and_status_over_a_folder() {
     assert!(report.discarded_local_changes);
     assert_eq!(storages(&bob).await, ["nas", "second"]);
 
+    assert_eq!(
+        org_config(&bob, "acme").unwrap().state_storage.as_deref(),
+        Some("nas"),
+        "the link travels with the state"
+    );
     remote_rm(&bob, "acme").unwrap();
     assert!(remote_spec(&bob, "acme").unwrap().is_none());
+    assert_eq!(org_config(&bob, "acme").unwrap().state_storage, None);
 }
 
 #[tokio::test]

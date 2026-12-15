@@ -64,6 +64,60 @@ state:
   opened: null
   switchOrg: '{{ currentOrg }}'
 fragments:
+  # A new backup storage for the org's disaster-recovery copy (backup_storage.rs). Uses the
+  # screen's state keys bsKind ('s3' | 'folder'), bsName, bsBucket, bsPrefix, bsAwsProfile,
+  # bsRegion, bsEndpoint, bsRoot, and `aws` (environment::aws_choices).
+  backup-storage-form:
+    type: stack
+    props: { gap: 12 }
+    children:
+      - type: ui-field
+        props: { label: Where }
+        children:
+          - type: ui-radio-group
+            props: { bind: bsKind, options: [ { value: s3, label: "Amazon S3 (or S3-compatible), with a ~/.aws profile" }, { value: folder, label: "A folder: a local disk or a mounted share" } ] }
+      - type: element
+        style: { display: grid, gap: 12, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)" }
+        children:
+          - type: ui-field
+            props: { label: Name in ikit, description: "e.g. dr", error: "{{ bsName != lower(bsName) || replace(bsName, '_', '') != bsName || replace(bsName, '.', '') != bsName || replace(bsName, ' ', '') != bsName ? 'Lowercase letters, digits and - only' : '' }}" }
+            children: [ { type: ui-input, props: { bind: bsName, placeholder: dr }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+          - type: ui-field
+            props: { label: Prefix, description: "Copies go under <prefix>/dr/<org>/" }
+            children: [ { type: ui-input, props: { bind: bsPrefix, placeholder: ikit }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+      - type: if
+        props: { when: "{{ bsKind == 's3' }}" }
+        children:
+          - type: element
+            style: { display: grid, gap: 12, grid-template-columns: "minmax(0, 1fr) minmax(0, 1fr)" }
+            children:
+              - type: ui-field
+                props: { label: Bucket, description: "Best another bucket, ideally another account, than the org's state." }
+                children: [ { type: ui-input, props: { bind: bsBucket, placeholder: acme-ikit-dr }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+              - type: ui-field
+                props: { label: Region }
+                children: [ { type: ui-combobox, props: { options: "{{ aws.awsRegionOptions }}", bind: bsRegion, placeholder: Pick a region, noOptionsText: No such region } } ]
+              - type: ui-field
+                props: { label: "~/.aws profile", description: "{{ aws.awsProfiles.length == 0 ? 'No profiles in ~/.aws: type one, or leave it empty for the default AWS credentials.' : 'Its keys write the copies. They stay in ~/.aws, never in the org: recovering must not need the org.' }}" }
+                children:
+                  - type: if
+                    props: { when: "{{ aws.awsProfiles.length > 0 }}" }
+                    children:
+                      - type: ui-combobox
+                        props: { options: "{{ aws.awsProfiles }}", bind: bsAwsProfile, placeholder: Pick a profile, noOptionsText: "No such profile in ~/.aws" }
+                        on: { change: { action: set_state, key: bsRegion, value: "{{ aws.awsRegionOf[bsAwsProfile] ? aws.awsRegionOf[bsAwsProfile] : bsRegion }}" } }
+                  - type: if
+                    props: { when: "{{ aws.awsProfiles.length == 0 }}" }
+                    children: [ { type: ui-input, props: { bind: bsAwsProfile, placeholder: "default" }, attrs: { autocomplete: "off" } } ]
+              - type: ui-field
+                props: { label: Endpoint, description: "Only for S3-compatible storage (MinIO, R2…); empty for AWS." }
+                children: [ { type: ui-input, props: { bind: bsEndpoint, placeholder: "https://…" }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
+      - type: if
+        props: { when: "{{ bsKind == 'folder' }}" }
+        children:
+          - type: ui-field
+            props: { label: Folder, description: "A full path on this machine. A mounted share (NAS) survives this machine; a local disk doesn't." }
+            children: [ { type: ui-input, props: { bind: bsRoot, placeholder: /mnt/backups }, attrs: { autocomplete: "off", spellcheck: "false" } } ]
   # An org's look, for the org forms: preset color swatches, a custom color and a logo
   # URL, with a preview. Uses the screen's state keys `color` and `logo`, and `palette`.
   org-look:
