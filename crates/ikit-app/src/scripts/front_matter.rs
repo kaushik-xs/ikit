@@ -103,6 +103,8 @@ struct RawInput {
 struct RawCsv {
     header: Option<String>,
     columns: Vec<String>,
+    #[serde(default)]
+    optional: Vec<String>,
     services: Option<Category>,
     arg: Option<bool>,
 }
@@ -155,6 +157,7 @@ pub(crate) fn parse(body: &str) -> Result<Option<Header>, String> {
     let csv = raw.input.and_then(|i| i.csv).map(|c| CsvInput {
         header: c.header.unwrap_or_else(|| DEFAULT_CSV_HEADER.to_owned()),
         columns: c.columns,
+        optional: c.optional,
         services: c.services,
         arg: c.arg.unwrap_or(true),
     });

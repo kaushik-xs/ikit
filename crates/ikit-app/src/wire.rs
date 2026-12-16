@@ -824,6 +824,54 @@ pub fn plan_including(
             );
         }
     }
+    // The built-in seed-platform-gw hook makes the apps' API key from these.
+    if service == "platform-gw" {
+        let gateway = [
+            (
+                "APP_KEY_SEED",
+                None,
+                Some(Generate::Hex32),
+                None,
+                "The apps' API key is derived from it",
+            ),
+            (
+                "APP_TENANT",
+                Some("Gateway: the apps' tenant ID"),
+                None,
+                None,
+                "Tenant of the apps' API key; no key is issued while empty",
+            ),
+            (
+                "APP_ALLOWED_IPS",
+                Some("Gateway: IPs the apps call from"),
+                None,
+                None,
+                "IPs/CIDRs the apps' API key works from, comma separated; no key while empty",
+            ),
+            (
+                "GW_PROXY__TRUSTED_PROXIES",
+                None,
+                None,
+                Some("172.16.0.0/12,192.168.0.0/16"),
+                "Reverse proxies in front of the gateway (a route's, seen from Docker's networks): their X-Forwarded-For is the client address",
+            ),
+        ];
+        for (name, ask, generate, default, description) in gateway {
+            if kept(name) || declared(name).is_some() || env.contains_key(name) {
+                continue;
+            }
+            let var = EnvVar {
+                name: name.to_owned(),
+                secret: generate.is_some(),
+                generate,
+                default: default.map(str::to_owned),
+                ask: ask.map(str::to_owned),
+                description: Some(description.to_owned()),
+                ..Default::default()
+            };
+            set(&mut w, &mut env, var, "read by the gw-seed hook".to_owned());
+        }
+    }
     w.asked.retain(|n| !env.contains_key(n));
     db_hints(&mut w, service, spec, providers, keep);
     for n in w

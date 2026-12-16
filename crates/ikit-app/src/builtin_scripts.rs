@@ -29,7 +29,7 @@ const BUILTIN: &[Builtin] = &[
         name: "seed-platform-gw",
         file: "seed-platform-gw.sh",
         body: include_str!("../seeds/seed-platform-gw.sh"),
-        old: &[],
+        old: &["b090f817fa5fe230e9f1fc9b376ef795be61cfecda28c12272ed932a4f324a7f"],
     },
     Builtin {
         name: "vacuum-health",

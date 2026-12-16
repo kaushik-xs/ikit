@@ -435,13 +435,20 @@ impl App {
                         .map(|v| (v, svc.secret_env.contains(c)))
                 })
                 .collect();
-            let Some(row) = row else {
+            let Some(mut row) = row else {
                 skipped.push(svc.name.clone());
                 continue;
             };
+            let empty = String::new();
+            row.extend(
+                csv.optional
+                    .iter()
+                    .map(|c| (env.get(c).unwrap_or(&empty), svc.secret_env.contains(c))),
+            );
             if let Some((col, _)) = csv
                 .columns
                 .iter()
+                .chain(&csv.optional)
                 .zip(&row)
                 .find(|(_, (v, _))| v.contains([',', '"', '\n', '\r']))
             {

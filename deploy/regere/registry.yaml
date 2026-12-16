@@ -321,6 +321,16 @@ services:
       kind: bucket
       api: s3
     env:
+    - name: GATEWAY_SLUG
+      default: 'common-services'
+    - name: GATEWAY_UPSTREAM
+      default: 'http://common-services:80'
+    - name: GATEWAY_NAME
+      default: 'Common Services'
+    - name: GATEWAY_TIMEOUT_MS
+      default: '120000'
+    - name: GATEWAY_STRIP_PREFIX
+      default: 'false'
     - name: PORT
       default: '80'
     - name: SERVICE_CODE
@@ -426,6 +436,14 @@ services:
       kind: bucket
       api: s3
     env:
+    - name: GATEWAY_SLUG
+      default: 'load-optimizer'
+    - name: GATEWAY_UPSTREAM
+      default: 'http://load-optimizer:3050'
+    - name: GATEWAY_NAME
+      default: 'Load Optimizer'
+    - name: GATEWAY_TIMEOUT_MS
+      default: '120000'
     - name: SERVER_HOST
       default: 0.0.0.0
     - name: SERVER_PORT
@@ -504,6 +522,14 @@ services:
       kind: bucket
       api: s3
     env:
+    - name: GATEWAY_SLUG
+      default: 'message-flow'
+    - name: GATEWAY_UPSTREAM
+      default: 'http://message-flow:8080'
+    - name: GATEWAY_NAME
+      default: 'Message Flow'
+    - name: GATEWAY_TIMEOUT_MS
+      default: '30000'
     - name: MF_MODE
       default: all
     - name: DB_NAME
@@ -654,6 +680,8 @@ services:
       secret: true
       generate: hex32
       description: Not read by the gateway. seed-platform-gw derives the apps' API key from it (pgw_<hex 0-8>_<hex 8-48>)
+    - name: APP_TENANT
+      description: Not read by the gateway. Tenant of the apps' API key (seed-platform-gw)
     - name: APP_ALLOWED_IPS
       description: 'Not read by the gateway. seed-platform-gw makes it the apps'' key IP allowlist: the app hosts'' egress IPs/CIDRs, comma separated (needs platform-gw with IP rules, Regere-AI/platform-gw#5)'
     - name: GW_PROXY__TRUSTED_PROXIES
@@ -742,6 +770,14 @@ services:
         dead_letter:
           max_receive: 10
     env:
+    - name: GATEWAY_SLUG
+      default: 'simulation'
+    - name: GATEWAY_UPSTREAM
+      default: 'http://simulation-service:8005'
+    - name: GATEWAY_NAME
+      default: 'Simulation Service'
+    - name: GATEWAY_TIMEOUT_MS
+      default: '30000'
     - &id002
       name: PORT
       default: '8005'
@@ -862,6 +898,14 @@ services:
     - container: 3060
       name: http
     env:
+    - name: GATEWAY_SLUG
+      default: 'yard-recom'
+    - name: GATEWAY_UPSTREAM
+      default: 'http://yard-recom:3060'
+    - name: GATEWAY_NAME
+      default: 'Yard Recommendation'
+    - name: GATEWAY_TIMEOUT_MS
+      default: '30000'
     - name: SERVER_HOST
       default: 0.0.0.0
     - name: SERVER_PORT

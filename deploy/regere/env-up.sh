@@ -137,11 +137,11 @@ ik hook add service-dbs --wl "$PF" --script create-service-dbs --phase post-data
 # network's gateway address; behind the host's reverse proxy the client is in
 # X-Forwarded-For, which the gateway believes only from those Docker addresses.
 if [ -n "$PUBLIC_URL" ]; then
-  ik svc set platform-gw --wl "$PF" "APP_ALLOWED_IPS=$APP_IPS" "GW_PROXY__TRUSTED_PROXIES=$DOCKER_NETS"
+  ik svc set platform-gw --wl "$PF" "APP_TENANT=$TENANT" "APP_ALLOWED_IPS=$APP_IPS" "GW_PROXY__TRUSTED_PROXIES=$DOCKER_NETS"
 else
-  ik svc set platform-gw --wl "$PF" "APP_ALLOWED_IPS=$DOCKER_NETS"
+  ik svc set platform-gw --wl "$PF" "APP_TENANT=$TENANT" "APP_ALLOWED_IPS=$DOCKER_NETS"
 fi
-ik hook add gw-seed --wl "$PF" --script seed-platform-gw --phase post-apply --param "TENANT=$TENANT"
+# ikit attaches the gw-seed hook itself: the registry's services declare GATEWAY_SLUG.
 
 # How the app reaches the platform: platform-gw for HTTP, sockudo directly (WebSockets).
 if [ -n "$PUBLIC_URL" ]; then

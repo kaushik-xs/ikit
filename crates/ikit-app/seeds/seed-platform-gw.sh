@@ -1,72 +1,79 @@
 #!/bin/sh
 # ikit:
 #   name: seed-platform-gw
-#   description: Register the platform services in platform-gw and issue the apps' API key (safe to re-run)
+#   description: Register the services that declare GATEWAY_SLUG in platform-gw and issue the apps' API key (safe to re-run)
 #   runs_on: target
 #   params:
 #     PGUSER: { from: service.postgres.env.POSTGRES_USER, default: postgres }
 #     GW_DB_NAME: service.platform-gw.env.DB_NAME
 #     KEY_PEPPER: service.platform-gw.env.GW_SECURITY__KEY_PEPPER
 #     KEY_SEED: service.platform-gw.env.APP_KEY_SEED
-#     TENANT: { value: siemens_energy }
+#     TENANT: { from: service.platform-gw.env.APP_TENANT, required: false }
 #     ALLOWED_IPS: { from: service.platform-gw.env.APP_ALLOWED_IPS, required: false }
-#     MESSAGE_FLOW_URL: { from: service.message-flow.internal_url, required: false }
-#     LOAD_OPTIMIZER_URL: { from: service.load-optimizer.internal_url, required: false }
-#     SIMULATION_URL: { from: service.simulation-service.internal_url, required: false }
-#     COMMON_SERVICES_URL: { from: service.common-services.internal_url, required: false }
-#     YARD_URL: { from: service.yard-recom.internal_url, required: false }
+#   input:
+#     csv:
+#       header: slug,upstream,name,timeout_ms,strip_prefix
+#       columns: [GATEWAY_SLUG, GATEWAY_UPSTREAM]
+#       optional: [GATEWAY_NAME, GATEWAY_TIMEOUT_MS, GATEWAY_STRIP_PREFIX]
 #   timeout: 300
+#   attach:
+#     hook: gw-seed
+#     phase: post-apply
+#     services: [platform-gw]
 #
-# A post-apply hook on the platform workload, which runs platform-gw:
-#   ikit hook add gw-seed --script seed-platform-gw --phase post-apply --param TENANT=siemens_energy
-# with platform-gw's APP_ALLOWED_IPS set to the app hosts' egress addresses.
+# Built into ikit, and attached as a post-apply hook to any workload running platform-gw and
+# at least one service that says where it sits behind the gateway. No service is named
+# here: each says so in its own env.
+#   GATEWAY_SLUG          the path: <gateway>/<slug>/...                  (required)
+#   GATEWAY_UPSTREAM      where the gateway forwards to, http://host:port (required)
+#   GATEWAY_NAME          shown in the gateway's console       (default: the slug)
+#   GATEWAY_TIMEOUT_MS    100 - 600000                         (default: 30000)
+#   GATEWAY_STRIP_PREFIX  false keeps /<slug> in the path      (default: true)
+# The gateway carries HTTP only: it drops the Upgrade header, so a WebSocket server
+# (sockudo) needs a route of its own.
 #
-# What it writes into platform-gw's database (the same rows siemens-uat-platform's console holds):
-#   services          one row per platform service the workload runs, upstream = its internal
-#                     URL in this workload (http://load-optimizer:3050, ...); a service the
-#                     workload does not run is left alone. Slugs, timeouts and strip_prefix
-#                     match siemens-uat-platform.
-#   api_keys          one key for the apps, tenant TENANT, no expiry, usable only from
-#                     ALLOWED_IPS (comma/space separated IPs or CIDRs; required, so the key
-#                     never ends up usable from anywhere). It is derived from the
-#                     generated secret APP_KEY_SEED (pgw_<hex 0-8>_<hex 8-48>), so every run
-#                     yields the same key and nothing has to be stored or printed. The secret
-#                     part is kept only as HMAC-SHA256 under GW_SECURITY__KEY_PEPPER, as the
-#                     gateway itself does (crates/gw-auth/src/api_key.rs).
-#   api_key_services  the key may call every seeded service, every method.
+# What it writes into platform-gw's database:
+#   services          one row per declaring service, upserted
+#   api_keys          one key for the apps, tenant APP_TENANT, no expiry, usable only from
+#                     APP_ALLOWED_IPS (comma/space separated IPs or CIDRs). Skipped, with a
+#                     note, until both are set. It is derived from the generated secret
+#                     APP_KEY_SEED (pgw_<hex 0-8>_<hex 8-48>), so every run yields the same
+#                     key and nothing has to be stored or printed. The secret part is kept
+#                     only as HMAC-SHA256 under GW_SECURITY__KEY_PEPPER, as the gateway does.
+#   api_key_services  the key may call every registered service, every method.
 # Then it NOTIFYs gw_changed so a running gateway reloads without a restart.
-#
-# Rows added in the console (other services, keys, AI providers) are never touched. To read
-# the key for an app: ikit svc secret show platform-gw APP_KEY_SEED --yes, then
-# pgw_<first 8 chars>_<next 40 chars>; env-up.sh does this for the app workload.
+# Rows added in the gateway's console are never touched. To read the key for an app:
+# ikit svc secret show platform-gw APP_KEY_SEED --yes, then pgw_<first 8>_<next 40>.
 set -eu
 dc() { docker compose -p "$IKIT_WORKLOAD" -f compose.yaml -f secrets.compose.yaml "$@"; }
 
-case "$KEY_SEED" in
-  *[!0-9a-f]*|"") echo "APP_KEY_SEED must be hex (generate: hex32)" >&2; exit 1 ;;
-esac
-[ "${#KEY_SEED}" -ge 48 ] || { echo "APP_KEY_SEED is shorter than 48 hex chars" >&2; exit 1; }
-PREFIX=$(printf %s "$KEY_SEED" | cut -c1-8)
-SECRET=$(printf %s "$KEY_SEED" | cut -c9-48)
-PEPPER_HEX=$(printf %s "$KEY_PEPPER" | base64 -d | od -An -v -tx1 | tr -d ' \n')
-[ "${#PEPPER_HEX}" -eq 64 ] || { echo "GW_SECURITY__KEY_PEPPER is not 32 bytes of base64" >&2; exit 1; }
-HASH_HEX=$(printf %s "$SECRET" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$PEPPER_HEX" -r | cut -d' ' -f1)
-[ "${#HASH_HEX}" -eq 64 ] || { echo "computing the key hash failed (is openssl installed on the target?)" >&2; exit 1; }
-KEY_NAME="$IKIT_WORKLOAD apps - $TENANT"
-# "10.0.0.0/8, 203.0.113.7" -> "{10.0.0.0/8,203.0.113.7}"; postgres's cidr type validates each.
-IPS=$(printf %s "${ALLOWED_IPS:-}" | tr ', \t\n' '\n\n\n\n' | grep . | paste -sd, -) || true
-[ -n "$IPS" ] || { echo "APP_ALLOWED_IPS is empty: set it on platform-gw to the app hosts' egress IPs" >&2; exit 1; }
-
-# slug|name|url|timeout_ms|strip_prefix, as in siemens-uat-platform's platform_gw.services.
+# The CSV ikit built from the services' env, one line per declaring service.
 rows=""
-add() { [ -n "$3" ] && rows="$rows$1|$2|${3%/}|$4|$5
-"; return 0; }
-add message-flow    "Message Flow"        "${MESSAGE_FLOW_URL:-}"    30000  true
-add load-optimizer  "Load Optimizer"      "${LOAD_OPTIMIZER_URL:-}"  120000 true
-add simulation      "Simulation Service"  "${SIMULATION_URL:-}"      30000  true
-add common-services "Common Services"     "${COMMON_SERVICES_URL:-}" 120000 false
-add yard-recom      "Yard Recommendation" "${YARD_URL:-}"            30000  true
-[ -n "$rows" ] || { echo "no platform services found in $IKIT_WORKLOAD" >&2; exit 1; }
+slugs=""
+while IFS=, read -r slug url name timeout strip; do
+  [ -n "$slug" ] || continue
+  case "$slug" in
+    *[!a-z0-9-]*|-*) echo "GATEWAY_SLUG '$slug': use lowercase letters, digits and -" >&2; exit 1 ;;
+  esac
+  case "$url" in
+    http://*|https://*) ;;
+    *) echo "$slug: GATEWAY_UPSTREAM must be http://host:port, not '$url'" >&2; exit 1 ;;
+  esac
+  case ",$slugs," in
+    *",$slug,"*) echo "two services declare GATEWAY_SLUG=$slug" >&2; exit 1 ;;
+  esac
+  timeout=${timeout:-30000}
+  case "$timeout" in *[!0-9]*) echo "$slug: GATEWAY_TIMEOUT_MS must be a number" >&2; exit 1 ;; esac
+  strip=${strip:-true}
+  case "$strip" in true|false) ;; *) echo "$slug: GATEWAY_STRIP_PREFIX must be true or false" >&2; exit 1 ;; esac
+  case "$name$url" in *"|"*) echo "$slug: '|' is not allowed in GATEWAY_NAME or GATEWAY_UPSTREAM" >&2; exit 1 ;; esac
+  slugs="${slugs:+$slugs,}$slug"
+  rows="$rows$slug|${name:-$slug}|${url%/}|$timeout|$strip
+"
+done <<EOF
+$(tail -n +2 "$IKIT_INPUT")
+EOF
+[ -n "$rows" ] || { echo "no service in $IKIT_WORKLOAD declares GATEWAY_SLUG and GATEWAY_UPSTREAM: set them on each service behind the gateway" >&2; exit 1; }
 
 psql_gw() { dc exec -T -e PGUSER="$PGUSER" "$@" postgres psql -X -q -v ON_ERROR_STOP=1 -d "$GW_DB_NAME"; }
 
@@ -76,9 +83,6 @@ until echo "SELECT 1 FROM api_key_services LIMIT 0" | psql_gw >/dev/null 2>&1; d
   i=$((i + 1)); [ "$i" -le 60 ] || { echo "platform-gw tables did not appear in $GW_DB_NAME" >&2; exit 1; }
   sleep 2
 done
-
-echo "SELECT allowed_ips FROM api_keys LIMIT 0" | psql_gw >/dev/null 2>&1 \
-  || { echo "platform-gw in $IKIT_WORKLOAD has no IP allowlists yet (needs Regere-AI/platform-gw#5)" >&2; exit 1; }
 
 echo "== platform-gw: services"
 printf %s "$rows" | while IFS='|' read -r slug name url timeout strip; do
@@ -101,9 +105,31 @@ WHERE (services.name, services.upstream_url, services.timeout_ms, services.strip
 SQL
 done
 
+if [ -z "${TENANT:-}" ] || [ -z "${ALLOWED_IPS:-}" ]; then
+  echo "SELECT FROM pg_notify('gw_changed', 'services');" | psql_gw >/dev/null
+  echo "registered: $slugs. No API key yet: set APP_TENANT and APP_ALLOWED_IPS on platform-gw, then deploy again"
+  exit 0
+fi
+
+case "${KEY_SEED:-}" in
+  *[!0-9a-f]*|"") echo "APP_KEY_SEED must be hex (generate: hex32)" >&2; exit 1 ;;
+esac
+[ "${#KEY_SEED}" -ge 48 ] || { echo "APP_KEY_SEED is shorter than 48 hex chars" >&2; exit 1; }
+PREFIX=$(printf %s "$KEY_SEED" | cut -c1-8)
+SECRET=$(printf %s "$KEY_SEED" | cut -c9-48)
+PEPPER_HEX=$(printf %s "$KEY_PEPPER" | base64 -d | od -An -v -tx1 | tr -d ' \n')
+[ "${#PEPPER_HEX}" -eq 64 ] || { echo "GW_SECURITY__KEY_PEPPER is not 32 bytes of base64" >&2; exit 1; }
+HASH_HEX=$(printf %s "$SECRET" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$PEPPER_HEX" -r | cut -d' ' -f1)
+[ "${#HASH_HEX}" -eq 64 ] || { echo "computing the key hash failed (is openssl installed on the target?)" >&2; exit 1; }
+echo "SELECT allowed_ips FROM api_keys LIMIT 0" | psql_gw >/dev/null 2>&1 \
+  || { echo "platform-gw in $IKIT_WORKLOAD has no IP allowlists (needs Regere-AI/platform-gw#5)" >&2; exit 1; }
+KEY_NAME="$IKIT_WORKLOAD apps - $TENANT"
+# "10.0.0.0/8, 203.0.113.7" -> "{10.0.0.0/8,203.0.113.7}"; postgres's cidr type validates each.
+IPS=$(printf %s "$ALLOWED_IPS" | tr ', \t\n' '\n\n\n\n' | grep . | paste -sd, -) || true
+[ -n "$IPS" ] || { echo "APP_ALLOWED_IPS holds no address" >&2; exit 1; }
+
 echo "== platform-gw: API key pgw_${PREFIX}_… for tenant $TENANT, from $IPS"
-SLUGS=$(printf %s "$rows" | cut -d'|' -f1 | grep . | paste -sd, -)
-K_PREFIX="$PREFIX" K_HASH="$HASH_HEX" K_TENANT="$TENANT" K_NAME="$KEY_NAME" K_SLUGS="$SLUGS" K_IPS="{$IPS}" \
+K_PREFIX="$PREFIX" K_HASH="$HASH_HEX" K_TENANT="$TENANT" K_NAME="$KEY_NAME" K_SLUGS="$slugs" K_IPS="{$IPS}" \
   psql_gw -e K_PREFIX -e K_HASH -e K_TENANT -e K_NAME -e K_SLUGS -e K_IPS <<'SQL'
 \getenv prefix K_PREFIX
 \getenv ips K_IPS
@@ -125,4 +151,4 @@ SELECT FROM pg_notify('gw_changed', 'services');
 SELECT FROM pg_notify('gw_changed', 'key:' || :'prefix');
 COMMIT;
 SQL
-echo "seeded: $(printf %s "$SLUGS" | tr ',' ' '); key pgw_${PREFIX}_… (tenant $TENANT, from $IPS)"
+echo "seeded: $slugs; key pgw_${PREFIX}_… (tenant $TENANT, from $IPS)"

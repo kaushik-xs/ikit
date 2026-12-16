@@ -71,13 +71,14 @@ workloads:
       MF_REALTIME__PUBLIC_TLS: '{{secure}}'
     platform-gw:
       APP_ALLOWED_IPS: '{{egress.app}}'
+      APP_TENANT: '{{tenant}}'
       # Caddy on the host, as the container sees it.
       GW_PROXY__TRUSTED_PROXIES: 172.16.0.0/12,192.168.0.0/16
     sockudo:
       SOCKUDO_DEFAULT_APP_ALLOWED_ORIGINS: '{{scheme}}://{{ui_domain}}'
   hooks:
   - {name: service-dbs, script: create-service-dbs, phase: post-data}
-  - {name: gw-seed, script: seed-platform-gw, phase: post-apply, params: {TENANT: '{{tenant}}'}}
+  - {name: gw-seed, script: seed-platform-gw, phase: post-apply}
   routes:
   - {service: platform-gw, host: '{{gw_domain}}', port: proxy}
   # Only the WebSocket endpoint; sockudo's /apps/* HTTP API stays internal.

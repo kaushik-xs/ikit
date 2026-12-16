@@ -918,23 +918,25 @@ pub async fn run(ctx: Ctx, req: Launch) -> Result<()> {
             "svc",
             "set",
             "platform-gw",
-            format!("APP_ALLOWED_IPS={allowed}")
+            format!("APP_ALLOWED_IPS={allowed}"),
+            format!("APP_TENANT={}", req.tenant.trim())
         ]
     )?;
-    ik!(
-        &pf,
-        [
-            "hook",
-            "add",
-            "gw-seed",
-            "--script",
-            "seed-platform-gw",
-            "--phase",
-            "post-apply",
-            "--param",
-            format!("TENANT={}", req.tenant.trim())
-        ]
-    )?;
+    // ikit attaches it itself when the registry's services declare GATEWAY_SLUG.
+    if !has_hook(&ctx, &w(&pf), "gw-seed").await {
+        ik!(
+            &pf,
+            [
+                "hook",
+                "add",
+                "gw-seed",
+                "--script",
+                "seed-platform-gw",
+                "--phase",
+                "post-apply"
+            ]
+        )?;
+    }
     // How the app's containers reach the gateway and sockudo.
     let (gw_url, sockudo_url) = if req.gateway == "bridge" {
         let at = same_host(&pf_target, &req.bridge_ip);

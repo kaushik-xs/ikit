@@ -495,6 +495,7 @@ mod tests {
                 csv: Some(ikit_core::CsvInput {
                     header: "h".into(),
                     columns: vec!["DB_NAME".into()],
+                    optional: vec![],
                     services: None,
                     arg: true,
                 }),

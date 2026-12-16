@@ -348,6 +348,9 @@ pub struct CsvInput {
     pub header: String,
     /// Env var names, one per column. A service gets a row when it has a value for each.
     pub columns: Vec<String>,
+    /// Columns after `columns` that a row may leave empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional: Vec<String>,
     /// Only services in this group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub services: Option<Category>,

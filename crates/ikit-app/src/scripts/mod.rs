@@ -221,7 +221,12 @@ fn validate_spec(spec: &ScriptSpec) -> Result<()> {
         if csv.columns.is_empty() {
             return Err(invalid("input.csv needs at least one column"));
         }
-        if let Some(bad) = csv.columns.iter().find(|c| !ikit_core::is_env_name(c)) {
+        if let Some(bad) = csv
+            .columns
+            .iter()
+            .chain(&csv.optional)
+            .find(|c| !ikit_core::is_env_name(c))
+        {
             return Err(invalid(format!("invalid input.csv column `{bad}`")));
         }
         if csv.header.contains(['\n', '\r']) {
@@ -1314,6 +1319,23 @@ echo "creating in $PGCONTAINER"
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn optional_csv_columns_may_be_empty() {
+        let (dir, app, _) = setup().await;
+        add(
+            &app,
+            &dir,
+            "rows.sh",
+            "#!/bin/sh\n# ikit:\n#   name: rows\n#   runs_on: target\n#   input:\n#     csv: { header: \"a,b,c\", columns: [DB_NAME], optional: [NOPE, DB_USER] }\necho\n",
+        )
+        .await;
+        let plan = app.script_preview(&run_req("rows")).await.unwrap();
+        let input = plan.input.unwrap();
+        // core has DB_NAME; web and postgres lack it, so get no row.
+        assert_eq!(input.lines, ["a,b,c", "core,,core_user"]);
+        assert_eq!(input.skipped, ["postgres", "web"]);
     }
 
     fn run_req(script: &str) -> ScriptRunRequest {
