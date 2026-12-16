@@ -222,6 +222,10 @@ pub struct AddArgs {
     /// Don't read the ports the image declares when no --port is given.
     #[arg(long)]
     no_image_ports: bool,
+    /// Don't give it the volumes the image declares (or its built-in's) when no --volume is
+    /// given. Without volumes a data service loses its data when its container is recreated.
+    #[arg(long)]
+    no_image_volumes: bool,
     /// Leave this var asked when wiring (repeatable).
     #[arg(long = "keep", value_name = "VAR")]
     keep: Vec<String>,
@@ -558,23 +562,50 @@ pub async fn run(ctx: &Ctx, cmd: RegistryCmd) -> anyhow::Result<()> {
             warn_moving_tag(&args.image);
             let (name, no_wire, keep) = (args.name.clone(), args.no_wire, args.keep.clone());
             let mut spec = args.spec.into_spec()?;
-            // The ports the image declares, unless given: without one nothing can reach it.
-            if spec.ports.is_empty() && !args.no_image_ports {
-                match app.registry_image_ports(&args.image, &spec.env).await {
-                    Ok(ports) if !ports.is_empty() => {
-                        let list: Vec<String> =
-                            ports.iter().map(|p| p.container.to_string()).collect();
-                        if ctx.output != Output::Json {
+            // What the image declares, unless given: its ports (without one nothing can reach
+            // it) and its volumes (named, so the data outlives the container).
+            let want_ports = spec.ports.is_empty() && !args.no_image_ports;
+            let want_volumes = spec.volumes.is_empty() && !args.no_image_volumes;
+            let inspect = if want_ports || want_volumes {
+                Some(app.registry_image_inspect(&args.image).await)
+            } else {
+                None
+            };
+            if want_ports {
+                match inspect.as_ref() {
+                    Some(Ok(json)) => {
+                        let ports = ikit_app::image_ports(json, &spec.env);
+                        if !ports.is_empty() && ctx.output != Output::Json {
+                            let list: Vec<String> =
+                                ports.iter().map(|p| p.container.to_string()).collect();
                             eprintln!("Ports from the image: {}", list.join(", "));
                         }
                         spec.ports = ports;
                     }
-                    Ok(_) => {}
-                    Err(e) => warn(format!(
+                    Some(Err(e)) => warn(format!(
                         "couldn't read the image's ports ({e}); add them with `ikit registry version set {} {} --port <port>`",
                         args.name, args.version
                     )),
+                    None => {}
                 }
+            }
+            if want_volumes {
+                let json = inspect.as_ref().and_then(|r| r.as_ref().ok());
+                spec.volumes = ikit_app::default_volumes(&args.image, json);
+                if !spec.volumes.is_empty() && ctx.output != Output::Json {
+                    let list: Vec<String> = spec
+                        .volumes
+                        .iter()
+                        .map(|v| format!("{}:{}", v.name, v.path))
+                        .collect();
+                    eprintln!("Volumes: {}", list.join(", "));
+                }
+            }
+            if args.category == Category::Data && spec.volumes.is_empty() {
+                warn(format!(
+                    "{} is a data service without a volume: its data is lost when its container is recreated; add one with `ikit registry version set {} {} --volume NAME:/PATH`",
+                    args.name, args.name, args.version
+                ));
             }
             let def = ServiceDef {
                 name: args.name,

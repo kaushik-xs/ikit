@@ -1024,6 +1024,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
     };
     let show = show?;
     let storages = storage_names(&org).await;
+    let registry = json_or(&["--org", org.as_str(), "registry", "list"], json!([])).await;
     let databases = arr(&show["services"])
         .iter()
         .filter(|s| crate::environment::is_database(s["registry_service"].as_str().unwrap_or("")))
@@ -1032,6 +1033,7 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
     let no_storage = storages["names"].as_array().is_none_or(Vec::is_empty);
     let backup_why = backup_why(databases, deployed, no_storage);
     let containers = arr(&status["containers"]);
+    let name_wl = st(&show["name"]);
     let services: Vec<Json> = arr(&show["services"])
         .iter()
         .map(|s| {
@@ -1087,11 +1089,32 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
                     )
                 })
                 .collect();
+            // Its registry version's volumes, by the name docker gives them
+            // (`<workload>_<service>_<volume>`, as compose.yaml renders them).
+            let volumes: Vec<String> = arr(&registry)
+                .iter()
+                .find(|e| e["name"] == s["registry_service"])
+                .and_then(|e| {
+                    arr(&e["versions"])
+                        .into_iter()
+                        .find(|v| v["version"] == s["version"])
+                })
+                .map(|v| {
+                    arr(&v["spec"]["volumes"])
+                        .iter()
+                        .map(|x| {
+                            format!("{name_wl}_{name}_{} → {}", st(&x["name"]), st(&x["path"]))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             json!({
                 "name": name,
                 "group": s["group"],
                 "version": s["version"],
                 "image": s["image"],
+                "volumes": volumes.join(", "),
+                "noVolume": volumes.is_empty() && s["group"] == "data",
                 "state": c.map(label).unwrap_or_else(|| "Not deployed".into()),
                 "replicas": replicas,
                 "allUp": !mine.is_empty() && up == wanted,
@@ -3347,7 +3370,7 @@ fn pick_item(
         "repo": repo, "name": name, "category": category, "displayName": title,
         "description": description, "icon": icon, "tag": "", "manual": false,
         "version": "", "image": "", "owner": "", "homepage": "", "labels": "",
-        "ports": "", "publicPorts": "", "env": "", "secretEnv": "", "dependsOn": "",
+        "ports": "", "publicPorts": "", "env": "", "secretEnv": "", "dependsOn": "", "volumes": "",
     })
 }
 
@@ -3493,6 +3516,7 @@ pub async fn registry_edit(org: &str, name: &str) -> Result<Json> {
                 "env": env.join(", "),
                 "envNames": arr(&v["spec"]["env"]).iter().map(|e| e["name"].clone()).collect::<Vec<_>>(),
                 "ports": ports.join(", "),
+                "volumes": arr(&v["spec"]["volumes"]).iter().map(|x| format!("{}:{}", st(&x["name"]), st(&x["path"]))).collect::<Vec<_>>().join(", "),
                 "notes": v["release_notes"].as_str().unwrap_or(""),
                 "usedBy": users.join(", "),
                 "envRows": crate::env::version_rows(v, &usage, &services),

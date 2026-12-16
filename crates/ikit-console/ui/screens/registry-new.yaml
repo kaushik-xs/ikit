@@ -16,9 +16,10 @@
 #     themselves on this step, again whenever the image changes; newest first and picked.
 #     Typed instead when there are none or its registry doesn't answer.
 #  3. Details: name, category and how it shows.
-#  4. What it needs (optional): ports, env, dependencies as comma separated lists, and a
-#     pasted .env (each value an org-wide default, secrets asked per environment). Anything
-#     richer (healthchecks, volumes, resources) goes through Import.
+#  4. What it needs (optional): ports, env, dependencies, volumes as comma separated lists,
+#     and a pasted .env (each value an org-wide default, secrets asked per environment).
+#     Volumes left empty are read from the image (or its built-in) by `registry add`.
+#     Anything richer (healthchecks, resources) goes through Import.
 # Data: org, orgOptions, catalog [{ image, name, title, description, category, logo, glyph,
 # badge, stars, existing }] (gh's picks have the same shape), catalogError, existing
 # (registry names), ghcrExpected, prefill { repo, name, icon }, pickOrder and pickItems (an
@@ -65,7 +66,7 @@ fragments:
                 # First picked: start its answers from the card (kept if it's unpicked and picked again).
                 - action: set_state
                   key: "items[{{ c.image }}]"
-                  value: { repo: "{{ c.image }}", name: "{{ c.name }}", category: "{{ c.category }}", displayName: "{{ c.title }}", description: "{{ c.description }}", icon: "{{ c.logo }}", tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', publicPorts: '', env: '', secretEnv: '', dependsOn: '', envFile: '' }
+                  value: { repo: "{{ c.image }}", name: "{{ c.name }}", category: "{{ c.category }}", displayName: "{{ c.title }}", description: "{{ c.description }}", icon: "{{ c.logo }}", tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', publicPorts: '', env: '', secretEnv: '', dependsOn: '', volumes: '', envFile: '' }
                   when: "{{ items[c.image] == null }}"
                 - { action: set_state, key: order, value: "{{ toggle(order, c.image) }}" }
                 - { action: set_state, key: cur, value: 0 }
@@ -307,7 +308,7 @@ root:
                             click:
                               - action: set_state
                                 key: "items[{{ trim(typed) }}]"
-                                value: { repo: "{{ trim(typed) }}", name: '', category: app, displayName: '', description: '', icon: '', tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', publicPorts: '', env: '', secretEnv: '', dependsOn: '', envFile: '' }
+                                value: { repo: "{{ trim(typed) }}", name: '', category: app, displayName: '', description: '', icon: '', tag: '', manual: false, version: '', image: '', owner: '', homepage: '', labels: '', ports: '', publicPorts: '', env: '', secretEnv: '', dependsOn: '', volumes: '', envFile: '' }
                                 when: "{{ trim(typed) != '' && items[trim(typed)] == null }}"
                               - { action: set_state, key: order, value: "{{ toggle(order, trim(typed)) }}", when: "{{ trim(typed) != '' && !includes(order, trim(typed)) }}" }
                               - { action: set_state, key: cur, value: 0 }
@@ -421,7 +422,7 @@ root:
 
             # ── 4. What it needs
             - type: ui-step
-              props: { value: needs, label: What it needs, description: "Ports, env, dependencies", optional: true }
+              props: { value: needs, label: What it needs, description: "Ports, env, volumes", optional: true }
               children:
                 - type: stack
                   props: { gap: 14 }
@@ -447,7 +448,10 @@ root:
                         - type: ui-field
                           props: { label: Depends on, description: "SERVICE[@CONSTRAINT]: added with it to workloads." }
                           children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].dependsOn", placeholder: "e.g. postgres@^16, valkey" } } ]
+                        - type: ui-field
+                          props: { label: Volumes, description: "NAME:/PATH, where its data lives. Left empty, ikit names the ones the image declares (or its built-in's), so the data outlives the container." }
+                          children: [ { type: ui-input, props: { bind: "items[{{ order[cur] }}].volumes", placeholder: "e.g. data:/var/lib/postgresql" } } ]
                     - type: ui-field
                       props: { label: Import a .env, description: "Paste the service's .env: each value becomes the default every environment starts from (LOG_LEVEL=debug), changed per environment later in its Env tab (LOG_LEVEL=warn in uat and prod). Empty values and secrets (names like *_PASSWORD, *_TOKEN, *_KEY) are asked for per environment; secret values are never kept here." }
                       children: [ { type: ui-textarea, props: { bind: "items[{{ order[cur] }}].envFile", rows: 8, placeholder: "LOG_LEVEL=debug\nPORT=8080\nDB_PASSWORD=" }, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, attrs: { spellcheck: "false", aria-label: ".env" } } ]
-                    - { type: text, props: { value: "Healthchecks, volumes, buckets and queues: use Import with a registry file." }, attrs: { class: mut } }
+                    - { type: text, props: { value: "Healthchecks, buckets and queues: use Import with a registry file." }, attrs: { class: mut } }

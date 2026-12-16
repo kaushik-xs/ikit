@@ -101,7 +101,7 @@ pub use promote::PromoteChange;
 pub use registry::{AddVersion, Outdated, RegistryFilter};
 pub use registry_edit::{ServiceChanges, VersionChanges, VersionUpdate};
 pub use registry_ghcr::{GhcrPackage, GhcrReport};
-pub use registry_ops::{ImageRef, SyncReport};
+pub use registry_ops::{ImageRef, SyncReport, default_volumes, image_ports};
 pub use release::{PreparedVersion, VersionDeploy, VersionDeployReport};
 pub use remote::{
     HistoryEntry, OrgBackupReport, OrgBackupStatus, PullReport, RecoverReport, Remote,

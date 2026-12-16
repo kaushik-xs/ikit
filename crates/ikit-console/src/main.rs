@@ -4450,6 +4450,18 @@ fn port_ok(p: &str) -> bool {
     port.parse::<u16>().is_ok_and(|n| n > 0) && (name.is_empty() || name_ok(name))
 }
 
+/// `NAME:/PATH`: a named volume mounted at an absolute path.
+fn volume_ok(v: &str) -> bool {
+    v.split_once(':').is_some_and(|(name, path)| {
+        ikit_core::is_slug(name)
+            && path.starts_with('/')
+            && path.len() <= 255
+            && !path
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || c == ':')
+    })
+}
+
 /// `SERVICE[@CONSTRAINT]`.
 fn dep_ok(d: &str) -> bool {
     match d.split_once('@') {
@@ -4484,6 +4496,7 @@ fn spec_flags(b: &Json, args: &mut Vec<String>) -> Result<(), String> {
         ),
         ("env", "--env", env_ok, "an env var (NAME or NAME=DEFAULT)"),
         ("secretEnv", "--secret-env", key_ok, "an env var name"),
+        ("volumes", "--volume", volume_ok, "a volume (NAME:/PATH)"),
         (
             "dependsOn",
             "--depends-on",

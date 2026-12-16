@@ -98,7 +98,15 @@ impl App {
     ) -> Result<RegistryVersion> {
         let entry = self.registry_show(service).await?;
         let spec = match req.spec {
-            Some(spec) => spec,
+            // Spec flags without a volume keep the service's volumes: a new version keeps its data.
+            Some(mut spec) => {
+                if spec.volumes.is_empty()
+                    && let Some(newest) = entry.versions.first()
+                {
+                    spec.volumes = newest.spec.volumes.clone();
+                }
+                spec
+            }
             None => {
                 let source = match &req.copy_from {
                     Some(v) => entry
@@ -423,6 +431,36 @@ mod tests {
             .version(&Version::new(18, 4, 0))
             .cloned();
         assert_eq!(Some(added.spec), newest_before.map(|v| v.spec));
+    }
+
+    #[tokio::test]
+    async fn version_add_with_spec_keeps_the_volumes() {
+        let (_dir, app, _) = app().await;
+        let add = |version, volumes| AddVersion {
+            version,
+            image: "postgres:19.0".into(),
+            digest: None,
+            release_notes: None,
+            spec: Some(ServiceSpec {
+                volumes,
+                ..Default::default()
+            }),
+            copy_from: None,
+        };
+        let kept = app
+            .registry_version_add("postgres", add(Version::new(19, 0, 0), vec![]))
+            .await
+            .unwrap();
+        assert_eq!(kept.spec.volumes[0].path, "/var/lib/postgresql");
+        let own = vec![ikit_core::registry::Volume {
+            name: "pg".into(),
+            path: "/srv/pg".into(),
+        }];
+        let given = app
+            .registry_version_add("postgres", add(Version::new(19, 1, 0), own.clone()))
+            .await
+            .unwrap();
+        assert_eq!(given.spec.volumes, own);
     }
 
     #[tokio::test]

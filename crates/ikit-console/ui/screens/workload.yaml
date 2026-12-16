@@ -2,7 +2,7 @@
 # Settings tabs.
 # Data: org, crumbs, savedAs (the org's stack saved from it, else empty), wl { name, env, target,
 #       status, created, updated }, summary [{ label,
-#       value }], services, running, serviceCount, ports [{ id, service, address, container,
+#       value }], services (each with volumes, noVolume), running, serviceCount, ports [{ id, service, address, container,
 #       scope }], secrets, hooks, routes, runs, activity (console jobs about it),
 #       storages { names, options } (where "back up first" can write), databases (how many
 #       services ikit can back up), backupWhy (why it can't, or empty), needStorage.
@@ -340,6 +340,17 @@ root:
                 - type: ui-data-table-column
                   props: { field: image, label: Image }
                   children: [ { type: text, props: { value: "{{ row.image }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12 } } ]
+                # Where its data lives: named volumes outlive the container; a data service without one loses its data.
+                - type: ui-data-table-column
+                  props: { field: volumes, label: Volumes }
+                  children:
+                    - type: stack
+                      props: { gap: 4 }
+                      children:
+                        - type: if
+                          props: { when: "{{ row.noVolume }}" }
+                          children: [ { type: ui-badge, props: { text: "⚠ no volume", variant: warning }, attrs: { title: "Its data is lost when the container is recreated. Add a volume to its registry version." } } ]
+                        - { type: text, props: { value: "{{ row.volumes }}" }, style: { font-family: "ui-monospace, monospace", font-size: 12, overflow-wrap: anywhere } }
                 - type: ui-data-table-column
                   props: { id: security, label: Security, sortable: false }
                   children:

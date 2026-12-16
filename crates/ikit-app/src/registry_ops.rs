@@ -112,13 +112,8 @@ pub fn image_ports(
     env: &[ikit_core::registry::EnvVar],
 ) -> Vec<ikit_core::registry::Port> {
     use ikit_core::registry::{Port, Protocol};
-    let config = if inspect.get("config").is_some() {
-        inspect
-    } else {
-        match inspect.as_object().and_then(|m| m.values().next()) {
-            Some(v) => v,
-            None => return vec![],
-        }
+    let Some(config) = image_config(inspect) else {
+        return vec![];
     };
     let mut ports: Vec<Port> = config["config"]["ExposedPorts"]
         .as_object()
@@ -154,14 +149,119 @@ pub fn image_ports(
     ports
 }
 
+/// The image config of an inspect: the object itself, or the first platform's.
+fn image_config(inspect: &serde_json::Value) -> Option<&serde_json::Value> {
+    if inspect.get("config").is_some() {
+        Some(inspect)
+    } else {
+        inspect.as_object()?.values().next()
+    }
+}
+
+/// The volumes an image declares (`VOLUME`), as named volumes so the data outlives the
+/// container: one is called `data`, several are named after their last path part
+/// (`/data/db` → `db`). Without a name docker gives each a random one that a re-deploy loses.
+pub fn image_volumes(inspect: &serde_json::Value) -> Vec<ikit_core::registry::Volume> {
+    let mut paths: Vec<&String> = image_config(inspect)
+        .and_then(|c| c["config"]["Volumes"].as_object())
+        .map(|m| m.keys().filter(|p| p.starts_with('/')).collect())
+        .unwrap_or_default();
+    // Sorted, so the names don't depend on the JSON map's order.
+    paths.sort();
+    named_volumes(&paths)
+}
+
+fn named_volumes(paths: &[&String]) -> Vec<ikit_core::registry::Volume> {
+    let mut out: Vec<ikit_core::registry::Volume> = Vec::new();
+    for path in paths {
+        let base = if paths.len() == 1 {
+            "data".to_owned()
+        } else {
+            let slug: String = path
+                .rsplit('/')
+                .find(|s| !s.is_empty())
+                .unwrap_or("data")
+                .to_ascii_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let slug = slug.trim_matches('-').chars().take(56).collect::<String>();
+            if slug.is_empty() {
+                "data".to_owned()
+            } else {
+                slug
+            }
+        };
+        let mut name = base.clone();
+        let mut n = 2;
+        while out.iter().any(|v| v.name == name) {
+            name = format!("{base}-{n}");
+            n += 1;
+        }
+        out.push(ikit_core::registry::Volume {
+            name,
+            path: (*path).clone(),
+        });
+    }
+    out
+}
+
+/// `postgres`, `library/postgres` and `docker.io/library/postgres` are one image.
+fn short_repository(image: &str) -> &str {
+    let repo = crate::release::image_repository(image);
+    let repo = repo.strip_prefix("docker.io/").unwrap_or(repo);
+    repo.strip_prefix("library/").unwrap_or(repo)
+}
+
+/// Data images that keep their data in a directory without declaring a `VOLUME`, and have
+/// no built-in service.
+/// shortcut: a fixed list, grow it when another data image declares no VOLUME.
+const KNOWN_DATA_DIRS: &[(&str, &str)] = &[("redis", "/data")];
+
+/// The volumes of the built-in service with `image`'s repository (see `ikit registry
+/// builtin`), else of a known data image, for images that declare none themselves
+/// (valkey and redis 8 keep their data in /data without a `VOLUME`).
+pub fn builtin_volumes(image: &str) -> Vec<ikit_core::registry::Volume> {
+    let repo = short_repository(image);
+    crate::registry::seeds()
+        .services
+        .iter()
+        .flat_map(|s| &s.versions)
+        .find(|v| short_repository(&v.image) == repo)
+        .map(|v| v.spec().volumes)
+        .or_else(|| {
+            KNOWN_DATA_DIRS
+                .iter()
+                .find(|(r, _)| *r == repo)
+                .map(|(_, path)| {
+                    vec![ikit_core::registry::Volume {
+                        name: "data".into(),
+                        path: (*path).into(),
+                    }]
+                })
+        })
+        .unwrap_or_default()
+}
+
+/// The volumes a new version of `image` gets: the ones it declares, else the built-in
+/// service's.
+pub fn default_volumes(
+    image: &str,
+    inspect: Option<&serde_json::Value>,
+) -> Vec<ikit_core::registry::Volume> {
+    let declared = inspect.map(image_volumes).unwrap_or_default();
+    if declared.is_empty() {
+        builtin_volumes(image)
+    } else {
+        declared
+    }
+}
+
 impl App {
-    /// The ports `image` declares, read from its registry with `docker buildx imagetools`
-    /// (docker's own logins); see [`image_ports`].
-    pub async fn registry_image_ports(
-        &self,
-        image: &str,
-        env: &[ikit_core::registry::EnvVar],
-    ) -> Result<Vec<ikit_core::registry::Port>> {
+    /// `image`'s config, read from its registry with `docker buildx imagetools inspect
+    /// --format '{{json .Image}}'` (docker's own logins), for [`image_ports`] and
+    /// [`default_volumes`].
+    pub async fn registry_image_inspect(&self, image: &str) -> Result<serde_json::Value> {
         let args: Vec<String> = [
             "buildx",
             "imagetools",
@@ -187,7 +287,7 @@ impl App {
                 "unexpected output from docker buildx imagetools: {e}"
             ))
         })?;
-        Ok(image_ports(&json, env))
+        Ok(json)
     }
 
     /// Resolves the image digest of `service@version` with `docker buildx imagetools` and
@@ -454,6 +554,63 @@ mod tests {
         assert_eq!(port("PORT", "4000"), 4000);
         assert_eq!(port("LOG_LEVEL", "4000"), 3000);
         assert!(image_ports(&serde_json::json!({ "config": {} }), &[]).is_empty());
+    }
+
+    #[test]
+    fn names_the_volumes_an_image_declares() {
+        let vols = |inspect: serde_json::Value| -> Vec<(String, String)> {
+            image_volumes(&inspect)
+                .into_iter()
+                .map(|v| (v.name, v.path))
+                .collect()
+        };
+        let one = serde_json::json!({ "linux/amd64": { "config": { "Volumes": { "/var/lib/postgresql": {} } } } });
+        assert_eq!(vols(one), [("data".into(), "/var/lib/postgresql".into())]);
+        let two = serde_json::json!({ "config": { "Volumes": { "/data/db": {}, "/data/configdb": {} } } });
+        assert_eq!(
+            vols(two),
+            [
+                ("configdb".into(), "/data/configdb".into()),
+                ("db".into(), "/data/db".into())
+            ]
+        );
+        let clash = serde_json::json!({ "config": { "Volumes": { "/a/Data_Dir/": {}, "/b/data-dir": {} } } });
+        assert_eq!(
+            vols(clash),
+            [
+                ("data-dir".into(), "/a/Data_Dir/".into()),
+                ("data-dir-2".into(), "/b/data-dir".into())
+            ]
+        );
+        assert!(vols(serde_json::json!({ "config": {} })).is_empty());
+        for v in image_volumes(
+            &serde_json::json!({ "config": { "Volumes": { "/x/Ünï": {}, "/y/__": {} } } }),
+        ) {
+            assert!(ikit_core::is_slug(&v.name), "{}", v.name);
+        }
+    }
+
+    #[test]
+    fn falls_back_to_the_builtins_volumes() {
+        let none = serde_json::json!({ "config": {} });
+        // valkey declares no VOLUME; its built-in keeps /data.
+        let valkey = default_volumes("docker.io/valkey/valkey:9.2.2", Some(&none));
+        assert_eq!(valkey[0].path, "/data");
+        assert_eq!(
+            default_volumes("library/postgres:19.0", None)[0].path,
+            "/var/lib/postgresql"
+        );
+        // What the image declares wins over the built-in.
+        let declared = serde_json::json!({ "config": { "Volumes": { "/srv/pg": {} } } });
+        assert_eq!(
+            default_volumes("postgres:19.0", Some(&declared))[0].path,
+            "/srv/pg"
+        );
+        assert_eq!(
+            default_volumes("redis:8.12.2", Some(&none))[0].path,
+            "/data"
+        );
+        assert!(default_volumes("sockudo/sockudo:5.3.0", Some(&none)).is_empty());
     }
 
     #[test]

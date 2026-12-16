@@ -339,6 +339,7 @@ Add a service with its first version. For full specs, use `ikit registry import`
 - `--icon` Logo shown next to the service: an image URL (see `ikit registry search`)
 - `--no-wire` Don't let ikit set the values it can supply itself (see `ikit registry wire`)
 - `--no-image-ports` Don't read the ports the image declares when no --port is given
+- `--no-image-volumes` Don't give it the volumes the image declares (or its built-in's) when no --volume is given. Without volumes a data service loses its data when its container is recreated
 - `--keep` Leave this var asked when wiring (repeatable)
 
 ### `ikit registry set`
