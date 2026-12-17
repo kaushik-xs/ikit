@@ -56,6 +56,7 @@ impl TryFrom<HookRow> for Hook {
                 database: r.database.clone(),
                 source: PathBuf::from(&r.source),
                 via: SqlVia::Exec,
+                files: vec![],
             })
         };
         Ok(Self {
@@ -143,6 +144,20 @@ impl HookRepo for SqliteHooks {
             workload_id,
             name
         )
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn set_action(&self, workload_id: i64, name: &str, action: &HookAction) -> Result<bool> {
+        let spec = serde_json::to_string(action).expect("hook action serializes");
+        let result = sqlx::query(
+            "UPDATE hooks SET spec_json = ?, updated_at = ? WHERE workload_id = ? AND name = ?",
+        )
+        .bind(spec)
+        .bind(Utc::now())
+        .bind(workload_id)
+        .bind(name)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() > 0)
@@ -265,6 +280,7 @@ mod tests {
             database: None,
             source: "/tmp/sql".into(),
             via: SqlVia::Exec,
+            files: vec![],
         });
         let new = |name| NewHook {
             name,

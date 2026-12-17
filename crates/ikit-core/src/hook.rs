@@ -87,10 +87,24 @@ pub struct SqlAction {
     /// Database to connect to; defaults to the one the service's env configures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
-    /// A `.sql` file, or a folder whose `*.sql` files run in name order.
+    /// A `.sql` file, or a folder whose `*.sql` files run in name order. Empty when the
+    /// files are kept in the hook (`files`).
     pub source: PathBuf,
     #[serde(default = "default_via")]
     pub via: SqlVia,
+    /// The scripts themselves, kept in the org's state (synced and backed up with it), so
+    /// the hook needs no file on the machine running ikit. Run in name order, like
+    /// `docker-entrypoint-initdb.d`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SqlFile>,
+}
+
+/// A SQL script kept in a hook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlFile {
+    /// `001-extensions.sql`: see [`is_script_name`].
+    pub name: String,
+    pub sql: String,
 }
 
 fn default_via() -> SqlVia {
@@ -205,6 +219,21 @@ impl HookAction {
     /// One-line description, e.g. `sql postgres <- db/migrations`.
     pub fn describe(&self) -> String {
         match self {
+            Self::Sql(a) if !a.files.is_empty() => format!(
+                "sql in {} via {} <- {} kept in the hook: {}",
+                a.service,
+                a.via,
+                if a.files.len() == 1 {
+                    "1 file".to_owned()
+                } else {
+                    format!("{} files", a.files.len())
+                },
+                a.files
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Self::Sql(a) => format!(
                 "sql in {} via {} <- {}",
                 a.service,

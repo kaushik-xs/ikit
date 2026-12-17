@@ -79,6 +79,7 @@ pub use exec::{Exec, ExecOutput, SystemExec};
 pub use expose::{DomainCheck, RouteHealth};
 pub use hardening::{HardeningReport, ServiceHardening, from_compose as hardening_from_compose};
 pub use hooks::{HookOutcome, HookPlan, HookRequest, NewHookRequest};
+pub use hooks_sql::sql_checksum;
 pub use init::{InitReport, OrgInit, init};
 pub use links::WorkloadLinks;
 pub use mcp_config::McpConfig;

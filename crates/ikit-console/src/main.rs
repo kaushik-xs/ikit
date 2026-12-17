@@ -5602,6 +5602,97 @@ async fn hook_dry_run(AxJson(b): AxJson<Json>) -> Response {
     }
 }
 
+/// Saves a SQL file into a SQL hook that keeps its files (`ikit hook add --store`, or `hook
+/// files --add` when the hook exists), then plans. The SQL goes through a private temp file,
+/// never the arguments or the log.
+async fn hook_sql_save(State(app): State<Shared>, AxJson(b): AxJson<Json>) -> Response {
+    let (org, wl, hook, service) = (s(&b, "org"), s(&b, "wl"), s(&b, "hook"), s(&b, "service"));
+    let (database, phase, file) = (s(&b, "database"), s(&b, "phase"), s(&b, "file"));
+    let sql = b["sql"].as_str().unwrap_or("").to_string();
+    if !name_ok(&org) || !name_ok(&wl) {
+        return bad("no such workload");
+    }
+    if !ikit_core::is_slug(&hook) {
+        return bad("the hook's name: lowercase letters, digits and -, e.g. initdb");
+    }
+    if !ikit_core::hook::is_script_name(&file) {
+        return bad(
+            "the file's name ends in .sql and uses letters, digits, ., _ and -, e.g. 001-extensions.sql",
+        );
+    }
+    if sql.trim().is_empty() || sql.len() > 1024 * 1024 {
+        return bad("give the SQL (at most 1 MiB)");
+    }
+    if !database.is_empty()
+        && !database
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return bad("the database's name: letters, digits, _ and -");
+    }
+    if !["post-data", "post-apply"].contains(&phase.as_str()) {
+        return bad("pick when it runs");
+    }
+    let hooks = ikit::json_or(&["--org", &org, "--wl", &wl, "hook", "list"], json!([])).await;
+    let existing = pages::arr(&hooks)
+        .into_iter()
+        .find(|h| pages::st(&h["name"]) == hook);
+    if let Some(h) = &existing
+        && pages::arr(&h["files"]).is_empty()
+    {
+        return bad(format!(
+            "{wl} already has a hook named {hook} that doesn't keep its files; pick another name"
+        ));
+    }
+    if existing.is_none() && !name_ok(&service) {
+        return bad("pick the database service");
+    }
+    let title = format!("Save {file} in hook {hook} of {wl}");
+    let id = app.jobs.start(
+        request_key(&("hook-sql", &org, &wl, &hook, &file, &sql)),
+        &title,
+        "workload",
+        &["Save", "Plan"],
+        move |ctx| async move {
+            ctx.about(&org, &wl);
+            ctx.step("Save");
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join(&file);
+            std::fs::write(&path, &sql)?;
+            let path = path.to_string_lossy().to_string();
+            let mut a: Vec<&str> = vec!["--org", &org, "--wl", &wl, "hook"];
+            if existing.is_some() {
+                a.extend(["files", &hook, "--add", &path]);
+            } else {
+                a.extend([
+                    "add",
+                    &hook,
+                    "--source",
+                    &path,
+                    "--store",
+                    "--service",
+                    &service,
+                    "--phase",
+                    &phase,
+                ]);
+                if !database.is_empty() {
+                    a.extend(["--database", &database]);
+                }
+            }
+            ctx.ikit(&a).await?;
+            drop(dir);
+            ctx.step("Plan");
+            ctx.ikit(&["--org", &org, "--wl", &wl, "plan"]).await?;
+            ctx.link(
+                "Review and deploy",
+                format!("/workloads/{wl}?org={org}&openTab=hooks"),
+            );
+            Ok(())
+        },
+    );
+    started(id)
+}
+
 async fn css() -> impl IntoResponse {
     let css = render::Files::from_env()
         .read("console.css")
@@ -5810,6 +5901,7 @@ fn router(app: Shared, shared: bool) -> Router {
         .route("/api/jobs/{id}", get(job_api))
         .route("/api/secret", get(secret_reveal))
         .route("/api/hooks/dry-run", post(hook_dry_run))
+        .route("/api/hooks/sql", post(hook_sql_save))
         .route("/api/orgs", post(org_create))
         .route("/api/orgs/use", post(org_use))
         .route("/api/targets", post(target_attach))

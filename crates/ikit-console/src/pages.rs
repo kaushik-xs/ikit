@@ -1137,7 +1137,14 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         .iter()
         .map(|h| {
             let params = h["params"].as_object().map(|m| m.iter().map(|(k, v)| format!("{k}={}", v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-            json!({ "name": h["name"], "phase": h["phase"], "kind": h["kind"], "what": h["script"].as_str().or(h["source"].as_str()).or(h["shell"].as_str()).unwrap_or(""), "params": params, "auto": h["auto"].is_string(), "script": h["script"].as_str().unwrap_or("") })
+            // A SQL hook keeping its files shows them, in run order.
+            let files: Vec<String> = arr(&h["files"]).iter().map(|f| st(&f["name"])).collect();
+            let what = if files.is_empty() {
+                h["script"].as_str().or(h["source"].as_str()).or(h["shell"].as_str()).unwrap_or("").to_string()
+            } else {
+                format!("in {}: {}", st(&h["service"]), files.join(", "))
+            };
+            json!({ "name": h["name"], "phase": h["phase"], "kind": h["kind"], "what": what, "params": params, "auto": h["auto"].is_string(), "script": h["script"].as_str().unwrap_or(""), "kept": !files.is_empty() })
         })
         .collect();
     let routes: Vec<Json> = arr(&routes["routes"])
@@ -1271,6 +1278,11 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         .as_array()
         .map_or(show["env"] == "prod", |envs| envs.contains(&show["env"]));
     // The org's stack saved from this workload, if any: the header offers to update it.
+    let sql_services: Vec<String> = arr(&show["services"])
+        .iter()
+        .filter(|s| crate::environment::is_database(s["registry_service"].as_str().unwrap_or("")))
+        .map(|s| st(&s["name"]))
+        .collect();
     let saved_as = arr(&json_or(&["--org", &org, "stack", "list"], json!([])).await)
         .iter()
         .find(|s| s["saved_from"] == name)
@@ -1307,6 +1319,9 @@ pub async fn workload(name: &str, wanted: Option<&str>, jobs: &Jobs) -> Result<J
         "serviceCount": services.len(),
         "secrets": secrets,
         "hooks": hooks,
+        // Where SQL hooks can run: the workload's databases (the first is the form's default).
+        "sqlServices": sql_services.iter().map(|n| json!({ "value": n, "label": n })).collect::<Vec<_>>(),
+        "sqlDefault": sql_services.first().cloned().unwrap_or_default(),
         "routes": routes,
         // Services a domain can be routed to: not the data ones.
         "exposeOptions": arr(&show["services"]).iter().filter(|s| s["group"] != "data").map(|s| json!({ "value": s["name"], "label": s["name"] })).collect::<Vec<_>>(),

@@ -530,6 +530,11 @@ SQL hooks:
   scripts re-run whenever they change, and editing an applied script is refused unless you
   pass `--allow-changed`. A wiped or restored database re-runs what it no longer has.
 - `ikit plan` lists the scripts the next apply would run.
+- `--store` keeps the files' contents in the hook, in the org's state, so they sync and are
+  backed up with the org and the hook needs no file on the machine running ikit. Change them
+  with `ikit hook files NAME --add PATH --rm FILE`, or in the console (a workload's Hooks tab,
+  **Add SQL**). See [docs/sql-provisioning.md](docs/sql-provisioning.md) for the
+  `docker-entrypoint-initdb.d` equivalent.
 
 ### Scripts
 

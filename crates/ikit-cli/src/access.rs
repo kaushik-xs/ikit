@@ -202,6 +202,8 @@ impl Command {
             },
             Command::Hook(c) => match c {
                 HookCmd::List | HookCmd::History { .. } => Read,
+                HookCmd::Files { add, remove, .. } if add.is_empty() && remove.is_empty() => Read,
+                HookCmd::Files { .. } => Write,
                 HookCmd::Add { .. } | HookCmd::Rm { .. } | HookCmd::Run { .. } => Write,
             },
             Command::Script(c) => match c {

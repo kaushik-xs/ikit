@@ -492,6 +492,8 @@ pub trait HookRepo: Send + Sync {
     /// In run order.
     async fn list(&self, workload_id: i64) -> Result<Vec<Hook>>;
     async fn delete(&self, workload_id: i64, name: &str) -> Result<bool>;
+    /// Replaces a hook's action, keeping its name, phase and place in the run order.
+    async fn set_action(&self, workload_id: i64, name: &str, action: &HookAction) -> Result<bool>;
     /// Hooks someone removed after ikit attached them, which ikit leaves off.
     async fn optouts(&self, workload_id: i64) -> Result<Vec<String>>;
     /// Marks `name` as removed by someone (`out`), or clears that.

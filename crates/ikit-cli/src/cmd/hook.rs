@@ -24,6 +24,10 @@ pub enum HookCmd {
         /// SQL: a .sql file, or a folder whose *.sql files run in name order.
         #[arg(long, value_name = "PATH", group = "kind")]
         source: Option<PathBuf>,
+        /// SQL: keep the files' contents in the hook, synced and backed up with the org,
+        /// instead of reading --source on every apply. Change them with `ikit hook files`.
+        #[arg(long, requires = "source")]
+        store: bool,
         /// Shell: a command run with `sh -c`, in --service's container or on the target host.
         /// $IKIT_ORG, $IKIT_WORKLOAD, $IKIT_ENV, $IKIT_TARGET, $IKIT_PHASE, $IKIT_RUN_ID are set.
         #[arg(long, value_name = "COMMAND", group = "kind")]
@@ -57,7 +61,8 @@ pub enum HookCmd {
         /// Service the hook runs in (required for SQL).
         #[arg(long)]
         service: Option<String>,
-        /// When it runs (SQL hooks run post-apply only).
+        /// When it runs. SQL hooks run post-data (after the data services are up, before the
+        /// apps start: like docker-entrypoint-initdb.d) or post-apply.
         #[arg(long, value_enum, default_value_t = Phase::PostApply)]
         phase: Phase,
         /// SQL: `exec` (through the container, no ports needed) or `direct` (to the service's
@@ -93,6 +98,18 @@ pub enum HookCmd {
         name: String,
         #[arg(long, short)]
         yes: bool,
+    },
+    /// List, add or remove the SQL files a hook keeps (`hook add --store`). A file that
+    /// already ran isn't run again; an edited one is refused, except `R__*.sql`, which re-runs.
+    Files {
+        name: String,
+        /// A .sql file, or a folder of them, to add; one of the same name is replaced
+        /// (repeatable).
+        #[arg(long, value_name = "PATH")]
+        add: Vec<PathBuf>,
+        /// A file to remove, by name (repeatable). It is not undone in the database.
+        #[arg(long = "rm", value_name = "FILE")]
+        remove: Vec<String>,
     },
     /// Run post-apply hooks now (or just one hook) against the deployed workload, without
     /// re-deploying.
@@ -137,6 +154,7 @@ pub async fn run(ctx: &Ctx, cmd: HookCmd) -> anyhow::Result<()> {
         HookCmd::Add {
             name,
             source,
+            store,
             shell,
             http,
             mcp,
@@ -164,6 +182,7 @@ pub async fn run(ctx: &Ctx, cmd: HookCmd) -> anyhow::Result<()> {
                     database,
                     source,
                     via,
+                    store,
                 }
             } else if let Some(command) = shell {
                 HookRequest::Shell { command, service }
@@ -272,6 +291,36 @@ pub async fn run(ctx: &Ctx, cmd: HookCmd) -> anyhow::Result<()> {
                         ),
                         None => h.action.describe(),
                     },
+                ]);
+            }
+            println!("{t}");
+        }
+        HookCmd::Files { name, add, remove } => {
+            let hook = if add.is_empty() && remove.is_empty() {
+                app.hook_list(&wl)
+                    .await?
+                    .into_iter()
+                    .find(|h| h.name == name)
+                    .ok_or_else(|| anyhow::anyhow!("hook `{name}` not found in {wl}"))?
+            } else {
+                app.hook_files(&wl, &name, &add, &remove).await?
+            };
+            let ikit_core::HookAction::Sql(action) = &hook.action else {
+                anyhow::bail!("hook `{name}` isn't a SQL hook");
+            };
+            if ctx.output == Output::Json {
+                return print_json(&action.files);
+            }
+            if action.files.is_empty() {
+                println!("{name} reads its files from {}.", action.source.display());
+                return Ok(());
+            }
+            let mut t = table(&["FILE", "LINES", "CHECKSUM"]);
+            for f in &action.files {
+                t.add_row(vec![
+                    f.name.clone(),
+                    f.sql.lines().count().to_string(),
+                    ikit_app::sql_checksum(&f.sql)[..12].to_owned(),
                 ]);
             }
             println!("{t}");

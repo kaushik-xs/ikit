@@ -1129,6 +1129,7 @@ impl IkitServer {
                 database: None,
                 source: args.source.into(),
                 via: ikit_core::SqlVia::Exec,
+                store: false,
             },
         };
         json(&app.hook_add(&args.workload, req).await.map_err(err)?)

@@ -1010,6 +1010,7 @@ SQL scripts run once each (tracked in the database's `_ikit_hook_ledger`); `R__*
 
 - `<NAME>`
 - `--source` SQL: a .sql file, or a folder whose *.sql files run in name order
+- `--store` SQL: keep the files' contents in the hook, synced and backed up with the org, instead of reading --source on every apply. Change them with `ikit hook files`
 - `--shell` Shell: a command run with `sh -c`, in --service's container or on the target host. $IKIT_ORG, $IKIT_WORKLOAD, $IKIT_ENV, $IKIT_TARGET, $IKIT_PHASE, $IKIT_RUN_ID are set
 - `--http` HTTP: `METHOD URL`, e.g. "POST https://hooks.slack.com/services/...". The URL is kept in the keychain
 - `--mcp` MCP: the command that starts an MCP server over stdio, split on spaces, e.g. "npx -y @acme/mcp-server". Runs on this machine; needs --tool
@@ -1019,7 +1020,7 @@ SQL scripts run once each (tracked in the database's `_ikit_hook_ledger`); `R__*
 - `--args` MCP: tool arguments as a JSON object; {{workload}} and friends are replaced in string values
 - `--secret-env` MCP: env var the server needs, kept in the keychain (repeatable). Its value is read from the same variable in this shell, or prompted for
 - `--service` Service the hook runs in (required for SQL)
-- `--phase` When it runs (SQL hooks run post-apply only)
+- `--phase` When it runs. SQL hooks run post-data (after the data services are up, before the apps start: like docker-entrypoint-initdb.d) or post-apply
 - `--via` SQL: `exec` (through the container, no ports needed) or `direct` (to the service's published port)
 - `--engine` SQL: postgres or mysql (detected from the service when omitted)
 - `--database` SQL: database to run in (default: the one the service's env configures)
@@ -1038,6 +1039,14 @@ Remove a hook (a SQL hook's ledger rows stay in the database)
 
 - `<NAME>`
 - `-y`, `--yes`
+
+### `ikit hook files`
+
+List, add or remove the SQL files a hook keeps (`hook add --store`). A file that already ran isn't run again; an edited one is refused, except `R__*.sql`, which re-runs
+
+- `<NAME>`
+- `--add` A .sql file, or a folder of them, to add; one of the same name is replaced (repeatable)
+- `--rm` A file to remove, by name (repeatable). It is not undone in the database
 
 ### `ikit hook run`
 

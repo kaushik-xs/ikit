@@ -14,7 +14,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use ikit_core::hook::is_script_name;
-use ikit_core::{Connection, SqlAction, SqlEngine};
+use ikit_core::{Connection, SqlAction, SqlEngine, SqlFile};
 use sha2::{Digest, Sha256};
 use sqlx::Connection as _;
 
@@ -30,6 +30,11 @@ pub(crate) struct Script {
     pub sql: String,
 }
 
+/// The checksum the ledger records for a SQL file.
+pub fn sql_checksum(sql: &str) -> String {
+    checksum(sql)
+}
+
 pub(crate) fn checksum(sql: &str) -> String {
     checksum_bytes(sql.as_bytes())
 }
@@ -38,8 +43,133 @@ pub(crate) fn checksum_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// The hook's scripts in run order, with checksums.
-pub(crate) fn load_scripts(hook_name: &str, source: &Path) -> Result<Vec<Script>> {
+/// How long a SQL hook waits for its database to accept connections.
+pub(crate) const READY_WAIT: Duration = Duration::from_secs(120);
+
+/// Whether a client error means the database isn't accepting connections yet.
+pub(crate) fn not_ready(error: &str) -> bool {
+    [
+        "Is the server running",
+        "the database system is starting up",
+        "the database system is shutting down",
+        "the database system is in recovery mode",
+        "Connection refused",
+        "Can't connect to local MySQL server",
+        "Can't connect to MySQL server",
+        "ERROR 2002",
+    ]
+    .iter()
+    .any(|s| error.contains(s))
+}
+
+/// Largest SQL file a hook keeps, and all of a hook's together.
+const KEPT_FILE_MAX: usize = 1024 * 1024;
+const KEPT_TOTAL_MAX: usize = 5 * 1024 * 1024;
+
+/// The hook's scripts in run order, with checksums: the ones kept in the hook, else the ones
+/// at its source path.
+pub(crate) fn load_scripts(hook_name: &str, action: &SqlAction) -> Result<Vec<Script>> {
+    if action.files.is_empty() {
+        return read_scripts(hook_name, &action.source);
+    }
+    let mut files: Vec<&SqlFile> = action.files.iter().collect();
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(files
+        .into_iter()
+        .map(|f| Script {
+            checksum: checksum(&f.sql),
+            name: f.name.clone(),
+            sql: f.sql.clone(),
+        })
+        .collect())
+}
+
+/// The scripts at `source` (a file or a folder of them), checked to be kept in a hook.
+pub(crate) fn kept_files(
+    hook_name: &str,
+    source: &Path,
+    engine: SqlEngine,
+) -> Result<Vec<SqlFile>> {
+    read_scripts(hook_name, source)?
+        .into_iter()
+        .map(|s| {
+            check_kept(hook_name, &s.name, &s.sql, engine)?;
+            Ok(SqlFile {
+                name: s.name,
+                sql: s.sql,
+            })
+        })
+        .collect()
+}
+
+/// Checks a hook's kept files together: names, sizes, and what a file may not do.
+pub(crate) fn check_kept_all(hook_name: &str, files: &[SqlFile], engine: SqlEngine) -> Result<()> {
+    if files.is_empty() {
+        return Err(AppError::Invalid(format!(
+            "hook `{hook_name}` needs at least one SQL file"
+        )));
+    }
+    let total: usize = files.iter().map(|f| f.sql.len()).sum();
+    if total > KEPT_TOTAL_MAX {
+        return Err(AppError::Invalid(format!(
+            "hook `{hook_name}`: its files are {} KiB together; a hook keeps at most {} KiB (point --source at a folder instead)",
+            total / 1024,
+            KEPT_TOTAL_MAX / 1024
+        )));
+    }
+    files
+        .iter()
+        .try_for_each(|f| check_kept(hook_name, &f.name, &f.sql, engine))
+}
+
+/// What a file kept in a hook may not hold. Each file runs in one transaction, in one
+/// database, with its ledger row: so no database is created or switched to there.
+fn check_kept(hook_name: &str, name: &str, sql: &str, engine: SqlEngine) -> Result<()> {
+    let bad = |why: &str| {
+        Err(AppError::Invalid(format!(
+            "hook `{hook_name}`: {name}: {why}"
+        )))
+    };
+    if !is_script_name(name) {
+        return bad("the name must end in .sql and use only letters, digits, `.`, `_` and `-`");
+    }
+    if sql.len() > KEPT_FILE_MAX {
+        return bad("larger than 1 MiB; point --source at a folder instead");
+    }
+    if sql.trim().is_empty() {
+        return bad("it is empty");
+    }
+    if engine != SqlEngine::Postgres {
+        return Ok(());
+    }
+    let text: String = sql
+        .lines()
+        .map(|l| l.split("--").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words
+        .iter()
+        .any(|w| *w == "\\c" || *w == "\\connect" || w.starts_with("\\c;"))
+    {
+        return bad(
+            "`\\c` can't be used: each file runs in one database (the hook's --database). Add one hook per database",
+        );
+    }
+    if words
+        .windows(2)
+        .any(|w| matches!(w[0], "create" | "drop") && w[1].trim_end_matches(';') == "database")
+    {
+        return bad(
+            "Postgres can't create or drop a database inside a transaction, which is how each file runs. Databases and their owners come from create-service-dbs: give the service DB_NAME, DB_USER and DB_PASSWORD",
+        );
+    }
+    Ok(())
+}
+
+/// The scripts at `source`: a `.sql` file or a folder whose `*.sql` files run in name order.
+pub(crate) fn read_scripts(hook_name: &str, source: &Path) -> Result<Vec<Script>> {
     let not_found = || {
         AppError::Invalid(format!(
             "hook `{hook_name}`: {} does not exist",
@@ -529,6 +659,42 @@ async fn mysql_connect(t: &DirectTarget) -> std::result::Result<sqlx::MySqlConne
 }
 
 #[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    #[test]
+    fn kept_files_may_not_create_or_switch_databases() {
+        let pg = SqlEngine::Postgres;
+        let ok = |sql: &str| check_kept("h", "001.sql", sql, pg).is_ok();
+        assert!(ok("CREATE EXTENSION IF NOT EXISTS vector;"));
+        assert!(ok("DO $$ BEGIN\n  RAISE NOTICE 'x';\nEND $$;"));
+        assert!(ok("-- create database later\nSELECT 1;"));
+        assert!(ok("COMMENT ON TABLE t IS 'the database';"));
+        assert!(!ok("CREATE DATABASE querent OWNER querent;"));
+        assert!(!ok("drop\n  database x;"));
+        assert!(!ok("\\c querent\nCREATE EXTENSION vector;"));
+        assert!(!ok("\\connect querent"));
+        assert!(!ok("   "));
+        assert!(check_kept("h", "../x.sql", "SELECT 1;", pg).is_err());
+        // MySQL commits DDL itself; only names and sizes are checked there.
+        assert!(check_kept("h", "001.sql", "CREATE DATABASE x;", SqlEngine::Mysql).is_ok());
+        assert!(check_kept_all("h", &[], pg).is_err());
+    }
+
+    #[test]
+    fn a_starting_database_is_waited_for() {
+        assert!(not_ready(
+            "psql: error: connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed: No such file or directory\n\tIs the server running locally and accepting connections on that socket?"
+        ));
+        assert!(not_ready("FATAL:  the database system is starting up"));
+        assert!(!not_ready("ERROR:  syntax error at or near \"SELEC\""));
+        assert!(!not_ready(
+            "FATAL:  password authentication failed for user \"x\""
+        ));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -592,7 +758,7 @@ mod tests {
         std::fs::write(dir.path().join("002_b.sql"), "b").unwrap();
         std::fs::write(dir.path().join("001_a.sql"), "a").unwrap();
         std::fs::write(dir.path().join("notes.md"), "ignored").unwrap();
-        let names: Vec<String> = load_scripts("h", dir.path())
+        let names: Vec<String> = read_scripts("h", dir.path())
             .unwrap()
             .into_iter()
             .map(|s| s.name)
@@ -600,8 +766,8 @@ mod tests {
         assert_eq!(names, ["001_a.sql", "002_b.sql"]);
 
         std::fs::write(dir.path().join("bad name.sql"), "x").unwrap();
-        assert!(load_scripts("h", dir.path()).is_err());
-        assert!(load_scripts("h", &dir.path().join("missing")).is_err());
+        assert!(read_scripts("h", dir.path()).is_err());
+        assert!(read_scripts("h", &dir.path().join("missing")).is_err());
     }
 
     #[test]

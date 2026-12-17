@@ -23,7 +23,7 @@ use ikit_state::{NewHook, ScriptRun};
 use serde::Serialize;
 
 use crate::deploy::{Place, sh};
-use crate::hooks_sql::{SqlConn, load_scripts};
+use crate::hooks_sql::{SqlConn, check_kept_all, kept_files, load_scripts, read_scripts};
 use crate::{App, AppError, Result};
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -50,6 +50,9 @@ pub enum HookRequest {
         /// A `.sql` file or a folder of them.
         source: PathBuf,
         via: SqlVia,
+        /// Keep the files' contents in the hook (synced and backed up with the org) instead
+        /// of reading `source` on every apply.
+        store: bool,
     },
     Shell {
         command: String,
@@ -199,6 +202,7 @@ impl App {
                 database,
                 source,
                 via,
+                store,
             } => {
                 if !matches!(req.phase, HookPhase::PostApply | HookPhase::PostData) {
                     return Err(AppError::Invalid(
@@ -226,13 +230,21 @@ impl App {
                 let source = std::fs::canonicalize(&source).map_err(|_| {
                     AppError::Invalid(format!("{} does not exist", source.display()))
                 })?;
-                load_scripts(&req.name, &source)?;
+                let (source, files) = if store {
+                    let files = kept_files(&req.name, &source, engine)?;
+                    check_kept_all(&req.name, &files, engine)?;
+                    (PathBuf::new(), files)
+                } else {
+                    read_scripts(&req.name, &source)?;
+                    (source, vec![])
+                };
                 HookAction::Sql(SqlAction {
                     service: svc.name.clone(),
                     engine,
                     database,
                     source,
                     via,
+                    files,
                 })
             }
             HookRequest::Shell { command, service } => {
@@ -350,6 +362,58 @@ impl App {
         Ok(self.store.hooks().list(wl.id).await?)
     }
 
+    /// Adds (replacing one of the same name) and removes the files a SQL hook keeps, keeping
+    /// its place in the run order. Files that already ran stay in the database's ledger:
+    /// the next apply runs only new ones, refuses an edited one, and re-runs an edited `R__`
+    /// file.
+    pub async fn hook_files(
+        &self,
+        workload: &str,
+        name: &str,
+        add: &[PathBuf],
+        remove: &[String],
+    ) -> Result<Hook> {
+        let wl = self.workload_get(workload).await?;
+        let hook = self
+            .store
+            .hooks()
+            .list(wl.id)
+            .await?
+            .into_iter()
+            .find(|h| h.name == name)
+            .ok_or_else(|| AppError::NotFound(format!("hook `{name}` in {workload}")))?;
+        let HookAction::Sql(mut action) = hook.action.clone() else {
+            return Err(AppError::Invalid(format!("hook `{name}` isn't a SQL hook")));
+        };
+        if action.files.is_empty() {
+            return Err(AppError::Invalid(format!(
+                "hook `{name}` reads its files from {}: change them there",
+                action.source.display()
+            )));
+        }
+        for r in remove {
+            if !action.files.iter().any(|f| &f.name == r) {
+                return Err(AppError::NotFound(format!("file `{r}` in hook `{name}`")));
+            }
+            action.files.retain(|f| &f.name != r);
+        }
+        for path in add {
+            let path = std::fs::canonicalize(path)
+                .map_err(|_| AppError::Invalid(format!("{} does not exist", path.display())))?;
+            for f in kept_files(name, &path, action.engine)? {
+                match action.files.iter_mut().find(|x| x.name == f.name) {
+                    Some(x) => *x = f,
+                    None => action.files.push(f),
+                }
+            }
+        }
+        action.files.sort_by(|a, b| a.name.cmp(&b.name));
+        check_kept_all(name, &action.files, action.engine)?;
+        let action = HookAction::Sql(action);
+        self.store.hooks().set_action(wl.id, name, &action).await?;
+        Ok(Hook { action, ..hook })
+    }
+
     /// Removes the hook from ikit (and an HTTP hook's URL from the keychain). A SQL hook's
     /// ledger rows in the target database are left alone.
     pub async fn hook_remove(&self, workload: &str, name: &str) -> Result<()> {
@@ -432,7 +496,7 @@ impl App {
                 note: None,
             };
             if let HookAction::Sql(action) = &hook.action {
-                match load_scripts(&hook.name, &action.source) {
+                match load_scripts(&hook.name, action) {
                     Err(e) => plan.note = Some(e.to_string()),
                     Ok(scripts) => {
                         let pairs: Vec<(String, String)> =
@@ -620,9 +684,22 @@ impl App {
         run_id: Option<i64>,
         allow_changed: bool,
     ) -> Result<Vec<HookOutcome>> {
-        let scripts = load_scripts(&hook.name, &action.source)?;
+        let scripts = load_scripts(&hook.name, action)?;
         let conn = self.sql_conn(place, &wl.name, action).await?;
-        let ledger = conn.read_ledger(&hook.name, true).await.map_err(|e| {
+        // A database without a healthcheck may still be starting (or restarting once after
+        // its first init) when post-data runs: wait for it, as initdb scripts never have to.
+        let deadline = std::time::Instant::now() + crate::hooks_sql::READY_WAIT;
+        let read = loop {
+            match conn.read_ledger(&hook.name, true).await {
+                Err(e)
+                    if crate::hooks_sql::not_ready(&e) && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+                r => break r,
+            }
+        };
+        let ledger = read.map_err(|e| {
             AppError::Invalid(format!(
                 "hook `{}`: reading the ledger in `{}` failed: {e}",
                 hook.name, action.service

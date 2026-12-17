@@ -3,7 +3,7 @@
 # Data: org, crumbs, savedAs (the org's stack saved from it, else empty), wl { name, env, target,
 #       status, created, updated }, summary [{ label,
 #       value }], services (each with volumes, noVolume), running, serviceCount, ports [{ id, service, address, container,
-#       scope }], secrets, hooks, routes, runs, activity (console jobs about it),
+#       scope }], secrets, hooks (kept: a SQL hook keeping its files), sqlServices, sqlDefault, routes, runs, activity (console jobs about it),
 #       storages { names, options } (where "back up first" can write), databases (how many
 #       services ikit can back up), backupWhy (why it can't, or empty), needStorage.
 version: 1
@@ -28,6 +28,12 @@ state:
   revealed: null
   revealedId: ""
   dry: null
+  sqlHook: initdb
+  sqlSvc: "{{ sqlDefault }}"
+  sqlDb: ""
+  sqlPhase: post-data
+  sqlFile: 001-init.sql
+  sqlText: ""
   dryHook: ""
   xSvc: ""
   xDomain: ""
@@ -635,6 +641,14 @@ root:
         - type: ui-tab-panel
           props: { value: hooks, label: Hooks }
           children:
+            # SQL that sets up a database, as compose's docker-entrypoint-initdb.d does.
+            - type: if
+              props: { when: "{{ sqlServices.length > 0 }}" }
+              children:
+                - type: element
+                  style: { display: flex, justify-content: flex-end, margin-bottom: 12 }
+                  children:
+                    - { type: ui-button, props: { label: Add SQL…, icon: add, size: sm }, attrs: { command: show-modal, commandfor: sql-dialog }, on: { click: [ { action: set_state, key: resp, value: "{{ null }}" } ] } }
             - type: ui-data-table
               props: { rows: "{{ hooks }}", rowKey: name, pageSize: 0, pageSizes: [], title: Hooks, emptyText: No hooks. }
               children:
@@ -878,6 +892,52 @@ root:
               on:
                 click:
                   - { action: submit, endpoint: /api/ports, body: { org: "{{ org }}", wl: "{{ wl.name }}", op: publish, service: "{{ pSvc }}", container: "{{ pContainer }}", host: "{{ pHost }}", reach: "{{ pReach }}", address: "{{ pAddr }}", understand: "{{ pUnderstand }}" }, into: resp }
+                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
+    # Add SQL: a file kept in a SQL hook (`ikit hook add --store` / `hook files --add`).
+    - type: ui-dialog
+      props: { id: sql-dialog, title: Add SQL, description: "Like docker-entrypoint-initdb.d: a hook's files run in name order. Each runs once and is recorded in the database, so it also runs on a database that already holds data. Saved now, run on the next deploy." }
+      children:
+        - type: stack
+          props: { gap: 14 }
+          children:
+            - type: if
+              props: { when: "{{ resp && resp.error }}" }
+              children: [ { type: ui-alert, props: { variant: destructive, title: Not saved, description: "{{ resp.error }}" } } ]
+            - type: element
+              style: { display: grid, grid-template-columns: "1fr 1fr", gap: 12 }
+              children:
+                - type: ui-field
+                  props: { label: Hook, description: "Add more files to a hook by using its name again. A file of the same name is replaced." }
+                  children: [ { type: ui-input, props: { bind: sqlHook, placeholder: initdb } } ]
+                - type: ui-field
+                  props: { label: File name, description: "Run in name order. R__ files run again whenever they change." }
+                  children: [ { type: ui-input, props: { bind: sqlFile, placeholder: 001-extensions.sql } } ]
+                - type: ui-field
+                  props: { label: Database service, description: "For a new hook" }
+                  children: [ { type: ui-select, props: { options: "{{ sqlServices }}", bind: sqlSvc, placeholder: Pick one } } ]
+                - type: ui-field
+                  props: { label: Database, description: "For a new hook. Empty: the service's own, e.g. POSTGRES_DB" }
+                  children: [ { type: ui-input, props: { bind: sqlDb, placeholder: "e.g. platform_gw" } } ]
+            - type: ui-field
+              props: { label: Runs, description: "For a new hook" }
+              children:
+                - type: ui-radio-group
+                  props:
+                    bind: sqlPhase
+                    options: [ { value: post-data, label: "Before the apps start (post-data), like initdb" }, { value: post-apply, label: "After each deploy (post-apply)" } ]
+            - type: ui-field
+              props: { label: SQL }
+              children: [ { type: ui-textarea, props: { bind: sqlText, rows: 10, placeholder: "CREATE EXTENSION IF NOT EXISTS vector;" }, style: { font-family: "ui-monospace, SFMono-Regular, Menlo, monospace", font-size: 12.5 }, attrs: { spellcheck: "false", aria-label: SQL } } ]
+            - type: ui-text
+              props: { variant: muted, text: "Each file runs in one transaction in one database: no CREATE DATABASE or \\c. Databases and their owners come from the services' DB_NAME, DB_USER and DB_PASSWORD (create-service-dbs). Don't put passwords here: the SQL is kept unencrypted in the org's state. Editing a file that already ran is refused at the next deploy." }
+        - type: ui-dialog-footer
+          children:
+            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+            - type: ui-button
+              props: { label: Save, disabled: "{{ sqlHook == '' || sqlFile == '' || sqlText == '' }}" }
+              on:
+                click:
+                  - { action: submit, endpoint: /api/hooks/sql, body: { org: "{{ org }}", wl: "{{ wl.name }}", hook: "{{ sqlHook }}", service: "{{ sqlSvc }}", database: "{{ sqlDb }}", phase: "{{ sqlPhase }}", file: "{{ sqlFile }}", sql: "{{ sqlText }}" }, into: resp }
                   - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
     # Apply recommended: the env's profile becomes Restricted; services keep their own settings.
     - type: ui-dialog

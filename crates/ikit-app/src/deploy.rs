@@ -2163,6 +2163,7 @@ mod tests {
                 database: None,
                 source,
                 via: ikit_core::SqlVia::Exec,
+                store: false,
             },
         }
     }
@@ -2403,6 +2404,93 @@ mod tests {
         let hook = sql_hook("schema", "postgres", sql.path().to_path_buf());
         app.hook_add("dev-wl-acme-00001", hook).await.unwrap();
         (dir, app, docker, sql)
+    }
+
+    #[tokio::test]
+    async fn kept_sql_files_need_no_source_and_change_in_place() {
+        let (_dir, app, _docker, _sql) = setup_postgres().await;
+        let wl = "dev-wl-acme-00001";
+        app.hook_remove(wl, "schema").await.unwrap();
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("002_seed.sql"), "INSERT INTO t VALUES (1);").unwrap();
+        std::fs::write(
+            src.path().join("001_ext.sql"),
+            "CREATE EXTENSION IF NOT EXISTS citext;",
+        )
+        .unwrap();
+        let mut req = sql_hook("initdb", "postgres", src.path().to_path_buf());
+        if let crate::HookRequest::Sql { store, .. } = &mut req.action {
+            *store = true;
+        }
+        req.phase = HookPhase::PostData;
+        app.hook_add(wl, req).await.unwrap();
+        drop(src);
+
+        // The files live in the hook: the folder is gone and the plan still has both, in order.
+        let plan = app.deploy_plan(wl).await.unwrap();
+        let names: Vec<&str> = plan.hooks[0]
+            .scripts
+            .iter()
+            .map(|s| s.script.as_str())
+            .collect();
+        assert_eq!(names, ["001_ext.sql", "002_seed.sql"]);
+        assert!(plan.hooks[0].note.is_none(), "{:?}", plan.hooks[0].note);
+
+        // Add one, replace one, remove one; its place among the hooks stays.
+        let more = tempfile::tempdir().unwrap();
+        std::fs::write(more.path().join("003_more.sql"), "SELECT 3;").unwrap();
+        std::fs::write(
+            more.path().join("001_ext.sql"),
+            "CREATE EXTENSION IF NOT EXISTS hstore;",
+        )
+        .unwrap();
+        let hook = app
+            .hook_files(
+                wl,
+                "initdb",
+                &[more.path().to_path_buf()],
+                &["002_seed.sql".into()],
+            )
+            .await
+            .unwrap();
+        let ikit_core::HookAction::Sql(a) = &hook.action else {
+            panic!()
+        };
+        let files: Vec<(&str, &str)> = a
+            .files
+            .iter()
+            .map(|f| (f.name.as_str(), f.sql.as_str()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("001_ext.sql", "CREATE EXTENSION IF NOT EXISTS hstore;"),
+                ("003_more.sql", "SELECT 3;")
+            ]
+        );
+        assert_eq!(
+            app.hook_list(wl).await.unwrap()[0].phase,
+            HookPhase::PostData
+        );
+
+        // Removing the last file, or a database statement, is refused.
+        assert!(
+            app.hook_files(
+                wl,
+                "initdb",
+                &[],
+                &["001_ext.sql".into(), "003_more.sql".into()]
+            )
+            .await
+            .is_err()
+        );
+        let bad = tempfile::tempdir().unwrap();
+        std::fs::write(bad.path().join("009.sql"), "create   database x;").unwrap();
+        let err = app
+            .hook_files(wl, "initdb", &[bad.path().to_path_buf()], &[])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("create-service-dbs"), "{err}");
     }
 
     #[tokio::test]

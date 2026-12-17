@@ -68,7 +68,7 @@ pub use edge::{
 };
 pub use hook::{
     Hook, HookAction, HookKind, HookPhase, HookRunRecord, HttpAction, McpAction, ScriptAction,
-    ScriptState, ScriptStatus, ShellAction, SqlAction, SqlEngine, SqlVia,
+    ScriptState, ScriptStatus, ShellAction, SqlAction, SqlEngine, SqlFile, SqlVia,
 };
 pub use network::{DockerNetwork, Network, NetworkOrigin, is_docker_network_name};
 pub use ports::{PortDefaults, PortRange};
