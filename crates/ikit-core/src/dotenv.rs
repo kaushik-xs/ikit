@@ -169,6 +169,8 @@ pub fn looks_secret(name: &str) -> bool {
     .any(|w| n.contains(w))
         // A token word (`GH_TOKEN`, `ACCESSTOKEN`), not a count of them (`MAX_TOKENS`).
         || n.split('_').any(|w| w.ends_with("TOKEN"))
+        // A seed keys are derived from (`APP_KEY_SEED`), not a count or a size.
+        || n.split('_').any(|w| w == "SEED")
         || n.ends_with("_KEY")
         || n == "KEY"
 }
@@ -264,6 +266,7 @@ mod tests {
             "GITHUB_ACCESSTOKEN",
             "STRIPE_API_KEY",
             "AES_KEY",
+            "APP_KEY_SEED",
         ] {
             assert!(looks_secret(n), "{n}");
         }
@@ -273,6 +276,7 @@ mod tests {
             "PORT",
             "MONKEY_COUNT",
             "GW_AI__DEFAULT_MAX_TOKENS",
+            "SEEDER_URL",
         ] {
             assert!(!looks_secret(n), "{n}");
         }
