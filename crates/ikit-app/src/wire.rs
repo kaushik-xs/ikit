@@ -929,8 +929,10 @@ const CREATE_SERVICE_DBS: &str = include_str!("../seeds/create-service-dbs.sh");
 
 /// Checksums of earlier `create-service-dbs` seeds. An org still holding one unchanged gets
 /// the current one; a copy someone edited is left alone.
-const OLD_CREATE_SERVICE_DBS: &[&str] =
-    &["7653d25c5b4b52fb04f1c723db233157f560d2f169155d78b33d6eecf52d4621"];
+const OLD_CREATE_SERVICE_DBS: &[&str] = &[
+    "7653d25c5b4b52fb04f1c723db233157f560d2f169155d78b33d6eecf52d4621",
+    "82a802b30e37241f83ce18736953d67f6ff51968341a81c20f4115a691631962",
+];
 
 /// What `ikit registry wire` did (or would do) to one service.
 #[derive(Debug, Clone, Serialize)]
@@ -1712,20 +1714,22 @@ mod tests {
             !app.ensure_service_dbs_script(false).await.unwrap(),
             "not added unasked"
         );
-        let old = std::process::Command::new("git")
-            .args([
-                "show",
-                "9923cc8:crates/ikit-app/seeds/create-service-dbs.sh",
-            ])
-            .output()
-            .ok()
-            .filter(|o| o.status.success());
-        if let Some(old) = old {
+        // Each earlier seed, at the commit before it changed.
+        for (i, rev) in ["9923cc8", "a7a827f"].into_iter().enumerate() {
+            let old = std::process::Command::new("git")
+                .args([
+                    "show",
+                    &format!("{rev}:crates/ikit-app/seeds/create-service-dbs.sh"),
+                ])
+                .output()
+                .ok()
+                .filter(|o| o.status.success());
+            let Some(old) = old else { continue };
             app.script_add(add(&String::from_utf8(old.stdout).unwrap()))
                 .await
                 .unwrap();
             let s = app.script_show("create-service-dbs").await.unwrap();
-            assert_eq!(s.checksum, OLD_CREATE_SERVICE_DBS[0]);
+            assert_eq!(s.checksum, OLD_CREATE_SERVICE_DBS[i]);
             assert!(app.ensure_service_dbs_script(false).await.unwrap());
             let s = app.script_show("create-service-dbs").await.unwrap();
             assert_eq!(s.body, CREATE_SERVICE_DBS);

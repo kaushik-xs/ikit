@@ -31,8 +31,11 @@
 set -eu
 csv="$1"
 # A postgres without a health check may still be in its first-start restart: wait up to 60s.
+# The image's temporary init server listens on the socket only (listen_addresses=''), so
+# a socket probe passes and then hits "shutting down"; only the real server answers on TCP.
 tries=0
-until psql -X -tAq -d postgres -c 'SELECT 1' >/dev/null 2>&1; do
+until pg_isready -q -h 127.0.0.1 -p "${PGPORT:-5432}" &&
+  psql -X -tAq -d postgres -c 'SELECT 1' >/dev/null 2>&1; do
   tries=$((tries + 1))
   if [ "$tries" -ge 30 ]; then
     psql -X -tAq -d postgres -c 'SELECT 1' >/dev/null || true
