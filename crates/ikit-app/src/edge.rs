@@ -357,6 +357,37 @@ impl App {
         self.probe_host(&target, Root::IfAvailable).await
     }
 
+    /// The kind of proxy on `target`'s host when its `host.json` lists this org: left there
+    /// by an org of the same name that was deleted. `None` when it doesn't, or the host
+    /// can't be read.
+    pub(crate) async fn edge_listing_org(&self, target: &str) -> Option<EdgeKind> {
+        let target = self.target_show(target).await.ok()?;
+        match self
+            .probe_host(&target, Root::IfAvailable)
+            .await
+            .ok()?
+            .manifest
+        {
+            Some(Ok(m)) if m.orgs.contains(&self.org.name) => Some(m.kind),
+            _ => None,
+        }
+    }
+
+    /// Takes this org off the proxy of every target that has one, so deleting the org
+    /// leaves no trace on the hosts. Each target that couldn't be left, with why.
+    pub async fn edges_leave(&self) -> Result<Vec<(String, String)>> {
+        let mut failed = Vec::new();
+        for t in self.store.targets().list().await? {
+            if t.edge.is_none() {
+                continue;
+            }
+            if let Err(e) = self.edge_uninstall(&t.name, false).await {
+                failed.push((t.name, e.to_string()));
+            }
+        }
+        Ok(failed)
+    }
+
     /// Sets up the reverse proxy on a target for this org: installs it, adopts one that was
     /// installed without ikit, joins the one another org installed, or updates this org's
     /// settings when it already uses it.

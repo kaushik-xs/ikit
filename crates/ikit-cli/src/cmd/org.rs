@@ -541,6 +541,14 @@ pub async fn run(ctx: &Ctx, cmd: OrgCmd) -> anyhow::Result<()> {
                             println!("Took down {wl}.");
                         }
                     }
+                    // Else the hosts keep listing the org, and an org made again under its
+                    // name finds a proxy it has no record of.
+                    for (target, why) in app.edges_leave().await? {
+                        crate::warn(format!(
+                            "could not take org `{name}` off the reverse proxy on `{target}`: {why} \
+                             (`ikit target edge uninstall {target}` from another org, or edit host.json)"
+                        ));
+                    }
                 }
                 ikit_app::org_remove(&ctx.paths, &name, &KeyringStore).await?;
                 if ctx.output == Output::Table {

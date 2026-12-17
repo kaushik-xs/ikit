@@ -42,6 +42,7 @@ state:
   xDeploy: true
   xCheck: null
   xChecking: false
+  edgeEmail: ""
   rHealth: null
   rChecking: false
 fragments:
@@ -509,6 +510,29 @@ root:
                               children:
                                 - type: ui-alert
                                   props: { variant: "{{ xCheck.todo.length == 0 ? 'success' : 'warning' }}", title: "{{ xCheck.todo.length == 0 ? xCheck.domain + ' is ready' : 'Before it answers' }}", description: "{{ xCheck.todo.length == 0 ? 'It points at ' + xCheck.target + ' and the proxy is there.' : join(xCheck.todo, ' · ') }}" }
+                                # No proxy on the target: set it up here, with the same dialog as Targets.
+                                - type: if
+                                  props: { when: "{{ !xCheck.proxy }}" }
+                                  children:
+                                    - type: ui-button
+                                      props: { label: "Install Caddy on {{ xCheck.target }}…", size: sm }
+                                      style: { align-self: flex-start }
+                                      attrs: { command: show-modal, commandfor: x-edge-dialog }
+                                    - type: ui-dialog
+                                      props: { id: x-edge-dialog, title: "Install Caddy on {{ xCheck.target }}", description: "The reverse proxy for routes and domains: ports 80 and 443, certificates from Let's Encrypt. Needs passwordless sudo on the target. A Caddy already there is adopted, not reinstalled." }
+                                      children:
+                                        - type: ui-field
+                                          props: { label: Email for certificates }
+                                          children: [ { type: ui-input, props: { bind: edgeEmail, type: email, placeholder: ops@example.com } } ]
+                                        - type: ui-dialog-footer
+                                          children:
+                                            - { type: ui-dialog-close, props: { label: Cancel, variant: outline } }
+                                            - type: ui-dialog-close
+                                              props: { label: Install }
+                                              on:
+                                                click:
+                                                  - { action: submit, endpoint: /api/targets/edge, body: { org: "{{ org }}", name: "{{ xCheck.target }}", email: "{{ edgeEmail }}" }, into: resp }
+                                                  - { action: navigate, url: "{{ resp.id ? resp.url : '#notice' }}" }
                             # Exposing a domain (and path) this workload already routes replaces that route.
                             - type: if
                               props: { when: "{{ trim(xDomain) != '' && find(routes, 'spec', lower(trim(xDomain)) + trim(xPath)) }}" }

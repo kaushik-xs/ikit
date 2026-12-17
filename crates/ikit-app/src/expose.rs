@@ -63,9 +63,10 @@ impl App {
             .and_then(|h| h.address)
             .map(|ip| ip.to_string());
         let mut todo = Vec::new();
-        if target.edge.is_none() {
+        let listed = target.edge.is_none() && self.edge_listing_org(&wl.target).await.is_some();
+        if target.edge.is_none() && !listed {
             todo.push(format!(
-                "set up the reverse proxy on `{0}` (ikit doesn't install it unasked): `ikit target edge install {0}`, or your own tooling",
+                "set up the reverse proxy on `{0}` (ikit doesn't install it unasked): `ikit target edge install {0}`, Install Caddy in the console, or your own tooling",
                 wl.target
             ));
         }
@@ -90,7 +91,7 @@ impl App {
             points_to: found.iter().map(|i| i.to_string()).collect(),
             expected,
             dns_ok,
-            proxy: target.edge.is_some(),
+            proxy: target.edge.is_some() || listed,
             todo,
         })
     }
@@ -117,6 +118,30 @@ impl App {
             return Err(AppError::Invalid(check.todo[0].clone()));
         }
         let wl = self.workload_get(workload).await?;
+        if self.target_show(&wl.target).await?.edge.is_none()
+            && let Some(kind) = self.edge_listing_org(&wl.target).await
+        {
+            // The host's proxy already lists this org (an org deleted and made again under
+            // the same name): record it, as `target edge install` would; nothing on the host
+            // changes.
+            self.edge_install(
+                &wl.target,
+                crate::EdgeInstallRequest {
+                    kind,
+                    email: None,
+                    ca: ikit_core::edge::AcmeCa::Production,
+                    version: None,
+                    exclusive: false,
+                    open_firewall: false,
+                },
+            )
+            .await?;
+            tracing::info!(
+                "the reverse proxy on `{}` already lists org {}; recorded it",
+                wl.target,
+                self.org.name
+            );
+        }
         let host = domain.to_ascii_lowercase();
         let key_path = path
             .as_deref()
